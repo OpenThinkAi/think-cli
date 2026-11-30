@@ -25,6 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { getConfig } from './config.js';
 import { getCortexDb } from '../db/engrams.js';
 import { isForgotten } from './memory-tombstones.js';
 import { getRepoPath, sanitizeName } from './paths.js';
@@ -214,4 +215,13 @@ function localState(db: DatabaseSync): {
   } catch {
     return null;
   }
+}
+
+/** This machine's author and peer id, as configured. */
+export function ownIdentityFromConfig(): OwnIdentity {
+  const config = getConfig();
+  return {
+    author: config.cortex?.author ?? null,
+    peerId: typeof config.peerId === 'string' && config.peerId.length > 0 ? config.peerId : null,
+  };
 }

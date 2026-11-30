@@ -70,7 +70,6 @@ export type CompactionResult = CompactionSuccess | CompactionResponseInvalid;
 const MODEL = 'claude-haiku-4-5';
 /** The most output tokens one compaction call may produce. */
 export const COMPACTION_MAX_OUTPUT_TOKENS = 600;
-const MAX_TOKENS = COMPACTION_MAX_OUTPUT_TOKENS;
 const TEMPERATURE = 0.2;
 
 const COMPACTION_TOOL: Tool = {
@@ -168,7 +167,7 @@ async function attemptCompaction(
         role: m.role as 'user' | 'assistant',
         content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
       })),
-      maxTokens: MAX_TOKENS,
+      maxTokens: COMPACTION_MAX_OUTPUT_TOKENS,
       temperature: TEMPERATURE,
       schema: COMPACTION_SCHEMA,
       strictSchema: true,
@@ -203,7 +202,7 @@ export function estimateCompactionInputTokens(newEntry: NewEntry, candidates: Ca
       role: m.role as 'user' | 'assistant',
       content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
     })),
-    maxTokens: MAX_TOKENS,
+    maxTokens: COMPACTION_MAX_OUTPUT_TOKENS,
     schema: COMPACTION_SCHEMA,
   });
 }

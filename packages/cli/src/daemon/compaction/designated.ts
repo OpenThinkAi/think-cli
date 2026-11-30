@@ -20,9 +20,9 @@
 
 import { getConfig } from '../../lib/config.js';
 import { resolveBackfillConfig } from '../../lib/compaction-config.js';
+import { ownIdentityFromConfig } from '../../lib/compaction-scan.js';
 import { daemonLog } from '../log.js';
 import {
-  ownIdentityFromConfig,
   scanAndEnqueueUncompacted,
   type CompactionQueue,
 } from './queue.js';

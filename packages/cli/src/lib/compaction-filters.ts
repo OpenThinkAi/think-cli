@@ -55,3 +55,10 @@ export function parseLimit(raw: string | number, max: number): number {
   }
   return n;
 }
+
+/** Most entries one `think compaction retry` will put back in the queue. */
+export const RETRY_MAX_LIMIT = 10_000;
+/** Most entries one `think compaction backfill` run will take. */
+export const BACKFILL_MAX_LIMIT = 50_000;
+/** Entries a backfill takes when `--limit` is not given. */
+export const BACKFILL_DEFAULT_LIMIT = 100;

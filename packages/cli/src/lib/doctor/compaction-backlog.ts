@@ -22,7 +22,7 @@
 import { listKnownCortexes } from '../../db/engrams.js';
 import { getConfig } from '../config.js';
 import { readCompactionBacklog, type CompactionBacklog } from '../compaction-backlog.js';
-import type { OwnIdentity } from '../compaction-scan.js';
+import { ownIdentityFromConfig, type OwnIdentity } from '../compaction-scan.js';
 import { result, plural, type CheckResult } from './types.js';
 
 export const COMPACTION_BACKLOG_CHECK_ID = 'compaction-backlog';
@@ -48,10 +48,7 @@ export interface CompactionBacklogOptions {
 export function checkCompactionBacklog(options: CompactionBacklogOptions = {}): CheckResult {
   const read = options.read ?? readCompactionBacklog;
   const config = options.own === undefined || options.compactionEnabled === undefined ? getConfig() : undefined;
-  const own: OwnIdentity = options.own ?? {
-    author: config?.cortex?.author ?? null,
-    peerId: typeof config?.peerId === 'string' ? config.peerId : null,
-  };
+  const own: OwnIdentity = options.own ?? ownIdentityFromConfig();
   const enabled = options.compactionEnabled ?? config?.compaction?.enabled !== false;
 
   let cortexes: string[];

@@ -18,8 +18,11 @@ import {
   parseLimit,
   parseRetryReason,
   type RetryReason,
+  BACKFILL_DEFAULT_LIMIT,
+  BACKFILL_MAX_LIMIT,
+  RETRY_MAX_LIMIT,
 } from '../../lib/compaction-filters.js';
-import { isOwnEntry, scanUncompacted } from '../../lib/compaction-scan.js';
+import { isOwnEntry, ownIdentityFromConfig, scanUncompacted } from '../../lib/compaction-scan.js';
 import { resolveRegistry, selectProviderName, type CortexConfigSlice } from '../../lib/llm/router.js';
 import { getIndexDbPath, sanitizeName } from '../../lib/paths.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
@@ -27,13 +30,11 @@ import { daemonLog } from '../log.js';
 import { COMPACTION_MAX_OUTPUT_TOKENS, estimateCompactionInputTokens } from './call.js';
 import {
   compactionQueue,
-  ownIdentityFromConfig,
   prepareCompaction,
   type RunOneResult,
 } from './queue.js';
 
-/** Most entries one `think compaction retry` will put back in the queue. */
-export const RETRY_MAX_LIMIT = 10_000;
+export { BACKFILL_DEFAULT_LIMIT, BACKFILL_MAX_LIMIT, RETRY_MAX_LIMIT };
 
 export interface CompactionRetryResult {
   /** `permanently_skipped` entries matching the filters. */
@@ -167,10 +168,6 @@ export function handleCompactionRetry(params: Record<string, unknown>): Compacti
 // Backfill (think-cli#121)
 // ---------------------------------------------------------------------------
 
-/** Most entries one `think compaction backfill` run will take. */
-export const BACKFILL_MAX_LIMIT = 50_000;
-/** Entries a backfill takes when `--limit` is not given. */
-export const BACKFILL_DEFAULT_LIMIT = 100;
 
 export interface BackfillPlanEntry {
   id: string;
@@ -308,7 +305,6 @@ export function handleCompactionBackfillPlan(params: Record<string, unknown>): C
   return plan;
 }
 
-export type CompactionRunOneResult = RunOneResult;
 
 /**
  * `compaction_run_one` — compact one entry now, outside the queue. The CLI
@@ -323,7 +319,7 @@ export type CompactionRunOneResult = RunOneResult;
  * includes other authors' entries it passes the count once, so the daemon
  * log records that this machine compacted them.
  */
-export async function handleCompactionRunOne(params: Record<string, unknown>): Promise<CompactionRunOneResult> {
+export async function handleCompactionRunOne(params: Record<string, unknown>): Promise<RunOneResult> {
   const safeCortex = requireCortex(params);
   const id = params['id'];
   if (typeof id !== 'string' || id.length === 0) {

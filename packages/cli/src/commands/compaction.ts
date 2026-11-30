@@ -22,16 +22,13 @@ import {
   parseDateBound,
   parseLimit,
   parseRetryReason,
-} from '../lib/compaction-filters.js';
-import { connectDaemon, DaemonUnavailableError } from '../lib/daemon-client.js';
-import {
   BACKFILL_DEFAULT_LIMIT,
   BACKFILL_MAX_LIMIT,
   RETRY_MAX_LIMIT,
-  type CompactionBackfillPlan,
-  type CompactionRetryResult,
-  type CompactionRunOneResult,
-} from '../daemon/compaction/handlers.js';
+} from '../lib/compaction-filters.js';
+import { connectDaemon, DaemonUnavailableError } from '../lib/daemon-client.js';
+import type { CompactionBackfillPlan, CompactionRetryResult } from '../daemon/compaction/handlers.js';
+import type { RunOneResult } from '../daemon/compaction/queue.js';
 
 function resolveCortex(cmd: Command): string | null {
   const globalOpts = cmd.optsWithGlobals() as { cortex?: string };
@@ -329,7 +326,7 @@ could not compact because the provider failed stay eligible for the next run.`,
     let stopReason: string | null = null;
 
     for (const entry of plan.entries) {
-      const result = await callDaemon<CompactionRunOneResult>(
+      const result = await callDaemon<RunOneResult>(
         'Compaction backfill',
         'compaction_run_one',
         {
@@ -406,7 +403,7 @@ could not compact because the provider failed stay eligible for the next run.`,
     if (stopReason !== null) {
       console.log(chalk.yellow(`  stopped because ${stopReason}`));
       console.log(chalk.dim('  entries not reached, and entries that failed for a provider reason, stay eligible: run the same command again'));
-    } else if (plan.total_matching > selected) {
+    } else if (plan.total_matching - selected - plan.not_indexed > 0) {
       console.log(chalk.dim(`  ${plan.total_matching - selected - plan.not_indexed} more match; run again, or raise --limit`));
     }
     if (stopReason !== null || tally.failures > 0) process.exitCode = 1;

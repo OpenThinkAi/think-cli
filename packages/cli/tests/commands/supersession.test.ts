@@ -252,7 +252,7 @@ describe('think supersession apply', () => {
     expect(process.exitCode).toBe(1);
 
     process.exitCode = undefined;
-    expect((await runSupersession(['apply'])).join('\n')).toContain('give an entry id or --all');
+    expect((await runSupersession(['apply'])).join('\n')).toContain('give exactly one of: an entry id, or --all');
     expect(process.exitCode).toBe(1);
   });
 });

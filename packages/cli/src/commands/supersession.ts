@@ -260,7 +260,7 @@ function resolveProposals(
     return;
   }
   if ((id === undefined) === !all) {
-    console.error(chalk.red(`supersession ${verb}: give an entry id or --all, not both`));
+    console.error(chalk.red(`supersession ${verb}: give exactly one of: an entry id, or --all`));
     process.exitCode = 1;
     return;
   }

@@ -32,7 +32,7 @@
 import { getCortexDb } from '../../db/engrams.js';
 import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
-import { scanUncompacted, isOwnEntry, type OwnIdentity } from '../../lib/compaction-scan.js';
+import { scanUncompacted, isOwnEntry, ownIdentityFromConfig, type OwnIdentity } from '../../lib/compaction-scan.js';
 import { resolveBackfillConfig, type StartupBackfillMode } from '../../lib/compaction-config.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { searchVectors } from '../../lib/search-vectors.js';
@@ -559,7 +559,8 @@ export class CompactionQueue {
     const accepted: string[] = [];
     for (const id of gate.accepted) {
       const candidate = candidates.find(c => c.id === id);
-      if (candidate !== undefined && candidate.ts > newEntry.ts) {
+      if (candidate === undefined) continue; // the gate only accepts candidate ids
+      if (candidate.ts > newEntry.ts) {
         log(
           `supersession time-order guard: rejected supersedes ${sanitizeForLog(id)} for entry ${safeId} ` +
           `(target is newer than the entry) — entry stays active`,
@@ -738,23 +739,14 @@ export interface BackfillPassOptions {
 }
 
 /** The pass settings from config: `compaction.startupBackfill` and its cap. */
-export function backfillPassFromConfig(label: BackfillPassOptions['label'] = 'startup'): BackfillPassOptions {
+export function backfillPassFromConfig(): BackfillPassOptions {
   const config = getConfig();
   const resolved = resolveBackfillConfig(config.compaction);
   return {
     mode: resolved.mode,
     cap: resolved.cap,
     own: ownIdentityFromConfig(),
-    label,
-  };
-}
-
-/** This machine's author and peer id, as configured. */
-export function ownIdentityFromConfig(): OwnIdentity {
-  const config = getConfig();
-  return {
-    author: config.cortex?.author ?? null,
-    peerId: typeof config.peerId === 'string' && config.peerId.length > 0 ? config.peerId : null,
+    label: 'startup',
   };
 }
 
