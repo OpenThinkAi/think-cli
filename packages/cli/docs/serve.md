@@ -170,7 +170,7 @@ Use `set` to change a live subscription. Removing and re-adding it would delete 
 
 ### Acronyms and the curation glossary
 
-The curator is told, in both modes, to keep identifiers, product names, acronyms and abbreviations exactly as written, never to expand an acronym unless the event itself spells out the expansion, and not to invent facts. Memories curated before this rule existed are not rewritten: an invented expansion already in the team cortex stays there.
+The curator is told, in both modes, to keep identifiers, product names, acronyms and abbreviations exactly as written, never to expand an acronym unless the event or the glossary gives the expansion, and not to invent facts. Memories curated before this rule existed are not rewritten: an invented expansion already in the team cortex stays there.
 
 To give the curator the real expansions, point `THINK_CURATION_GLOSSARY` at a small text file on the proxy host:
 

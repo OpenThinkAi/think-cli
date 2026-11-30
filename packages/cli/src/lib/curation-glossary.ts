@@ -31,7 +31,7 @@ export const MAX_GLOSSARY_ENTRIES = 500;
 export const MAX_GLOSSARY_LINE_CHARS = 200;
 
 /** `wrapData` source label for the glossary block. */
-export const GLOSSARY_DATA_LABEL = 'glossary';
+const GLOSSARY_DATA_LABEL = 'glossary';
 
 export interface GlossaryEntry {
   term: string;

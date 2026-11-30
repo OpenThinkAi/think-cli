@@ -5,6 +5,8 @@
  * ready for the Anthropic SDK call.
  */
 
+import { formatGlossaryBlock, matchGlossary, type GlossaryEntry } from '../../lib/curation-glossary.js';
+
 // ---------------------------------------------------------------------------
 // System prompt — verbatim from projects/think-v3/compaction-prompt.md
 // ---------------------------------------------------------------------------
@@ -61,7 +63,6 @@ When in doubt, do not supersede. Empty list is fine.
 
 1–4 short lowercase strings. Free-form but reuse topics already present on context entries when they fit. Prefer concrete nouns (\`sqlite\`, \`auth\`, \`ci\`, \`virgil\`) over vague ones (\`backend\`, \`stuff\`). No spaces — use hyphens (\`auth-gateway\`).`;
 
-import { formatGlossaryBlock, matchGlossary, type GlossaryEntry } from '../../lib/curation-glossary.js';
 
 // ---------------------------------------------------------------------------
 // Types
