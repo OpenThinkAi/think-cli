@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **A brief memory for a GitHub event names its repository (think-cli#124).** On a proxy subscribed to many repositories a brief line read `PR 63 merged by …`, with nothing to say which repository. The proxy now puts `owner/repo#63` (or `owner/repo@1.4.0` for a release) in front of the line. The prefix is built in code from the event, so it is always present and correct, and it does not count toward `--max-words`. A leading "PR 63" from the model is dropped so the number appears once. Brief memories written before this change keep their old form. A bare `#757` inside a line still means that same repository.
 - **Terminal-event curation no longer expands acronyms the source does not expand (think-cli#122).** `think serve` curated merged PRs and releases with a prompt that asked for "names, technical details, ..." and had no rule against guessing, so the curator made up expansions for team acronyms (one acronym picked up five different invented names). Both curation modes, full and brief, now tell the model to keep identifiers, product names, acronyms and abbreviations exactly as written, to expand one only when the event data or the glossary below gives the expansion, and not to invent facts; the full-mode request for specifics now reads "using only what the data states". Memories curated before this change are not rewritten, so invented expansions already in a cortex stay there.
 
 ### Added

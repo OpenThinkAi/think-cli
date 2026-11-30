@@ -634,7 +634,7 @@ describe('event curator: curation mode', () => {
 
   it('brief on the subscription: brief mode with its word cap, and no comments or reviews in the payload', async () => {
     const params = await curateOnce({ kind: 'github', pattern: 'org/repo', curation: 'brief', max_words: 20 });
-    expect(params.curation).toEqual({ mode: 'brief', maxWords: 20 });
+    expect(params.curation).toEqual({ mode: 'brief', maxWords: 20, reference: 'org/repo#536' });
 
     const sent = JSON.parse(params.event.payload) as Record<string, unknown>;
     expect(sent).toMatchObject({ kind: 'pull_request.merged', number: 536, author: 'alice' });
@@ -651,19 +651,19 @@ describe('event curator: curation mode', () => {
 
   it('brief without a word cap uses the default of 30', async () => {
     const params = await curateOnce({ kind: 'github', pattern: 'org/repo', curation: 'brief' });
-    expect(params.curation).toEqual({ mode: 'brief', maxWords: 30 });
+    expect(params.curation).toEqual({ mode: 'brief', maxWords: 30, reference: 'org/repo#536' });
   });
 
   it('changing the mode on an existing subscription applies to its next event', async () => {
     const params = await curateOnce({ kind: 'github', pattern: 'org/repo' }, { curation: 'brief', max_words: 15 });
-    expect(params.curation).toEqual({ mode: 'brief', maxWords: 15 });
+    expect(params.curation).toEqual({ mode: 'brief', maxWords: 15, reference: 'org/repo#536' });
   });
 
   it('THINK_GITHUB_CURATION=brief is the default for github subscriptions only', async () => {
     process.env.THINK_GITHUB_CURATION = 'brief';
     process.env.THINK_GITHUB_CURATION_MAX_WORDS = '18';
     const github = await curateOnce({ kind: 'github', pattern: 'org/repo' });
-    expect(github.curation).toEqual({ mode: 'brief', maxWords: 18 });
+    expect(github.curation).toEqual({ mode: 'brief', maxWords: 18, reference: 'org/repo#536' });
 
     const linear = await curateOnce({ kind: 'linear', pattern: 'ENG' });
     expect('curation' in linear).toBe(false);
@@ -676,7 +676,7 @@ describe('event curator: curation mode', () => {
     expect('curation' in full).toBe(false);
 
     const capped = await curateOnce({ kind: 'github', pattern: 'org/repo', max_words: 40 });
-    expect(capped.curation).toEqual({ mode: 'brief', maxWords: 40 });
+    expect(capped.curation).toEqual({ mode: 'brief', maxWords: 40, reference: 'org/repo#536' });
   });
 });
 
