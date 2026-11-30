@@ -33,11 +33,7 @@ import { getCortexDb } from '../../db/engrams.js';
 import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
 import { scanUncompacted, isOwnEntry, ownIdentityFromConfig, type OwnIdentity } from '../../lib/compaction-scan.js';
-import {
-  DEFAULT_STARTUP_BACKFILL_CAP,
-  resolveBackfillConfig,
-  type StartupBackfillMode,
-} from '../../lib/compaction-config.js';
+import { resolveBackfillConfig, type StartupBackfillMode } from '../../lib/compaction-config.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { searchVectors } from '../../lib/search-vectors.js';
 import { gateSupersedes } from '../../lib/supersession-guard.js';
@@ -905,18 +901,21 @@ export function resetInterruptedCompactions(cortexName: string): {
 export function recoverInterruptedCompactions(
   queue: CompactionQueue,
   cortexName: string,
-  options: Pick<BackfillPassOptions, 'mode' | 'own'> & { cap?: number } = backfillPassFromConfig(),
+  options: Pick<BackfillPassOptions, 'mode' | 'own' | 'cap'> = backfillPassFromConfig(),
 ): void {
-  const cap = options.cap ?? DEFAULT_STARTUP_BACKFILL_CAP;
   const reset = resetInterruptedCompactions(cortexName);
   const total = reset.running + reset.deferred + reset.queued;
   if (total === 0) return;
 
   let requeued = 0;
+  let capped = false;
   if (options.mode !== 'off') {
     const authorOf = makeAuthorLookup(cortexName);
     for (const id of reset.interruptedIds) {
-      if (requeued >= cap) break;
+      if (requeued >= options.cap) {
+        capped = true;
+        break;
+      }
       if (options.mode === 'own') {
         const entry = authorOf(id);
         if (entry === null || !isOwnEntry(entry, options.own)) continue;
@@ -927,8 +926,8 @@ export function recoverInterruptedCompactions(
   log(
     `startup: cleared stale compaction status on ${total} entries in cortex '${sanitizeForLog(cortexName)}' ` +
     `(running=${reset.running}, deferred=${reset.deferred}, queued=${reset.queued}); re-queued ${requeued} interrupted` +
-    (reset.interruptedIds.length > requeued && options.mode !== 'off'
-      ? ` (cap ${cap}; the rest are pending — later starts or 'think compaction backfill' work them off)`
+    (capped
+      ? ` (cap ${options.cap}; the rest are pending — later starts or 'think compaction backfill' work them off)`
       : ''),
   );
 }

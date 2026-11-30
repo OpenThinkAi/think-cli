@@ -353,16 +353,17 @@ describe('recoverInterruptedCompactions (#120)', () => {
     // What an index looks like after months of compactions refused for lack
     // of consent, each of which used to leave its row `running`.
     const ids = ['r1', 'r2', 'r3', 'r4', 'r5'];
-    for (const id of ids) await insertMemory(cortex, id, { status: 'running' });
+    for (const [i, id] of ids.entries()) {
+      await insertMemory(cortex, id, { status: 'running', ts: `2026-11-0${i + 1}T00:00:00.000Z` });
+    }
 
     const queue = new CompactionQueue();
     recoverInterruptedCompactions(queue, cortex, { mode: 'all', own: { author: null, peerId: null }, cap: 2 });
 
     expect(queue.getDepth(cortex)).toBe(2);
     const statuses = await Promise.all(ids.map(async (id) => (await statusOf(cortex, id)).status));
-    expect(statuses.filter((s) => s === 'queued')).toHaveLength(2);
-    expect(statuses.filter((s) => s === null)).toHaveLength(3);
-    expect(statuses).not.toContain('running');
+    // Newest first: r5 and r4 are re-queued, the older three are pending.
+    expect(statuses).toEqual([null, null, null, 'queued', 'queued']);
   });
 
   it('does nothing when no row is stale', async () => {
