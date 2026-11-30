@@ -23,12 +23,7 @@ import {
   RETRY_MAX_LIMIT,
 } from '../../lib/compaction-filters.js';
 import { isOwnEntry, ownIdentityFromConfig, scanUncompacted } from '../../lib/compaction-scan.js';
-import {
-  OP_COMPACTION,
-  describeOperationTarget,
-  resolveRegistry,
-  type CortexConfigSlice,
-} from '../../lib/llm/router.js';
+import { OP_COMPACTION, describeOperationTarget, type CortexConfigSlice } from '../../lib/llm/router.js';
 import { effectiveLlmConfig } from '../../lib/team-settings.js';
 import { getIndexDbPath, sanitizeName } from '../../lib/paths.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
@@ -220,10 +215,9 @@ function describeCompactionProvider(): string {
   // The same effective config the call resolves through, team defaults included.
   const target = describeOperationTarget(OP_COMPACTION, effectiveLlmConfig(cfg?.llm));
   if (target.provider === null) return 'none selected (set cortex.llm.default or cortex.llm.operations.compaction)';
-  if (target.provider === 'anthropic' && target.modelSource === 'built-in' && resolveRegistry(cfg?.llm).size === 0) {
-    return `anthropic (${target.model})`;
-  }
-  return `${target.provider} (${target.kind}, ${target.model || 'no model set'})`;
+  const model = target.model || 'no model set';
+  // Plain Anthropic with no registry is reported as provider `anthropic`: do not print the kind twice.
+  return target.provider === target.kind ? `${target.provider} (${model})` : `${target.provider} (${target.kind}, ${model})`;
 }
 
 /**

@@ -98,23 +98,24 @@ export async function checkLlmProviders(
   const checkModel = options.checkModel ?? checkAnthropicModel;
   const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
   const missing: string[] = [];
-  const checked = new Map<string, ModelCheck>();
-  for (const target of targets) {
-    if (target.kind !== 'anthropic' || target.modelSource !== 'provider' || checked.has(target.model)) continue;
+  const unchecked: string[] = [];
+  const seen = new Set<string>();
+  // Operations sent to a model a provider names (never a built-in id).
+  const configured = targets.filter((t) => t.kind === 'anthropic' && t.modelSource === 'provider');
+  for (const target of configured) {
+    if (seen.has(target.model)) continue;
+    seen.add(target.model);
     const outcome = await checkModel(target.model, timeoutMs);
-    checked.set(target.model, outcome);
-    if (outcome.status === 'missing') {
-      const ops = targets.filter((t) => t.kind === 'anthropic' && t.model === target.model).map((t) => t.operation);
-      missing.push(
-        `Anthropic does not know the model "${safe(target.model)}" set on provider "${safe(target.provider ?? '')}"; ` +
-        `${ops.join(', ')} will fail until it is corrected (nothing is sent to another model in its place).`,
-      );
-    }
+    if (outcome.status === 'unchecked') unchecked.push(`${safe(target.model)} (${outcome.reason})`);
+    if (outcome.status !== 'missing') continue;
+    const using = configured.filter((t) => t.model === target.model);
+    const providers = [...new Set(using.map((t) => `"${safe(t.provider ?? '')}"`))];
+    missing.push(
+      `Anthropic does not know the model "${safe(target.model)}" set on provider${providers.length === 1 ? '' : 's'} ${providers.join(', ')}; ` +
+      `${using.map((t) => t.operation).join(', ')} will fail until it is corrected (nothing is sent to another model in its place).`,
+    );
   }
-  const unchecked = [...checked.entries()].filter(([, c]) => c.status === 'unchecked');
-  const uncheckedNote = unchecked.length > 0
-    ? ` Not verified: ${unchecked.map(([m, c]) => `${safe(m)} (${c.status === 'unchecked' ? c.reason : ''})`).join(', ')}.`
-    : '';
+  const uncheckedNote = unchecked.length > 0 ? ` Not verified: ${unchecked.join(', ')}.` : '';
 
   const detail = `${base.detail} ${describeTargets(targets)}${uncheckedNote}${missing.length > 0 ? ` ${missing.join(' ')}` : ''}`;
   const status = missing.length > 0 && base.status === 'pass' ? 'warn' : base.status;
@@ -159,9 +160,9 @@ export async function checkAnthropicModel(model: string, timeoutMs: number = PRO
   try {
     apiKey = resolveThinkApiKey();
   } catch {
+    // It throws when neither key variable is set; it never returns empty.
     return { status: 'unchecked', reason: 'no Anthropic API key on this machine' };
   }
-  if (!apiKey) return { status: 'unchecked', reason: 'no Anthropic API key on this machine' };
   try {
     const response = await undiciFetch(`https://api.anthropic.com/v1/models/${encodeURIComponent(model)}`, {
       method: 'GET',

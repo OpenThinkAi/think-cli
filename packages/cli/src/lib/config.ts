@@ -401,7 +401,7 @@ export interface LlmProviderConfig {
  *                   "model": "Qwen3.8-27B-MLX-4bit", "disableThinking": true },
  *     "deepseek": { "kind": "openai", "endpoint": "https://api.deepseek.com/v1",
  *                   "model": "deepseek-chat", "apiKeyEnv": "DEEPSEEK_API_KEY" },
- *     "claude":   { "kind": "anthropic", "model": "claude-sonnet-4-6" }
+ *     "claude":   { "kind": "anthropic" }
  *   },
  *   "default": "qwen",
  *   "operations": { "summary": "deepseek" },
