@@ -20,7 +20,17 @@
 import { fetch as undiciFetch } from 'undici';
 import { getConfig } from '../config.js';
 import { effectiveLlmConfig } from '../team-settings.js';
-import { resolveLocalConfig, resolveRegistry, type ResolvedProvider } from '../llm/router.js';
+import {
+  OPERATION_DEFAULT_MODELS,
+  describeOperationTarget,
+  resolveLocalConfig,
+  resolveRegistry,
+  type ModelledOperation,
+  type OperationTarget,
+  type ResolvedProvider,
+} from '../llm/router.js';
+import { resolveThinkApiKey } from '../api-key.js';
+import { sanitizeForLog } from '../sanitize.js';
 import { DEFAULT_TIMEOUT_MS } from '../llm/openai-compatible.js';
 import { result, plural, type CheckResult } from './types.js';
 
@@ -55,9 +65,119 @@ export interface LlmProvidersOptions {
   probe?: (provider: ResolvedProvider, timeoutMs: number) => Promise<ProviderProbe>;
   /** Per-probe deadline in ms. */
   timeoutMs?: number;
+  /**
+   * What each operation will call. Defaults to the configured routing in
+   * registry mode, and to none otherwise (with no registry every operation
+   * uses its built-in model, and there is nothing a user could have set).
+   */
+  targets?: OperationTarget[];
+  /** Model seam. Tests MUST inject; the default makes one GET of the Models API. */
+  checkModel?: (model: string, timeoutMs: number) => Promise<ModelCheck>;
 }
 
+/** Whether Anthropic knows a configured model id, as far as could be told. */
+export type ModelCheck =
+  | { status: 'found' }
+  | { status: 'missing' }
+  | { status: 'unchecked'; reason: string };
+
+/**
+ * Reachability of each configured provider, then what each operation will
+ * actually call (think-cli#127): the provider and the model id that is sent,
+ * and a warning when an `anthropic` provider names a model Anthropic does not
+ * know. Such a model is never swapped for another; calls to it fail and the
+ * entries stay pending, so this is where the user is told.
+ */
 export async function checkLlmProviders(
+  options: LlmProvidersOptions = {},
+): Promise<CheckResult> {
+  const base = await checkReachability(options);
+  const targets = options.targets ?? configuredTargets();
+  if (targets.length === 0) return base;
+
+  const checkModel = options.checkModel ?? checkAnthropicModel;
+  const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
+  const missing: string[] = [];
+  const unchecked: string[] = [];
+  const seen = new Set<string>();
+  // Operations sent to a model a provider names (never a built-in id).
+  const configured = targets.filter((t) => t.kind === 'anthropic' && t.modelSource === 'provider');
+  for (const target of configured) {
+    if (seen.has(target.model)) continue;
+    seen.add(target.model);
+    const outcome = await checkModel(target.model, timeoutMs);
+    if (outcome.status === 'unchecked') unchecked.push(`${safe(target.model)} (${outcome.reason})`);
+    if (outcome.status !== 'missing') continue;
+    const using = configured.filter((t) => t.model === target.model);
+    const providers = [...new Set(using.map((t) => `"${safe(t.provider ?? '')}"`))];
+    missing.push(
+      `Anthropic does not know the model "${safe(target.model)}" set on provider${providers.length === 1 ? '' : 's'} ${providers.join(', ')}; ` +
+      `${using.map((t) => t.operation).join(', ')} will fail until it is corrected (nothing is sent to another model in its place).`,
+    );
+  }
+  const uncheckedNote = unchecked.length > 0 ? ` Not verified: ${unchecked.join(', ')}.` : '';
+
+  const detail = `${base.detail} ${describeTargets(targets)}${uncheckedNote}${missing.length > 0 ? ` ${missing.join(' ')}` : ''}`;
+  const status = missing.length > 0 && base.status === 'pass' ? 'warn' : base.status;
+  return result(LLM_PROVIDERS_CHECK_ID, status, detail, false);
+}
+
+/** Model ids and provider names come from local config, but they reach a terminal. */
+function safe(text: string): string {
+  return sanitizeForLog(text).slice(0, 80);
+}
+
+/** `Models: compaction, supersession → sonnet (claude-sonnet-5-5); … → claude (claude-haiku-4-5, built-in).` */
+export function describeTargets(targets: OperationTarget[]): string {
+  const groups = new Map<string, ModelledOperation[]>();
+  for (const t of targets) {
+    const where = t.provider === null
+      ? 'no provider selected'
+      : `${safe(t.provider)} (${t.model.length > 0 ? safe(t.model) : 'no model set'}${t.modelSource === 'built-in' ? ', built-in' : ''})`;
+    groups.set(where, [...(groups.get(where) ?? []), t.operation]);
+  }
+  return `Models: ${[...groups.entries()].map(([where, ops]) => `${ops.join(', ')} → ${where}`).join('; ')}.`;
+}
+
+function configuredTargets(): OperationTarget[] {
+  try {
+    const llm = effectiveLlmConfig(getConfig().cortex?.llm);
+    if (resolveRegistry(llm).size === 0) return [];
+    return (Object.keys(OPERATION_DEFAULT_MODELS) as ModelledOperation[]).map((op) => describeOperationTarget(op, llm));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Ask Anthropic's Models API whether a model id exists. One GET, no tokens
+ * spent. Needs think's API key; a machine that reaches Anthropic some other
+ * way (no key set) is reported as unchecked, not as a problem, and so is any
+ * answer other than "found" or "not found".
+ */
+export async function checkAnthropicModel(model: string, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<ModelCheck> {
+  let apiKey: string;
+  try {
+    apiKey = resolveThinkApiKey();
+  } catch {
+    // It throws when neither key variable is set; it never returns empty.
+    return { status: 'unchecked', reason: 'no Anthropic API key on this machine' };
+  }
+  try {
+    const response = await undiciFetch(`https://api.anthropic.com/v1/models/${encodeURIComponent(model)}`, {
+      method: 'GET',
+      headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.status === 200) return { status: 'found' };
+    if (response.status === 404) return { status: 'missing' };
+    return { status: 'unchecked', reason: `Anthropic answered HTTP ${response.status}` };
+  } catch (err) {
+    return { status: 'unchecked', reason: err instanceof Error ? sanitizeForLog(err.message).slice(0, 80) : 'request failed' };
+  }
+}
+
+async function checkReachability(
   options: LlmProvidersOptions = {},
 ): Promise<CheckResult> {
   const providers = options.providers ?? configuredProviders();

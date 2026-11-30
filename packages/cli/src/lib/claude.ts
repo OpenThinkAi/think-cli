@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { query } from './claude-sdk.js';
 import type { LlmClient } from './llm/client.js';
-import { getDefaultLlmClient, OP_SUMMARY, OP_DASHBOARD } from './llm/router.js';
+import { getDefaultLlmClient, OPERATION_DEFAULT_MODELS, OP_SUMMARY, OP_DASHBOARD } from './llm/router.js';
 import type { Entry } from '../db/queries.js';
 import type { DashboardMcpServer } from './config.js';
 import { wrapData } from './sanitize.js';
@@ -39,7 +39,7 @@ export async function generateSummary(
     system: SYSTEM_PROMPT,
     messages: [{ role: 'user', content: prompt }],
     maxTokens: 4096,
-    model: 'claude-haiku-4-5',
+    model: OPERATION_DEFAULT_MODELS[OP_SUMMARY],
   });
 
   if (!response.text) {
@@ -145,7 +145,9 @@ export async function generateStatusDigest(
     system: digestSystemPrompt(panels, opts.extraPrompt),
     messages: [{ role: 'user', content: prompt }],
     maxTokens: 4096,
-    model: opts.model ?? 'claude-haiku-4-5',
+    model: opts.model ?? OPERATION_DEFAULT_MODELS[OP_DASHBOARD],
+    // `dashboard.digest.model` is the user's own choice for this operation.
+    modelPinned: opts.model !== undefined,
   });
   const result = response.text;
 
@@ -286,7 +288,7 @@ export async function answerThinkQuestion(
       prompt,
       options: {
         systemPrompt: ASK_SYSTEM_PROMPT,
-        model: opts.model ?? 'claude-haiku-4-5',
+        model: opts.model ?? OPERATION_DEFAULT_MODELS[OP_DASHBOARD],
         persistSession: false,
         maxTurns: opts.maxTurns ?? 16,
         mcpServers,

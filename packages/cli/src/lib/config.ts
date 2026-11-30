@@ -333,7 +333,12 @@ export interface LlmProviderConfig {
   kind: 'openai' | 'anthropic';
   /** Base URL including the version segment, e.g. `http://127.0.0.1:8000/v1`. Required for `kind: 'openai'`. */
   endpoint?: string;
-  /** Model id to request. For a single-model local server this is the served id. */
+  /**
+   * Model id to request. For a single-model local server this is the served
+   * id. On `kind: 'anthropic'` it is the model every operation routed to this
+   * provider calls; leave it out and each operation uses its own built-in
+   * model (see `OPERATION_DEFAULT_MODELS` in `lib/llm/router.ts`).
+   */
   model?: string;
   /**
    * Literal bearer token. Prefer `apiKeyEnv` — a key written here lands in a
@@ -396,7 +401,7 @@ export interface LlmProviderConfig {
  *                   "model": "Qwen3.8-27B-MLX-4bit", "disableThinking": true },
  *     "deepseek": { "kind": "openai", "endpoint": "https://api.deepseek.com/v1",
  *                   "model": "deepseek-chat", "apiKeyEnv": "DEEPSEEK_API_KEY" },
- *     "claude":   { "kind": "anthropic", "model": "claude-sonnet-4-6" }
+ *     "claude":   { "kind": "anthropic" }
  *   },
  *   "default": "qwen",
  *   "operations": { "summary": "deepseek" },

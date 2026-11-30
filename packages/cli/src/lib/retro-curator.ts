@@ -1,5 +1,5 @@
 import type { LlmClient, LlmJsonSchema } from './llm/client.js';
-import { getDefaultLlmClient, OP_RETRO_DEDUPE } from './llm/router.js';
+import { getDefaultLlmClient, OPERATION_DEFAULT_MODELS, OP_RETRO_DEDUPE } from './llm/router.js';
 import { getCortexDb } from '../db/engrams.js';
 import {
   getDedupeJudgmentHashes,
@@ -167,7 +167,7 @@ export async function runRetroDedupe(
     messages: [{ role: 'user', content: prompt }],
     maxTokens: 4096,
     schema: RETRO_DEDUPE_SCHEMA,
-    model: 'claude-haiku-4-5',
+    model: OPERATION_DEFAULT_MODELS[OP_RETRO_DEDUPE],
   });
   const result = response.text;
 

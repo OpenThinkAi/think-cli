@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [3.9.0] — 2026-11-30
+
+An `anthropic` provider's `model` is now the model that is called (think-cli#127). Check
+the behaviour change below before upgrading if any of your `anthropic` providers names a
+model.
+
+### Upgrading — behaviour changes
+
+- **An `anthropic` provider's `model` takes effect, which can change what you are billed for.** Until now the setting was accepted and ignored: each operation sent its own built-in model whatever the provider said. A config like the example the README carried until this release, `"claude": { "kind": "anthropic", "model": "claude-sonnet-4-6" }` used as `default` or `fallback`, has been calling `claude-haiku-4-5` for compaction, supersession, retro dedupe, summaries and the dashboard. After upgrading, those operations call the model the provider names. **Do:** run `think doctor` and read the `Models:` line in `llm-providers`; remove `model` from a provider, or route an operation to a provider without one, wherever you want the built-in model back. The README example no longer sets a model on that provider.
+
+### Fixed
+
+- **Compaction, supersession and every other operation send the routed `anthropic` provider's `model` (think-cli#127).** The router built the Anthropic client without the provider's model, so routing compaction to a provider with `"model": "claude-sonnet-5-5"` still called `claude-haiku-4-5`, with no error or warning. A provider with no `model` keeps each operation's built-in model. `dashboard.digest.model`, being a setting for that one operation, still wins over the provider's model. A team settings selector `{ "kind": "anthropic", "model": … }` therefore now decides the model that is called, not only which provider is picked.
+- **`think compaction backfill --dry-run` names the model that will be called.** It printed `claude-haiku-4-5` for any `anthropic` provider.
+
+### Added
+
+- **`think doctor` prints the model each operation will call.** With `cortex.llm.providers` configured, `llm-providers` adds a line such as `Models: compaction, supersession → sonnet (claude-sonnet-5-5); summary, dashboard → claude (claude-haiku-4-5, built-in)`.
+- **`think doctor` warns about a model Anthropic does not know.** For each `anthropic` provider that names a model, doctor asks Anthropic's Models API whether the id exists and warns, naming the operations affected, when it does not. This needs `THINK_ANTHROPIC_KEY`; without a key the model is listed as not verified. A model is never swapped for another: a call to an unknown model fails, the daemon log says so, and the entry stays pending. Doctor checks that a model exists, not what it can do.
+
+### Not changed
+
+- **The dashboard's ask box does not go through a provider.** It uses `dashboard.ask.model`, or `claude-haiku-4-5`, whatever the `dashboard` operation is routed to.
+
 ## [3.8.0] — 2026-11-30
 
 The managed block's recall paragraph now says what is true on the machine, and a team
