@@ -372,13 +372,15 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think serve` |  | Boot the open-think proxy server (env-driven; see `docs/serve.md`) |
 | `think serve status` |  | Print the persisted proxy state without starting the server |
 | `think serve subscribe` | `<kind> <pattern>` | Add a connector subscription to the running proxy |
+| `think serve set` | `<kind> <pattern>` | Change a subscription's event kinds and curation mode in place |
 | `think serve unsubscribe` | `<kind> <pattern>` | Remove a subscription from the running proxy |
 | `think serve creds` |  | Manage encrypted source credentials stored in the proxy vault. |
 | `think serve creds add` | `<kind> <pattern>` | Store or replace a credential for a proxy subscription |
 | `think subscribe` |  | Subscribe to external event sources via the open-think proxy |
 | `think subscribe configure` |  | Set the proxy URL and bearer token used by other subscribe commands |
-| `think subscribe add` | `<kind> <pattern>` | Create a subscription on the proxy (e.g. `think subscribe add mock 3`) |
+| `think subscribe add` | `<kind> <pattern>` | Create a subscription on the proxy (e.g. `think subscribe add github org/repo`) |
 | `think subscribe list` |  | List subscriptions registered on the proxy |
+| `think subscribe set` | `<id>` | Change a subscription's event kinds and curation mode in place |
 | `think subscribe remove` | `<id>` | Delete a subscription on the proxy (cascades to events/credential) |
 | `think subscribe set-credential` | `<id>` | Store an encrypted credential for a subscription (stdin preferred) |
 | `think subscribe poll` |  | [DEPRECATED] No-op — use `think pull <team-cortex>` instead |
@@ -427,7 +429,11 @@ PORT=4823 \
 
 # On your laptop — token is read from stdin, never the command line
 echo "$THINK_TOKEN" | think subscribe configure --proxy https://my-proxy.example.com
-think subscribe add mock 3        # only `mock` is registered today; github/linear land in follow-ups
+think subscribe add github owner/repo --accept-data-flow   # also: linear, meeting, notion, slack
+
+# Optional: keep a GitHub feed short. Ingest merged PRs only, one line each.
+think subscribe add github owner/repo --event-kinds pull_request.merged --curation brief --accept-data-flow
+think subscribe set <id> --curation brief     # change an existing subscription in place
 ```
 
 Full endpoint reference, threat model, and operator runbook live at

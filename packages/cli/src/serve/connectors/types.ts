@@ -16,7 +16,19 @@
  * poll that produced no new events.
  */
 export interface PollContext<TCursor = unknown> {
-  subscription: { id: string; kind: string; pattern: string };
+  subscription: {
+    id: string;
+    kind: string;
+    pattern: string;
+    /**
+     * The event kinds this subscription asks for (think-cli#119), or
+     * `null`/absent when it has no filter of its own. Kind names are the
+     * connector's own (`payload.kind`); the proxy validates them when they are
+     * stored. A connector that supports filtering applies this list ahead of
+     * any proxy-wide default; one that does not simply ignores it.
+     */
+    eventKinds?: string[] | null;
+  };
   /**
    * Decrypted credential for this subscription, or `null` if none is
    * configured. The framework reads this from the encrypted

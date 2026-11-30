@@ -71,7 +71,10 @@ export function ensureSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       last_polled_at TEXT,
       cursor TEXT,
-      redact_selectors TEXT
+      redact_selectors TEXT,
+      event_kinds TEXT,
+      curation TEXT,
+      curation_max_words INTEGER
     ) STRICT;
   `);
   // Fresh DBs get `episode_key` as a NOT NULL column straight away;
@@ -115,6 +118,22 @@ export function ensureSchema(db: DatabaseSync): void {
   // NULL means "no selectors" (the baseline PII strip still runs).
   if (!subCols.some((c) => c.name === 'redact_selectors')) {
     db.exec('ALTER TABLE subscriptions ADD COLUMN redact_selectors TEXT');
+  }
+  // Additive migration: per-subscription ingest settings (think-cli#119).
+  // `event_kinds` is a JSON string array of the connector event kinds this
+  // subscription ingests; `curation` is 'full' or 'brief'; `curation_max_words`
+  // is the brief-mode word cap. All three are NULL when unset, which resolves
+  // to the proxy-wide env default and then the built-in default (every kind,
+  // full curation) — so existing subscriptions behave exactly as before.
+  // See `lib/subscription-settings.ts`.
+  if (!subCols.some((c) => c.name === 'event_kinds')) {
+    db.exec('ALTER TABLE subscriptions ADD COLUMN event_kinds TEXT');
+  }
+  if (!subCols.some((c) => c.name === 'curation')) {
+    db.exec('ALTER TABLE subscriptions ADD COLUMN curation TEXT');
+  }
+  if (!subCols.some((c) => c.name === 'curation_max_words')) {
+    db.exec('ALTER TABLE subscriptions ADD COLUMN curation_max_words INTEGER');
   }
 
   // Additive migration: events.episode_key was added with the terminal-

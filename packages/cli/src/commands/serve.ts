@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Command } from 'commander';
+import { GITHUB_EVENT_KINDS } from '../lib/subscription-settings.js';
 
 /**
  * `think serve` boots the proxy that curates external events into memories.
@@ -93,6 +94,10 @@ serveCommand
             console.log(
               `    - ${sub.pattern}  (id=${sub.id}, created=${sub.created_at}, last_polled=${lastPolled})`,
             );
+            // Per-subscription ingest settings (think-cli#119). Printed only
+            // when one is set, so a proxy that uses none reads as before.
+            const settings = describeSubscriptionSettings(sub);
+            if (settings !== null) console.log(`        ${settings}`);
           }
         }
       }
@@ -101,28 +106,102 @@ serveCommand
     }
   });
 
+/** Ingest-settings flags shared by `serve subscribe` and `serve set` (think-cli#119). */
+interface ServeSettingsFlags {
+  eventKinds?: string;
+  curation?: string;
+  maxWords?: string;
+}
+
+const SERVE_KINDS_HELP = `Comma-separated GitHub event kinds to ingest: ${GITHUB_EVENT_KINDS.join(', ')}. GitHub only`;
+const SERVE_CURATION_HELP =
+  'How events become memories: `full` (several paragraph memories per event) or `brief` (one single-line memory per event)';
+const SERVE_MAX_WORDS_HELP = 'Word cap for a brief memory, 5-200 (default 30); used only in brief mode';
+
+/**
+ * Turn the flags into a settings input. With `allowDefault`, the literal
+ * `default` clears a setting (null). Values are validated by the admin
+ * helper that receives them; only the word cap is parsed here, since it has
+ * to become a number first.
+ */
+function serveSettingsFromFlags(
+  flags: ServeSettingsFlags,
+  allowDefault: boolean,
+): { event_kinds?: string[] | null; curation?: string | null; max_words?: number | null } {
+  const isDefault = (v: string) => allowDefault && v.trim().toLowerCase() === 'default';
+  const out: { event_kinds?: string[] | null; curation?: string | null; max_words?: number | null } = {};
+  if (flags.eventKinds !== undefined) {
+    out.event_kinds = isDefault(flags.eventKinds) ? null : flags.eventKinds.split(',');
+  }
+  if (flags.curation !== undefined) out.curation = isDefault(flags.curation) ? null : flags.curation;
+  if (flags.maxWords !== undefined) {
+    // A non-number becomes NaN, which the admin helper rejects with the valid range.
+    out.max_words = isDefault(flags.maxWords) ? null : Number(flags.maxWords);
+  }
+  return out;
+}
+
+/** `kinds=… curation=… max-words=…` for the settings that are set, else null. */
+function describeSubscriptionSettings(sub: {
+  event_kinds: string[] | null;
+  curation: string | null;
+  max_words: number | null;
+}): string | null {
+  const parts: string[] = [];
+  if (sub.event_kinds && sub.event_kinds.length > 0) parts.push(`kinds=${sub.event_kinds.join(',')}`);
+  if (sub.curation) parts.push(`curation=${sub.curation}`);
+  if (typeof sub.max_words === 'number') parts.push(`max-words=${sub.max_words}`);
+  return parts.length > 0 ? parts.join(' ') : null;
+}
+
 serveCommand
   .command('subscribe')
   .description('Add a connector subscription to the running proxy')
   .argument('<kind>', 'Connector kind, e.g. `github`')
   .argument('<pattern>', 'Source pattern; for github this is `<owner>/<repo>`')
-  .action(async (kind: string, pattern: string) => {
+  .option('--event-kinds <kinds>', `${SERVE_KINDS_HELP}. Default: THINK_GITHUB_EVENT_KINDS if set, else every kind`)
+  .option('--curation <mode>', `${SERVE_CURATION_HELP}. Default: THINK_GITHUB_CURATION if set (github only), else full`)
+  .option('--max-words <n>', SERVE_MAX_WORDS_HELP)
+  .action(async (kind: string, pattern: string, flags: ServeSettingsFlags) => {
     const { openDb } = await import('../serve/db.js');
     const { addSubscription } = await import('../serve/admin.js');
     const { buildDefaultRegistry } = await import('../serve/connectors/registry.js');
+    const { SubscriptionSettingError } = await import('../lib/subscription-settings.js');
 
+    const settings = serveSettingsFromFlags(flags, false);
     const DB_PATH = resolveDbPath();
     const db = openDb(DB_PATH);
     try {
-      const result = addSubscription(db, kind, pattern);
+      let result: ReturnType<typeof addSubscription>;
+      try {
+        result = addSubscription(db, kind, pattern, { settings });
+      } catch (err) {
+        if (err instanceof SubscriptionSettingError) {
+          console.error(`subscribe: ${err.message}`);
+          process.exitCode = 1;
+          return;
+        }
+        throw err;
+      }
       if (result.created) {
         console.log(
           `subscribed: kind=${kind} pattern=${pattern} (id=${result.subscription.id})`,
         );
+        const described = describeSubscriptionSettings(result.subscription);
+        if (described !== null) console.log(`settings: ${described}`);
       } else {
         console.log(
           `already subscribed: kind=${kind} pattern=${pattern} (id=${result.subscription.id})`,
         );
+        if (Object.keys(settings).length > 0) {
+          // Re-running `subscribe` never changes a live subscription. Say so
+          // and exit non-zero, so a script does not assume the flags applied.
+          console.error(
+            `subscribe: settings were NOT changed on the existing subscription. To change them, run \`think serve set ${kind} ${pattern}\` with the same options.`,
+          );
+          process.exitCode = 1;
+          return;
+        }
       }
       // Warn loudly when the kind has no registered connector. The row
       // gets created either way (so it persists across a future plugin
@@ -162,6 +241,58 @@ serveCommand
           `note: the closing-reaction convention is read from $THINK_SLACK_CLOSING_REACTION (default \`lock\`).`,
         );
       }
+    } finally {
+      db.close();
+    }
+  });
+
+// `think serve set <kind> <pattern> [--event-kinds ...] [--curation ...] [--max-words ...]`
+// (think-cli#119). The host-side way to change a live subscription's ingest
+// settings. `unsubscribe` + `subscribe` would cascade its stored credential
+// and its poll position away; this touches neither.
+serveCommand
+  .command('set')
+  .description("Change a subscription's event kinds and curation mode in place")
+  .argument('<kind>', 'Connector kind, e.g. `github`')
+  .argument('<pattern>', 'Source pattern, e.g. `<owner>/<repo>` for github')
+  .option('--event-kinds <kinds>', `${SERVE_KINDS_HELP}; or \`default\` to clear the list`)
+  .option('--curation <mode>', `${SERVE_CURATION_HELP}; or \`default\` to clear the setting`)
+  .option('--max-words <n>', `${SERVE_MAX_WORDS_HELP}; or \`default\` to clear the setting`)
+  .action(async (kind: string, pattern: string, flags: ServeSettingsFlags) => {
+    const { openDb } = await import('../serve/db.js');
+    const { updateSubscriptionSettings } = await import('../serve/admin.js');
+    const { SubscriptionSettingError } = await import('../lib/subscription-settings.js');
+
+    const settings = serveSettingsFromFlags(flags, true);
+    if (Object.keys(settings).length === 0) {
+      console.error('set: nothing to change. Give at least one of --event-kinds, --curation, --max-words.');
+      process.exitCode = 1;
+      return;
+    }
+    const DB_PATH = resolveDbPath();
+    const db = openDb(DB_PATH);
+    try {
+      let updated: ReturnType<typeof updateSubscriptionSettings>;
+      try {
+        updated = updateSubscriptionSettings(db, kind, pattern, settings);
+      } catch (err) {
+        if (err instanceof SubscriptionSettingError) {
+          console.error(`set: ${err.message}`);
+          process.exitCode = 1;
+          return;
+        }
+        throw err;
+      }
+      if (updated === null) {
+        console.error(`no subscription found for kind=${kind} pattern=${pattern}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`updated: kind=${kind} pattern=${pattern} (id=${updated.id})`);
+      console.log(`settings: ${describeSubscriptionSettings(updated) ?? '(none set; proxy defaults apply)'}`);
+      console.log(
+        'note: applies from the next poll; the stored credential and poll position are unchanged. Events a narrower filter skipped are not ingested later if you widen it.',
+      );
     } finally {
       db.close();
     }
