@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [3.5.0] — 2026-11-30
+
+Two fixes to what `think serve` writes from GitHub events: the curator stops inventing
+expansions for acronyms (think-cli#122), and a brief memory names its repository
+(think-cli#124). Adds an optional glossary of real expansions. Upgrade `think serve` on
+the proxy host; nothing changes for a machine that only reads and writes its own cortex.
+
 ### Changed
 
 - **A brief memory for a GitHub event names its repository (think-cli#124).** On a proxy subscribed to many repositories a brief line read `PR 63 merged by …`, with nothing to say which repository. The proxy now puts `owner/repo#63` (or `owner/repo@1.4.0` for a release) in front of the line. The prefix is built in code from the event, so it is always present and correct, and it does not count toward `--max-words`. A leading "PR 63" from the model is dropped so the number appears once. Brief memories written before this change keep their old form. A bare `#757` inside a line still means that same repository.
