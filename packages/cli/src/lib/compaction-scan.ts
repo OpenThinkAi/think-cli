@@ -203,12 +203,9 @@ function localState(db: DatabaseSync): {
     const row = db.prepare('SELECT compaction_status, deleted_at FROM memories WHERE id = ?');
     // `memory_tombstones` is absent on an index an older think last migrated
     // (a read-only caller runs no migrations); nothing is forgotten there.
-    let forgotten = (id: string): boolean => isForgotten(db, id);
-    try {
-      forgotten('');
-    } catch {
-      forgotten = () => false;
-    }
+    const hasTombstones =
+      (db.prepare("PRAGMA table_info('memory_tombstones')").all() as unknown[]).length > 0;
+    const forgotten = (id: string): boolean => hasTombstones && isForgotten(db, id);
     return {
       isLinked: (id) => linked.get(id) !== undefined,
       row: (id) => row.get(id) as { compaction_status: string | null; deleted_at: string | null } | undefined,

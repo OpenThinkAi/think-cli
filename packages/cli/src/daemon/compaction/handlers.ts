@@ -86,7 +86,7 @@ function parseOrThrow<T>(parse: () => T): T {
  * `content-fault` | `unrecorded`); limit (1..RETRY_MAX_LIMIT).
  *
  * `unrecorded` selects rows skipped before the reason was stored (think
- * before 3.5.0), which have no way to say why they were skipped.
+ * 3.5.0 and earlier), which have no way to say why they were skipped.
  *
  * A dry run reads only. A real run clears nothing itself: each entry goes
  * through `CompactionQueue.enqueue`, which sets `queued` and clears the

@@ -197,7 +197,7 @@ export class CompactionQueue {
     return true;
   }
 
-  /** True while the entry is queued, deferred or being processed. */
+  /** @internal Test seam. True while the entry is queued, deferred or being processed. */
   isPending(entry_id: string, cortex: string): boolean {
     return this.pending.has(jobKey(entry_id, cortex));
   }
@@ -412,6 +412,7 @@ export class CompactionQueue {
         await this.sleepFn(delayMs);
       }
     }
+    // Unreachable: the last attempt returns above. TypeScript needs the return.
     return 'finished';
   }
 

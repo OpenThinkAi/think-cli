@@ -103,7 +103,7 @@ raw, and never takes part in supersession, until it is re-queued here.
 Reasons:
   retries-exhausted  the provider kept failing (errors or timeouts)
   content-fault      the provider answered but the result was unusable
-  unrecorded         skipped by think before 3.5.0, which did not store why
+  unrecorded         skipped by think 3.5.0 or earlier, which did not store why
 
 Retrying makes LLM calls with this machine's compaction provider and writes
 the compacted entries to the cortex. Use --dry-run first.`,

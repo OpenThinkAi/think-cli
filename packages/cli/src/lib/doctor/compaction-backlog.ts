@@ -8,7 +8,8 @@
  *   - `permanently_skipped` entries, by recorded reason;
  *   - rows stuck `running` (only one compaction runs at a time, so more than
  *     one means a stopped daemon left them behind — the next daemon start
- *     clears them);
+ *     clears them). Blind spot: one row is assumed to be the live job, so a
+ *     single row left behind by a stopped daemon is not reported;
  *   - rows `deferred` because the provider was unreachable;
  *   - raw entries not yet compacted, and how many of those are this
  *     machine's own.
@@ -103,7 +104,7 @@ export function checkCompactionBacklog(options: CompactionBacklogOptions = {}): 
     }
     if (enabled && backlog.uncompactedOwn >= UNCOMPACTED_OWN_WARN_THRESHOLD) {
       warn = true;
-      advice.add('a large part of your own entries has never been compacted; check the provider in `think doctor`');
+      advice.add('a large part of your own entries has never been compacted; see the llm-providers check in this report');
     }
   }
 

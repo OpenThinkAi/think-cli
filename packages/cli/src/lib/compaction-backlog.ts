@@ -1,9 +1,8 @@
 /**
  * Count what compaction has left undone in one cortex (think-cli#120).
  *
- * Read-only, and usable without the daemon: `think doctor` and the daemon's
- * `status` RPC both report from here, so they cannot disagree about what
- * "skipped" or "uncompacted" means.
+ * Read-only, and usable without the daemon: `think doctor` reports from here.
+ * (The daemon's `status` RPC keeps its own skipped count.)
  */
 
 import { DatabaseSync } from 'node:sqlite';
@@ -29,17 +28,13 @@ export interface CompactionBacklog {
 }
 
 /**
- * @param db  An open index connection to count from. When absent, the
- *            cortex's index is opened READ-ONLY for the duration of the call,
- *            so a caller outside the daemon (`think doctor`) neither migrates
- *            nor writes the index.
+ * Opens the cortex's index READ-ONLY for the duration of the call, so a
+ * caller outside the daemon (`think doctor`) neither migrates nor writes it.
  */
 export function readCompactionBacklog(
   cortex: string,
   own: OwnIdentity,
-  db?: DatabaseSync,
 ): CompactionBacklog {
-  if (db !== undefined) return countBacklog(cortex, own, db);
   const readOnly = new DatabaseSync(getIndexDbPath(cortex), { readOnly: true });
   try {
     return countBacklog(cortex, own, readOnly);
