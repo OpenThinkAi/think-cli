@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Upgrading — behaviour changes
+
+- **The startup backfill works again on a machine with more than one cortex.** It read a cortex's pages from the repo's working tree, which holds only the cortex that was checked out last, so for every other cortex it found nothing and compacted nothing (on one machine, since June). It now reads the cortex branch. Such a machine makes up to `compaction.startupBackfillCap` (100) compaction calls on each daemon start until its backlog is gone, as a single-cortex machine always has. **Do:** set `compaction.startupBackfill` to `"own"` or `"off"` first if you do not want that; `think doctor` shows the size of the backlog.
+
+### Fixed
+
+- **`think compaction backfill`, the `think doctor` backlog count and the designated compactor see every cortex.** In 3.6.0 they shared the working-tree read described above and reported nothing uncompacted for any cortex but the one checked out. They read `origin/<cortex>` as last fetched; an entry written on this machine is counted once it has been pushed.
+
 ### Added
 
 - **Team settings carried in the cortex (think-cli#123).** A cortex can carry one settings document, `<cortex>/team.json`, so a team no longer needs a per-machine script to keep machines alike. It can set which of each machine's own LLM providers runs which operation (`llm.default`, `llm.operations`, `llm.fallback`, each as a provider kind and model), `compaction.startupBackfill`, a minimum think version, and an optional addendum of agent guidance. `think team init`, `validate` and `publish` write and store it; `think team show` shows it and where each setting on this machine comes from. Carried by the git and fs backends; the hub backend does not carry it. Reference: [`docs/team-settings.md`](docs/team-settings.md).

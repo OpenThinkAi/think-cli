@@ -4,7 +4,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -168,6 +169,40 @@ describe('scanUncompacted', () => {
     expect(ids({ author: 'alice' })).toEqual(['alice-mid']);
     // Own = this author on any machine, or anything written on this machine.
     expect(ids({ ownOnly: { author: 'me', peerId: 'peer-me' } })).toEqual(['mine-old', 'mine-other-machine', 'renamed-here']);
+  });
+
+  it('reads the cortex branch, not the working tree, which holds another cortex', async () => {
+    const { scanUncompacted } = await import('../../src/lib/compaction-scan.js');
+    const cortex = 'scan-branch';
+    // Pages on disk, mirrored into L2.
+    await seedCortex(cortex, [[
+      { id: 'b1', ts: '2026-11-01T00:00:00.000Z' },
+      { id: 'b2', ts: '2026-11-02T00:00:00.000Z' },
+    ]]);
+
+    // Put those pages on `origin/<cortex>` and leave the working tree on a
+    // different cortex's branch with no directory for this one — the state a
+    // machine with several cortexes is in, since the daemon writes pages with
+    // git plumbing and never checks the branch out.
+    const repo = join(thinkHome, 'repo');
+    const git = (...args: string[]): string =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+        { cwd: repo, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
+      ).trim();
+    git('init', '--quiet', '--initial-branch', cortex);
+    git('add', '.');
+    git('commit', '--quiet', '-m', 'pages');
+    git('update-ref', `refs/remotes/origin/${cortex}`, 'HEAD');
+    git('checkout', '--quiet', '--orphan', 'other-cortex');
+    git('rm', '-r', '--quiet', '--cached', '.');
+    rmSync(join(repo, cortex), { recursive: true, force: true });
+    expect(existsSync(join(repo, cortex))).toBe(false);
+
+    const scan = scanUncompacted(cortex);
+    expect(scan.entries.map((e) => e.id)).toEqual(['b1', 'b2']);
+    expect(scan.totalMatching).toBe(2);
   });
 
   it('returns nothing for a cortex with no L1 directory or an invalid name', async () => {

@@ -28,6 +28,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getConfig } from './config.js';
 import { getCortexDb } from '../db/engrams.js';
 import { isForgotten } from './memory-tombstones.js';
+import { listBranchFiles, readCortexFile } from './git.js';
 import { getRepoPath, sanitizeName } from './paths.js';
 
 /** A raw entry that still needs compaction. */
@@ -87,6 +88,62 @@ export function isOwnEntry(
   return own.peerId !== null && own.peerId.length > 0 && entry.originPeerId === own.peerId;
 }
 
+const PAGE_NAME = /^\d{6}\.jsonl$/;
+
+interface PageSource {
+  /** Page basenames, oldest first. */
+  pages: string[];
+  /** A page's text, or null when it cannot be read. */
+  read: (page: string) => string | null;
+}
+
+/**
+ * Where a cortex's L1 pages are read from.
+ *
+ * The cortex branch as last fetched (`origin/<cortex>`), through git, is the
+ * source. The repo's working tree is NOT: the daemon writes pages with git
+ * plumbing and never checks the branch out, so the working tree holds
+ * whichever cortex was checked out last and, on a machine with several
+ * cortexes, has no directory for the others. Reading it made the startup
+ * backfill, `think compaction backfill` and the doctor count find nothing
+ * for every cortex but that one.
+ *
+ * The working-tree directory is still used when the branch has no pages (a
+ * cortex with no fetched remote branch) and when a test passes `cortexDir`.
+ */
+function pageSource(safeCortex: string, cortexDir: string | undefined): PageSource {
+  const fromDir = (dir: string): PageSource => {
+    let pages: string[] = [];
+    try {
+      pages = fs.readdirSync(dir).filter((f) => PAGE_NAME.test(f)).sort();
+    } catch {
+      // No such directory: nothing to scan.
+    }
+    return {
+      pages,
+      read: (page) => {
+        try {
+          return fs.readFileSync(path.join(dir, page), 'utf-8');
+        } catch {
+          return null;
+        }
+      },
+    };
+  };
+  if (cortexDir !== undefined) return fromDir(cortexDir);
+
+  let branchPages: string[] = [];
+  try {
+    branchPages = listBranchFiles(safeCortex, '.jsonl').filter((f) => PAGE_NAME.test(f));
+  } catch {
+    // No repo, or an unsafe name: fall through to the working tree.
+  }
+  if (branchPages.length > 0) {
+    return { pages: branchPages, read: (page) => readCortexFile(safeCortex, page) };
+  }
+  return fromDir(path.join(getRepoPath(), safeCortex));
+}
+
 /**
  * Scan one cortex for uncompacted raw entries. Returns an empty result when
  * the cortex name is invalid or it has no L1 directory; never throws for a
@@ -102,13 +159,9 @@ export function scanUncompacted(cortex: string, options: ScanOptions = {}): Scan
     return empty;
   }
 
-  const cortexDir = options.cortexDir ?? path.join(getRepoPath(), safeCortex);
-  let pages: string[];
-  try {
-    pages = fs.readdirSync(cortexDir).filter((f) => /^\d{6}\.jsonl$/.test(f)).sort();
-  } catch {
-    return empty;
-  }
+  const source = pageSource(safeCortex, options.cortexDir);
+  const pages = source.pages;
+  if (pages.length === 0) return empty;
 
   let db: DatabaseSync | null = null;
   try {
@@ -129,12 +182,8 @@ export function scanUncompacted(cortex: string, options: ScanOptions = {}): Scan
   let totalMatching = 0;
 
   for (let p = pages.length - 1; p >= 0; p--) {
-    let raw: string;
-    try {
-      raw = fs.readFileSync(path.join(cortexDir, pages[p]), 'utf-8');
-    } catch {
-      continue;
-    }
+    const raw = source.read(pages[p]);
+    if (raw === null) continue;
     const lines = raw.split('\n');
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
