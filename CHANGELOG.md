@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [3.7.0] — 2026-11-30
+
+Team settings: a shared cortex can carry one settings document that each machine opts in
+to (think-cli#123). Also fixes compaction's backlog scan on a machine with more than one
+cortex, which 3.6.0's `think compaction backfill` depends on.
+
 ### Upgrading — behaviour changes
 
 - **The startup backfill works again on a machine with more than one cortex.** It read a cortex's pages from the repo's working tree, which holds only the cortex that was checked out last, so for every other cortex it found nothing and compacted nothing (on one machine, since June). It now reads the cortex branch. Such a machine makes up to `compaction.startupBackfillCap` (100) compaction calls on each daemon start until its backlog is gone, as a single-cortex machine always has. **Do:** set `compaction.startupBackfill` to `"own"` or `"off"` first if you do not want that; `think doctor` shows the size of the backlog.
