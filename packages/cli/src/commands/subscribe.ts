@@ -174,7 +174,7 @@ subscribeCommand.addCommand(new Command('configure')
 // `subscribe set`. `default` is accepted only by `set`, where it clears a
 // setting back to the proxy's default.
 interface SettingsFlags {
-  kinds?: string;
+  eventKinds?: string;
   curation?: string;
   maxWords?: string;
 }
@@ -193,8 +193,8 @@ function settingsFromFlags(cmd: string, flags: SettingsFlags, allowDefault: bool
   const settings: SubscriptionSettings = {};
   const isDefault = (v: string) => allowDefault && v.trim().toLowerCase() === 'default';
   try {
-    if (flags.kinds !== undefined) {
-      settings.event_kinds = isDefault(flags.kinds) ? null : parseGitHubEventKindsList(flags.kinds);
+    if (flags.eventKinds !== undefined) {
+      settings.event_kinds = isDefault(flags.eventKinds) ? null : parseGitHubEventKindsList(flags.eventKinds);
     }
     if (flags.curation !== undefined) {
       settings.curation = isDefault(flags.curation) ? null : parseCurationMode(flags.curation);
@@ -234,14 +234,14 @@ subscribeCommand.addCommand(new Command('add')
   .argument('<kind>', 'Source kind: github, linear, meeting, notion, slack (or mock for testing)')
   .argument('<pattern>', 'Pattern the connector understands (kind-specific)')
   .option('--accept-data-flow', 'Acknowledge that ingested events flow into the proxy-side curator (and to Anthropic if curator consent is granted). Required for non-interactive use; interactive sessions get a y/N prompt instead.')
-  .option('--kinds <kinds>', `${KINDS_HELP}. GitHub only. Default: the proxy default (every kind, unless THINK_GITHUB_EVENT_KINDS is set there)`)
+  .option('--event-kinds <kinds>', `${KINDS_HELP}. GitHub only. Default: the proxy default (every kind, unless THINK_GITHUB_EVENT_KINDS is set there)`)
   .option('--curation <mode>', `${CURATION_HELP}. Default: the proxy default (full, unless THINK_GITHUB_CURATION is set there)`)
   .option('--max-words <n>', MAX_WORDS_HELP)
   .action(async (kind: string, pattern: string, opts: { acceptDataFlow?: boolean } & SettingsFlags) => {
     // Check the settings before the consent prompt so a typo costs nothing.
     const settings = settingsFromFlags('subscribe add', opts, false);
     if (settings.event_kinds !== undefined && kind !== 'github') {
-      fail(`subscribe add: --kinds applies to github subscriptions only (this one is ${kind}).`);
+      fail(`subscribe add: --event-kinds applies to github subscriptions only (this one is ${kind}).`);
     }
     // AGT-066 AC #1: explicit acknowledgment that third-party events
     // (commenter words, ticket bodies, webhook payloads) will flow through
@@ -334,7 +334,7 @@ subscribeCommand.addCommand(new Command('list')
     }
   }));
 
-// `think subscribe set <id> [--kinds ...] [--curation ...] [--max-words ...]`
+// `think subscribe set <id> [--event-kinds ...] [--curation ...] [--max-words ...]`
 // (think-cli#119)
 //
 // Changes an existing subscription's ingest settings in place. This is the
@@ -343,13 +343,13 @@ subscribeCommand.addCommand(new Command('list')
 subscribeCommand.addCommand(new Command('set')
   .description("Change a subscription's event kinds and curation mode in place")
   .argument('<id>', 'Subscription id from `subscribe list`')
-  .option('--kinds <kinds>', `${KINDS_HELP}; or \`default\` to clear the list. GitHub only`)
+  .option('--event-kinds <kinds>', `${KINDS_HELP}; or \`default\` to clear the list. GitHub only`)
   .option('--curation <mode>', `${CURATION_HELP}; or \`default\` to clear the setting`)
   .option('--max-words <n>', `${MAX_WORDS_HELP}; or \`default\` to clear the setting`)
   .action(async (id: string, opts: SettingsFlags) => {
     const settings = settingsFromFlags('subscribe set', opts, true);
     if (Object.keys(settings).length === 0) {
-      fail(`subscribe set: nothing to change. Give at least one of --kinds, --curation (${CURATION_MODES.join(' | ')}), --max-words.`);
+      fail(`subscribe set: nothing to change. Give at least one of --event-kinds, --curation (${CURATION_MODES.join(' | ')}), --max-words.`);
     }
     const proxy = getProxyConfig();
     try {

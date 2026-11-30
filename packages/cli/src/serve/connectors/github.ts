@@ -74,8 +74,8 @@ import {
  * Event-kind filter (think-cli#119)
  * ---------------------------------
  * A subscription ingests only the kinds it asks for: its own list
- * (`ctx.subscription.eventKinds`, set with `think subscribe add --kinds` /
- * `think subscribe set --kinds`), else the proxy-wide
+ * (`ctx.subscription.eventKinds`, set with `think subscribe add --event-kinds` /
+ * `think subscribe set --event-kinds`), else the proxy-wide
  * `THINK_GITHUB_EVENT_KINDS`, else all four. The filter is applied here, at
  * the source, so an unwanted item costs no enrichment calls: a closed issue
  * or a PR is skipped before its comments and reviews are fetched (a PR still

@@ -189,7 +189,9 @@ function flattenPayload(
   } catch {
     return { payload: payloadJson, parsed: null };
   }
-  const parsed = redact(raw);
+  // Decode a payload the connector stored as a JSON string, so redaction and
+  // title extraction see its keys whatever the curation mode.
+  const parsed = redact(unwrapJsonObjectString(raw));
   return { payload: JSON.stringify(parsed, null, 2), parsed };
 }
 
@@ -225,9 +227,11 @@ const BRIEF_DROPPED_PAYLOAD_KEYS = ['comments', 'reviews'] as const;
 /**
  * Some connectors (GitHub among them) hand the scheduler a payload that is
  * already a JSON string, so the stored `payload_json` decodes to a string
- * holding JSON rather than to an object. Brief mode needs the object, to
- * drop the discussion fields. Returns the decoded object when `value` is such
- * a string, else `value` unchanged.
+ * holding JSON rather than to an object. Key-based redaction and title
+ * extraction need the object in every mode (through 3.3.1 they were handed
+ * the string and did nothing for those connectors), and brief mode needs it
+ * to drop the discussion fields. Returns the decoded object when `value` is
+ * such a string, else `value` unchanged.
  */
 function unwrapJsonObjectString(value: unknown): unknown {
   if (typeof value !== 'string') return value;
@@ -325,15 +329,12 @@ export async function processTerminalEvent(
   // redacted BEFORE anything is derived from it (AGT-2337): the baseline
   // PII strip (email/phone/IP/GPG-shaped keys) and then the subscription's
   // own selectors, so neither the LLM provider nor the team cortex sees
-  // those fields. In brief mode the payload is first decoded to its object
-  // form if a connector stored it as a JSON string, and the discussion
-  // fields are dropped after redaction; full mode is unchanged.
+  // those fields. `flattenPayload` first decodes a payload a connector stored
+  // as a JSON string, so there are keys to redact. In brief mode the
+  // discussion fields are then dropped.
   const selectors = lookupRedactSelectors(db, event.subscription_id);
   const { payload, parsed } = flattenPayload(event.payload_json, (value) => {
-    const redacted = applyRedactSelectors(
-      stripBaselinePii(brief ? unwrapJsonObjectString(value) : value),
-      selectors,
-    );
+    const redacted = applyRedactSelectors(stripBaselinePii(value), selectors);
     return brief ? dropBriefPayloadKeys(redacted) : redacted;
   });
   const title = extractTitle(parsed);

@@ -432,7 +432,7 @@ echo "$THINK_TOKEN" | think subscribe configure --proxy https://my-proxy.example
 think subscribe add github owner/repo --accept-data-flow   # also: linear, meeting, notion, slack
 
 # Optional: keep a GitHub feed short. Ingest merged PRs only, one line each.
-think subscribe add github owner/repo --kinds pull_request.merged --curation brief --accept-data-flow
+think subscribe add github owner/repo --event-kinds pull_request.merged --curation brief --accept-data-flow
 think subscribe set <id> --curation brief     # change an existing subscription in place
 ```
 

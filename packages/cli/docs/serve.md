@@ -143,12 +143,12 @@ The environment defaults are the quickest way to change an existing deployment: 
 
 ```sh
 # New subscription
-think serve subscribe github owner/repo --kinds pull_request.merged --curation brief --max-words 30
+think serve subscribe github owner/repo --event-kinds pull_request.merged --curation brief --max-words 30
 
 # Existing subscription, in place. `default` clears a setting back to the proxy default.
-think serve set github owner/repo --kinds pull_request.merged,release.published
+think serve set github owner/repo --event-kinds pull_request.merged,release.published
 think serve set github owner/repo --curation brief
-think serve set github owner/repo --kinds default
+think serve set github owner/repo --event-kinds default
 
 think serve status    # shows each subscription's own settings
 ```
@@ -156,9 +156,9 @@ think serve status    # shows each subscription's own settings
 From a client, with the bearer token:
 
 ```sh
-think subscribe add github owner/repo --kinds pull_request.merged --curation brief --accept-data-flow
+think subscribe add github owner/repo --event-kinds pull_request.merged --curation brief --accept-data-flow
 think subscribe set <id> --curation brief --max-words 30
-think subscribe set <id> --kinds default
+think subscribe set <id> --event-kinds default
 think subscribe list  # the `settings` column shows each subscription's own values
 ```
 

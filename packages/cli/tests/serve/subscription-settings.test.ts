@@ -582,12 +582,20 @@ async function curateOnce(
 }
 
 describe('event curator: curation mode', () => {
-  it('default (full): no curation mode is passed and the payload is sent as stored', async () => {
+  it('default (full): no curation mode is passed; the payload is decoded, redacted and keeps its discussion', async () => {
     const params = await curateOnce({ kind: 'github', pattern: 'org/repo' });
     expect('curation' in params).toBe(false);
     expect(params.sourceTags).toEqual(['github']);
-    expect(params.event.payload).toBe(JSON.stringify(JSON.stringify(PR_PAYLOAD), null, 2));
+
+    // The connector stores the payload as a JSON string. It reaches the
+    // curator as the decoded object, so key-based redaction has keys to walk.
+    const sent = JSON.parse(params.event.payload) as Record<string, unknown>;
+    expect(sent).toMatchObject({ kind: 'pull_request.merged', number: 536, author: 'alice' });
+    expect('comments' in sent).toBe(true);
+    expect('reviews' in sent).toBe(true);
     expect(params.event.payload).toContain('please add a lock');
+    expect(params.event.payload).not.toContain('carol@example.com');
+    expect(params.event.title).toBe('Fix OAuth refresh race (AGT-123)');
   });
 
   it('brief on the subscription: brief mode with its word cap, and no comments or reviews in the payload', async () => {

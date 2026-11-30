@@ -297,9 +297,9 @@ describe('think subscribe surface', () => {
     return { subId: idLine.split('id:')[1]!.trim().replace(/\x1b\[\d+m/g, ''), logs };
   }
 
-  it('add --kinds --curation --max-words stores the settings on the proxy (#119)', async () => {
+  it('add --event-kinds --curation --max-words stores the settings on the proxy (#119)', async () => {
     const { subId, logs } = await addAndGetId([
-      'github', 'octo/widget', '--kinds', 'pull_request.merged,release.published', '--curation', 'brief', '--max-words', '25',
+      'github', 'octo/widget', '--event-kinds', 'pull_request.merged,release.published', '--curation', 'brief', '--max-words', '25',
     ]);
     expect(settingsRow(subId)).toEqual({
       event_kinds: '["pull_request.merged","release.published"]',
@@ -326,7 +326,7 @@ describe('think subscribe surface', () => {
       errors.push(String(line));
     });
     await expect(
-      run(['add', 'github', 'octo/widget', '--kinds', 'pull_request.merged,pr.opened', '--accept-data-flow']),
+      run(['add', 'github', 'octo/widget', '--event-kinds', 'pull_request.merged,pr.opened', '--accept-data-flow']),
     ).rejects.toThrow(/process\.exit\(1\)/);
     const message = errors.join('\n');
     expect(message).toContain('unknown GitHub event kind: pr.opened');
@@ -334,10 +334,10 @@ describe('think subscribe surface', () => {
     expect(proxy.db.prepare('SELECT COUNT(*) AS n FROM subscriptions').get()).toEqual({ n: 0 });
   });
 
-  it('add rejects --kinds on a non-github subscription (#119)', async () => {
+  it('add rejects --event-kinds on a non-github subscription (#119)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await expect(
-      run(['add', 'mock', '1', '--kinds', 'issue.closed', '--accept-data-flow']),
+      run(['add', 'mock', '1', '--event-kinds', 'issue.closed', '--accept-data-flow']),
     ).rejects.toThrow(/process\.exit\(1\)/);
     expect(proxy.db.prepare('SELECT COUNT(*) AS n FROM subscriptions').get()).toEqual({ n: 0 });
   });
@@ -350,7 +350,7 @@ describe('think subscribe surface', () => {
       proxy.db.prepare('SELECT COUNT(*) AS n FROM source_credentials WHERE subscription_id = ?').get(subId);
     expect(credentialRows()).toEqual({ n: 1 });
 
-    await run(['set', subId, '--kinds', 'pull_request.merged', '--curation', 'brief', '--max-words', '30']);
+    await run(['set', subId, '--event-kinds', 'pull_request.merged', '--curation', 'brief', '--max-words', '30']);
     expect(settingsRow(subId)).toEqual({
       event_kinds: '["pull_request.merged"]',
       curation: 'brief',
@@ -359,7 +359,7 @@ describe('think subscribe surface', () => {
     expect(credentialRows()).toEqual({ n: 1 });
 
     // `default` clears one setting and leaves the others alone.
-    await run(['set', subId, '--kinds', 'default']);
+    await run(['set', subId, '--event-kinds', 'default']);
     expect(settingsRow(subId)).toEqual({ event_kinds: null, curation: 'brief', curation_max_words: 30 });
     await run(['set', subId, '--curation', 'default', '--max-words', 'default']);
     expect(settingsRow(subId)).toEqual({ event_kinds: null, curation: null, curation_max_words: null });

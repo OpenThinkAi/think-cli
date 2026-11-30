@@ -266,10 +266,10 @@ describe('think serve subscribe / set: ingest settings (#119)', () => {
     expect(getOutput()).not.toMatch(/settings:/);
   });
 
-  it('subscribe --kinds --curation --max-words stores the settings on a new subscription', async () => {
+  it('subscribe --event-kinds --curation --max-words stores the settings on a new subscription', async () => {
     await findSub('subscribe').parseAsync([
       'node', 'subscribe', 'github', 'octo/widget',
-      '--kinds', 'pull_request.merged,release.published', '--curation', 'brief', '--max-words', '25',
+      '--event-kinds', 'pull_request.merged,release.published', '--curation', 'brief', '--max-words', '25',
     ]);
     expect(settingsRow('octo/widget')).toEqual({
       event_kinds: '["pull_request.merged","release.published"]',
@@ -281,7 +281,7 @@ describe('think serve subscribe / set: ingest settings (#119)', () => {
   });
 
   it('subscribe rejects an unknown kind, lists the valid ones, and creates nothing', async () => {
-    await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/widget', '--kinds', 'pr.merged']);
+    await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/widget', '--event-kinds', 'pr.merged']);
     expect(process.exitCode).toBe(1);
     expect(getErrors()).toMatch(/unknown GitHub event kind: pr\.merged/);
     expect(getErrors()).toMatch(/valid kinds: pull_request\.merged, pull_request\.closed_unmerged, issue\.closed, release\.published/);
@@ -310,7 +310,7 @@ describe('think serve subscribe / set: ingest settings (#119)', () => {
     db.close();
 
     await findSub('set').parseAsync([
-      'node', 'set', 'github', 'octo/widget', '--kinds', 'pull_request.merged', '--curation', 'brief', '--max-words', '30',
+      'node', 'set', 'github', 'octo/widget', '--event-kinds', 'pull_request.merged', '--curation', 'brief', '--max-words', '30',
     ]);
     expect(process.exitCode).toBeUndefined();
     expect(getOutput()).toMatch(/updated: kind=github pattern=octo\/widget/);
@@ -330,7 +330,7 @@ describe('think serve subscribe / set: ingest settings (#119)', () => {
     after.close();
 
     // `default` clears one setting and leaves the rest.
-    await findSub('set').parseAsync(['node', 'set', 'github', 'octo/widget', '--kinds', 'default']);
+    await findSub('set').parseAsync(['node', 'set', 'github', 'octo/widget', '--event-kinds', 'default']);
     expect(settingsRow('octo/widget')).toEqual({ event_kinds: null, curation: 'brief', curation_max_words: 30 });
   });
 
@@ -338,7 +338,7 @@ describe('think serve subscribe / set: ingest settings (#119)', () => {
     await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/widget']);
     const attempts: string[][] = [
       [],
-      ['--kinds', 'nope'],
+      ['--event-kinds', 'nope'],
       ['--curation', 'tiny'],
       ['--max-words', '2'],
       ['--max-words', 'many'],
@@ -358,7 +358,7 @@ describe('think serve subscribe / set: ingest settings (#119)', () => {
 
   it('set rejects event kinds on a non-github subscription but allows brief curation there', async () => {
     await findSub('subscribe').parseAsync(['node', 'subscribe', 'linear', 'ENG']);
-    await findSub('set').parseAsync(['node', 'set', 'linear', 'ENG', '--kinds', 'issue.closed']);
+    await findSub('set').parseAsync(['node', 'set', 'linear', 'ENG', '--event-kinds', 'issue.closed']);
     expect(process.exitCode).toBe(1);
     expect(getErrors()).toMatch(/only be set on a github subscription/);
 

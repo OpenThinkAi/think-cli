@@ -13,6 +13,7 @@ import {
   MAX_BRIEF_MAX_WORDS,
   MIN_BRIEF_MAX_WORDS,
   SubscriptionSettingError,
+  decodeStoredCuration,
   decodeStoredEventKinds,
   normalizeEventKindsForConnector,
 } from '../../lib/subscription-settings.js';
@@ -112,7 +113,7 @@ function present(row: SubscriptionRow) {
     created_at: row.created_at,
     last_polled_at: row.last_polled_at,
     event_kinds: decodeStoredEventKinds(row.event_kinds),
-    curation: row.curation === 'full' || row.curation === 'brief' ? row.curation : null,
+    curation: decodeStoredCuration(row.curation),
     max_words: row.curation_max_words,
   };
 }

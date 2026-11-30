@@ -61,7 +61,7 @@ export function normalizeGitHubEventKinds(kinds: readonly string[]): GitHubEvent
   const out: GitHubEventKind[] = [];
   const unknown: string[] = [];
   for (const raw of kinds) {
-    const kind = typeof raw === 'string' ? raw.trim() : '';
+    const kind = raw.trim();
     if (kind.length === 0) continue;
     if (!isGitHubEventKind(kind)) {
       // Cap what is echoed back: this string comes from a request body or an
@@ -104,7 +104,7 @@ export function normalizeEventKindsForConnector(
   return normalizeGitHubEventKinds(kinds);
 }
 
-/** Parse a comma-separated kinds list (`--kinds`, `THINK_GITHUB_EVENT_KINDS`). */
+/** Parse a comma-separated kinds list (`--event-kinds`, `THINK_GITHUB_EVENT_KINDS`). */
 export function parseGitHubEventKindsList(raw: string): GitHubEventKind[] {
   return normalizeGitHubEventKinds(raw.split(','));
 }
@@ -186,7 +186,7 @@ export function decodeStoredEventKinds(raw: string | null | undefined): GitHubEv
   }
 }
 
-function decodeStoredCuration(raw: string | null | undefined): CurationMode | null {
+export function decodeStoredCuration(raw: string | null | undefined): CurationMode | null {
   return raw === 'full' || raw === 'brief' ? raw : null;
 }
 

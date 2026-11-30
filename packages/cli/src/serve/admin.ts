@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Database } from './db.js';
 import type { Vault } from './vault/index.js';
 import {
+  decodeStoredCuration,
   decodeStoredEventKinds,
   normalizeEventKindsForConnector,
   parseBriefMaxWords,
@@ -68,7 +69,7 @@ function toRow(raw: RawSubscriptionRow): SubscriptionRow {
     created_at: raw.created_at,
     last_polled_at: raw.last_polled_at,
     event_kinds: decodeStoredEventKinds(raw.event_kinds),
-    curation: raw.curation === 'full' || raw.curation === 'brief' ? raw.curation : null,
+    curation: decodeStoredCuration(raw.curation),
     max_words: raw.curation_max_words,
   };
 }

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Command } from 'commander';
+import { GITHUB_EVENT_KINDS } from '../lib/subscription-settings.js';
 
 /**
  * `think serve` boots the proxy that curates external events into memories.
@@ -107,13 +108,12 @@ serveCommand
 
 /** Ingest-settings flags shared by `serve subscribe` and `serve set` (think-cli#119). */
 interface ServeSettingsFlags {
-  kinds?: string;
+  eventKinds?: string;
   curation?: string;
   maxWords?: string;
 }
 
-const SERVE_KINDS_HELP =
-  'Comma-separated GitHub event kinds to ingest: pull_request.merged, pull_request.closed_unmerged, issue.closed, release.published. GitHub only';
+const SERVE_KINDS_HELP = `Comma-separated GitHub event kinds to ingest: ${GITHUB_EVENT_KINDS.join(', ')}. GitHub only`;
 const SERVE_CURATION_HELP =
   'How events become memories: `full` (several paragraph memories per event) or `brief` (one single-line memory per event)';
 const SERVE_MAX_WORDS_HELP = 'Word cap for a brief memory, 5-200 (default 30); used only in brief mode';
@@ -130,7 +130,9 @@ function serveSettingsFromFlags(
 ): { event_kinds?: string[] | null; curation?: string | null; max_words?: number | null } {
   const isDefault = (v: string) => allowDefault && v.trim().toLowerCase() === 'default';
   const out: { event_kinds?: string[] | null; curation?: string | null; max_words?: number | null } = {};
-  if (flags.kinds !== undefined) out.event_kinds = isDefault(flags.kinds) ? null : flags.kinds.split(',');
+  if (flags.eventKinds !== undefined) {
+    out.event_kinds = isDefault(flags.eventKinds) ? null : flags.eventKinds.split(',');
+  }
   if (flags.curation !== undefined) out.curation = isDefault(flags.curation) ? null : flags.curation;
   if (flags.maxWords !== undefined) {
     // A non-number becomes NaN, which the admin helper rejects with the valid range.
@@ -157,7 +159,7 @@ serveCommand
   .description('Add a connector subscription to the running proxy')
   .argument('<kind>', 'Connector kind, e.g. `github`')
   .argument('<pattern>', 'Source pattern; for github this is `<owner>/<repo>`')
-  .option('--kinds <kinds>', `${SERVE_KINDS_HELP}. Default: THINK_GITHUB_EVENT_KINDS if set, else every kind`)
+  .option('--event-kinds <kinds>', `${SERVE_KINDS_HELP}. Default: THINK_GITHUB_EVENT_KINDS if set, else every kind`)
   .option('--curation <mode>', `${SERVE_CURATION_HELP}. Default: THINK_GITHUB_CURATION if set (github only), else full`)
   .option('--max-words <n>', SERVE_MAX_WORDS_HELP)
   .action(async (kind: string, pattern: string, flags: ServeSettingsFlags) => {
@@ -244,7 +246,7 @@ serveCommand
     }
   });
 
-// `think serve set <kind> <pattern> [--kinds ...] [--curation ...] [--max-words ...]`
+// `think serve set <kind> <pattern> [--event-kinds ...] [--curation ...] [--max-words ...]`
 // (think-cli#119). The host-side way to change a live subscription's ingest
 // settings. `unsubscribe` + `subscribe` would cascade its stored credential
 // and its poll position away; this touches neither.
@@ -253,7 +255,7 @@ serveCommand
   .description("Change a subscription's event kinds and curation mode in place")
   .argument('<kind>', 'Connector kind, e.g. `github`')
   .argument('<pattern>', 'Source pattern, e.g. `<owner>/<repo>` for github')
-  .option('--kinds <kinds>', `${SERVE_KINDS_HELP}; or \`default\` to clear the list`)
+  .option('--event-kinds <kinds>', `${SERVE_KINDS_HELP}; or \`default\` to clear the list`)
   .option('--curation <mode>', `${SERVE_CURATION_HELP}; or \`default\` to clear the setting`)
   .option('--max-words <n>', `${SERVE_MAX_WORDS_HELP}; or \`default\` to clear the setting`)
   .action(async (kind: string, pattern: string, flags: ServeSettingsFlags) => {
@@ -263,7 +265,7 @@ serveCommand
 
     const settings = serveSettingsFromFlags(flags, true);
     if (Object.keys(settings).length === 0) {
-      console.error('set: nothing to change. Give at least one of --kinds, --curation, --max-words.');
+      console.error('set: nothing to change. Give at least one of --event-kinds, --curation, --max-words.');
       process.exitCode = 1;
       return;
     }

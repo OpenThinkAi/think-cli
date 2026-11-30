@@ -235,15 +235,11 @@ export function enforceBrief(
   result: TerminalEventCurationResult,
   maxWords: number,
 ): TerminalEventCurationResult {
-  const first = result.memories[0];
-  if (!first) return result;
-  const content = clampToSingleLine(first.content, maxWords);
-  if (content.length === 0) {
-    // validateTerminalEventResult already rejects blank content; this guards
-    // the contract if that ever changes.
-    throw new Error('Terminal-event curation (brief) returned an empty memory');
-  }
-  return { memories: [{ content, topics: first.topics.slice(0, 3) }] };
+  // validateTerminalEventResult guarantees at least one non-blank memory.
+  const first = result.memories[0]!;
+  return {
+    memories: [{ content: clampToSingleLine(first.content, maxWords), topics: first.topics.slice(0, 3) }],
+  };
 }
 
 /** Assemble the user-message portion of the terminal-event curation prompt.
