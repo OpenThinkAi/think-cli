@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [3.4.0] — 2026-11-30
+
+Lets a `think serve` GitHub subscription choose which event kinds it ingests and adds a
+brief curation mode that writes one short line per event (think-cli#119). Existing
+subscriptions behave as before.
+
+### Added
+
+- **A GitHub subscription can choose which event kinds it ingests (think-cli#119).** `think serve` used to take all four kinds from every GitHub subscription: `pull_request.merged`, `pull_request.closed_unmerged`, `issue.closed` and `release.published`. A subscription can now name the ones it wants, with `--kinds` on `think serve subscribe` or `think subscribe add`. `THINK_GITHUB_EVENT_KINDS` (comma-separated) sets a proxy-wide default for subscriptions without their own list, which is the quick way to narrow an existing deployment. Unwanted items are dropped before their comments and reviews are fetched, so a filtered subscription also makes fewer GitHub API calls. An unknown kind name is rejected with the valid kinds listed, and an invalid `THINK_GITHUB_EVENT_KINDS` stops `think serve` at boot. A skipped item is not ingested later if the filter is widened.
+- **Brief curation mode: one single-line memory per event (think-cli#119).** `--curation brief` asks the curator for exactly one line per event (what changed, who merged it, any ticket reference in the title or body) instead of several paragraph memories, and `--max-words` caps its length (5-200, default 30). Both limits are enforced on the model's output in code. In brief mode the `comments` and `reviews` fields are removed from the payload before the LLM call, so review discussion is neither narrated nor sent to the provider. `THINK_GITHUB_CURATION` and `THINK_GITHUB_CURATION_MAX_WORDS` set proxy-wide defaults for GitHub subscriptions. The mode can be set on a subscription of any connector kind.
+- **`think serve set` and `think subscribe set` change a live subscription's settings in place (think-cli#119).** `think serve set <kind> <pattern>` on the proxy host, or `think subscribe set <id>` from a client, takes `--kinds`, `--curation` and `--max-words`; the value `default` clears a setting. The subscription's stored credential, poll position and redact selectors are untouched, where removing and re-adding it would have deleted the credential. Changes apply from the next poll with no restart. `think serve status` and `think subscribe list` show each subscription's own settings.
+- **`PATCH /v1/subscriptions/:id` (think-cli#119).** The route behind `think subscribe set`. `POST /v1/subscriptions` accepts the same optional `event_kinds`, `curation` and `max_words` fields, and every subscription response now carries them (`null` when not set). Reference: [`packages/cli/docs/serve.md`](packages/cli/docs/serve.md#event-kinds-and-curation-mode).
+
+### Not changed
+
+- **Existing subscriptions behave as before.** All three settings start unset, which resolves to every event kind and full curation. The proxy database gains three nullable columns on `subscriptions` through an automatic migration on the next boot. To use the settings against a remote proxy, upgrade `think serve` on the proxy host first: an older proxy ignores the new fields, and `think subscribe add` and `think subscribe set` say so.
+
 ## [3.3.1] — 2026-11-30
 
 Fixes the Claude Code `UserPromptSubmit` hook, which has never injected context

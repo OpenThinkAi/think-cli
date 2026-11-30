@@ -14,9 +14,10 @@ All success responses wrap the resource in an envelope (`{ subscription }`, `{ s
 |---|---|---|---|---|---|
 | `GET` | `/v1/health` | — | Liveness probe. **Process-reachable only**, no DB probe. | `200 { status, version }` | — |
 | `GET` | `/v1/events` | Bearer | Read events for a subscription. Required `?subscription_id=<id>`; optional `?since=<server_seq>` (default `0`) and `?limit=<n>` (default `100`, max `1000`). Updates `subscriptions.last_polled_at` as a side effect. | `200 { events: [{ id, subscription_id, payload, server_seq, created_at }], next_since }`. **`next_since` is `null` when the page is empty** — retain your prior cursor and re-poll. | `400` invalid query (missing/invalid `subscription_id`, `since`, or `limit` over 1000); `404` unknown `subscription_id` (deliberate — saves you from polling a typo'd id forever) |
-| `POST` | `/v1/subscriptions` | Bearer | Create a subscription. Body `{ kind, pattern }` — both trimmed, must be non-empty after trimming; **`kind` is not validated against an allowlist** (connectors define their own kinds, e.g. `github`, `linear`, `slack`). **No dedup** — POSTing the same `(kind, pattern)` twice yields two distinct subscriptions, each with its own cursor. Intentional for the fan-out model where each consumer owns its own poll position. Sets a `Location: /v1/subscriptions/{id}` header on the 201. | `201 { subscription: { id, kind, pattern, created_at, last_polled_at } }` | `400` with `error: "invalid json body"` (malformed/missing JSON) or `error: "invalid body"` (schema validation failed; `detail` carries Zod issues) |
-| `GET` | `/v1/subscriptions` | Bearer | List all subscriptions, ordered by `created_at`. | `200 { subscriptions: [{ id, kind, pattern, created_at, last_polled_at }] }` | — |
+| `POST` | `/v1/subscriptions` | Bearer | Create a subscription. Body `{ kind, pattern }` — both trimmed, must be non-empty after trimming; **`kind` is not validated against an allowlist** (connectors define their own kinds, e.g. `github`, `linear`, `slack`). Optional `event_kinds`, `curation` and `max_words` set the [ingest settings](#event-kinds-and-curation-mode) at creation, with the same rules as `PATCH`. **No dedup** — POSTing the same `(kind, pattern)` twice yields two distinct subscriptions, each with its own cursor. Intentional for the fan-out model where each consumer owns its own poll position. Sets a `Location: /v1/subscriptions/{id}` header on the 201. | `201 { subscription: { id, kind, pattern, created_at, last_polled_at, event_kinds, curation, max_words } }` — the three settings are `null` when not set | `400` with `error: "invalid json body"` (malformed/missing JSON), `error: "invalid body"` (schema validation failed; `detail` carries Zod issues), or a plain-words `error` naming an invalid setting |
+| `GET` | `/v1/subscriptions` | Bearer | List all subscriptions, ordered by `created_at`. | `200 { subscriptions: [{ id, kind, pattern, created_at, last_polled_at, event_kinds, curation, max_words }] }` | — |
 | `GET` | `/v1/subscriptions/:id` | Bearer | Fetch one. | `200 { subscription: {...} }` | `404` unknown id |
+| `PATCH` | `/v1/subscriptions/:id` | Bearer | Change a subscription's [ingest settings](#event-kinds-and-curation-mode) in place. Body: any of `event_kinds` (string array), `curation` (`"full"` or `"brief"`), `max_words` (integer `5`-`200`). A field left out is unchanged; `null` clears it back to the proxy default. Nothing else on the subscription changes: its cursor, redact selectors and stored credential stay. | `200 { subscription: {...} }` | `400` unknown event kind (the message lists the valid kinds), `event_kinds` on a non-`github` subscription, an invalid mode or word cap, an unknown field, or an empty body; `404` unknown id |
 | `DELETE` | `/v1/subscriptions/:id` | Bearer | Remove. Cascades to events **and stored credentials** for that subscription. | `204` | `404` unknown id |
 | `PUT` | `/v1/subscriptions/:id/credential` | Bearer | Store (or rotate) the encrypted credential for a subscription. Body `{ credential: string }` (must be non-empty). Encrypted with AES-256-GCM and persisted to `source_credentials`. **Returns `204` with no body** so the response leaks nothing about whether this was a create vs update. | `204` | `400` invalid/empty body; `404` unknown subscription |
 | `POST` | `/v1/subscriptions/:id/credential/test` | Bearer | Verify the stored credential by calling the connector's `verifyCredential`. Connector throws are caught and surfaced as `{ ok: false, detail: 'verify failed: ...' }` — the credential never escapes into a response or log. | `200 { ok: boolean, detail?: string }` | `404` unknown subscription **or** no credential stored (`{ error: 'no credential stored' }`); `501` connector has no `verifyCredential` |
@@ -39,7 +40,7 @@ Comparison is constant-time (`crypto.timingSafeEqual`) — pick a long random to
 
 Single SQLite file. Path configurable via `THINK_DB_PATH` (default: `./open-think.sqlite` relative to the working directory). The file is created on first boot. Schema:
 
-- `subscriptions(id TEXT PK, kind, pattern, created_at, last_polled_at, cursor, redact_selectors)` — `cursor` is opaque per-connector JSON (TEXT) the framework persists verbatim; each connector picks its own shape. `redact_selectors` is a JSON string array (NULL = none), set by `PUT /v1/subscriptions/:id/redact`.
+- `subscriptions(id TEXT PK, kind, pattern, created_at, last_polled_at, cursor, redact_selectors, event_kinds, curation, curation_max_words)` — `cursor` is opaque per-connector JSON (TEXT) the framework persists verbatim; each connector picks its own shape. `redact_selectors` is a JSON string array (NULL = none), set by `PUT /v1/subscriptions/:id/redact`. `event_kinds` (JSON string array), `curation` (`full` or `brief`) and `curation_max_words` are the [ingest settings](#event-kinds-and-curation-mode); each is NULL when not set. An existing database gains the three columns on the next boot, all NULL.
 - `events(id, subscription_id, payload_json, episode_key, server_seq INTEGER PK AUTOINCREMENT, created_at)` with `FOREIGN KEY (subscription_id) → subscriptions(id) ON DELETE CASCADE` and `UNIQUE(subscription_id, id)` so `INSERT OR IGNORE` safely tolerates a connector replaying ids on transient errors. `episode_key` is the connector-stamped stable identifier for the source event (e.g. `github:org/repo#536`, `linear:TEAM-123`, `meeting:<uuid>`); downstream proxy-curated memories group sibling rows under it. Index `events_episode_key_ts` on `(episode_key, created_at)` covers per-episode lookups.
 - `source_credentials(subscription_id TEXT PK, ciphertext BLOB, nonce BLOB, created_at)` with the same FK cascade off `subscriptions(id)`. AES-256-GCM (12-byte nonce, 16-byte auth tag appended to `ciphertext`). One row per subscription; `PUT /v1/subscriptions/:id/credential` upserts.
 
@@ -112,13 +113,60 @@ Polls within a tick run **serially**: `node:sqlite` is `DatabaseSync` so JS-leve
 Registered connector kinds:
 
 - **`mock`** — synthetic event generator used by the e2e test. Pattern `"N"` where N is an integer ≥ 1 emits N events per poll with monotonic ids; anything else (non-integer, `"0"`, negatives, empty string) emits 1. Cursor is `{ count: number }`. Implements `verifyCredential` as a non-empty-string check so the credential-test endpoint has a kind to exercise without needing a live source.
-- **`github`** (AGT-387) — emits a terminal event for each PR merged, PR closed-unmerged, issue closed, and release published in a subscribed `<owner>/<repo>`. Cursor tracks `updated_at`-since plus a FIFO set of emitted release ids. Credential is a GitHub PAT; `verifyCredential` probes `/user`.
+- **`github`** (AGT-387) — emits a terminal event for each PR merged, PR closed-unmerged, issue closed, and release published in a subscribed `<owner>/<repo>` (a subscription can [choose which of these it ingests](#event-kinds-and-curation-mode)). Cursor tracks `updated_at`-since plus a FIFO set of emitted release ids. Credential is a GitHub PAT; `verifyCredential` probes `/user`.
 - **`linear`** (AGT-392) — emits a terminal event when an issue moves into a `completed`- or `canceled`-type workflow state. Pattern is a Linear team key (e.g. `ENG`). Credential is a personal API key (`lin_api_…`).
 - **`meeting`** (AGT-393) — emits one terminal event per finalized meeting transcript. Pattern is the provider; v1 ships Granola, authenticated with a workspace-scoped API key.
 - **`notion`** (AGT-395) — emits a terminal event each time a Notion page is observed with the team's "canonical" property asserted. See dedicated section below.
 - **`slack`** (AGT-394) — emits one `thread.closed` event per thread the team marks settled via a designated closing reaction on the thread root, plus one `huddle.transcript` event per huddle or transcript file in that thread. See the two dedicated sections below.
 
 The GitHub connector — first real-world target after `mock` — has a forward-looking design sketch at [`serve-design/connectors-github.md`](./serve-design/connectors-github.md), covering per-endpoint cursors, conditional-GET headers, rate-limit handling, and multi-endpoint fan-out.
+
+### Event kinds and curation mode
+
+Two per-subscription settings control how much a subscription writes into the team cortex. Both are unset by default, and an unset subscription behaves as it always has: every event kind, full curation.
+
+| Setting | Values | Applies to |
+|---|---|---|
+| Event kinds | Any of `pull_request.merged`, `pull_request.closed_unmerged`, `issue.closed`, `release.published` | `github` subscriptions only |
+| Curation mode | `full` (1..N paragraph memories per event) or `brief` (one single-line memory per event) | Any subscription |
+| Max words | `5`-`200`, default `30`. The word cap for a brief memory; ignored in full mode | Any subscription |
+
+**Where a setting comes from.** For each setting the proxy uses the first of these that is set:
+
+1. The subscription's own value.
+2. The proxy-wide environment default, for `github` subscriptions only: `THINK_GITHUB_EVENT_KINDS` (comma-separated kinds), `THINK_GITHUB_CURATION` (`full` or `brief`), `THINK_GITHUB_CURATION_MAX_WORDS`.
+3. The built-in default: every kind, `full`, 30 words.
+
+The environment defaults are the quickest way to change an existing deployment: set them and restart, and every GitHub subscription without its own value follows. An invalid value (an unknown kind, an unknown mode, a word cap out of range) stops `think serve` at boot with the variable named, so a typo cannot silently ingest everything.
+
+**Setting them.** On the proxy host:
+
+```sh
+# New subscription
+think serve subscribe github owner/repo --kinds pull_request.merged --curation brief --max-words 30
+
+# Existing subscription, in place. `default` clears a setting back to the proxy default.
+think serve set github owner/repo --kinds pull_request.merged,release.published
+think serve set github owner/repo --curation brief
+think serve set github owner/repo --kinds default
+
+think serve status    # shows each subscription's own settings
+```
+
+From a client, with the bearer token:
+
+```sh
+think subscribe add github owner/repo --kinds pull_request.merged --curation brief --accept-data-flow
+think subscribe set <id> --curation brief --max-words 30
+think subscribe set <id> --kinds default
+think subscribe list  # the `settings` column shows each subscription's own values
+```
+
+Use `set` to change a live subscription. Removing and re-adding it would delete its stored credential and its poll position; `set` touches neither, and it leaves the redact selectors alone too. A change applies from the next poll (event kinds) and the next curation pass (curation mode), with no restart.
+
+**What the kind filter does.** The GitHub connector drops unwanted items at the source, before it fetches their comments and reviews, so a filtered subscription also makes fewer GitHub API calls. A skipped item is skipped for good: the poll position still moves past it, so widening the filter later starts from that point and does not bring back what was filtered out. An unknown kind name is rejected with the list of valid kinds, by the CLI and by the proxy.
+
+**What brief mode does.** The curator is asked for exactly one memory: one line saying what changed, who merged, closed or published it, and any ticket reference in the title or body (for example `PR 536 merged by alice: fixes the OAuth refresh race (AGT-123)`). The proxy then enforces that in code, whatever the model returned: it keeps the first memory only, joins it onto one line, and cuts it at the word cap (a cut memory ends in `…`). In brief mode the `comments` and `reviews` fields are removed from the event payload before it is sent to the LLM, so review discussion is neither narrated nor sent to the provider.
 
 ### Notion connector and the canonical-page convention (AGT-395)
 

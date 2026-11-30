@@ -279,4 +279,105 @@ describe('think subscribe surface', () => {
     await expect(run(['redact-set', 'no-such-sub', '$.user.email'])).rejects.toThrow(/process\.exit\(1\)/);
     expect(getConfig().subscriptions?.redact?.['no-such-sub']).toBeUndefined();
   });
+
+  // think-cli#119: event-kind filter + brief curation, on add and on set.
+  function settingsRow(subId: string) {
+    return proxy.db
+      .prepare('SELECT event_kinds, curation, curation_max_words FROM subscriptions WHERE id = ?')
+      .get(subId) as { event_kinds: string | null; curation: string | null; curation_max_words: number | null };
+  }
+
+  async function addAndGetId(args: string[]): Promise<{ subId: string; logs: string[] }> {
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      logs.push(String(line));
+    });
+    await run(['add', ...args, '--accept-data-flow']);
+    const idLine = logs.find((l) => l.includes('id:'))!;
+    return { subId: idLine.split('id:')[1]!.trim().replace(/\x1b\[\d+m/g, ''), logs };
+  }
+
+  it('add --kinds --curation --max-words stores the settings on the proxy (#119)', async () => {
+    const { subId, logs } = await addAndGetId([
+      'github', 'octo/widget', '--kinds', 'pull_request.merged,release.published', '--curation', 'brief', '--max-words', '25',
+    ]);
+    expect(settingsRow(subId)).toEqual({
+      event_kinds: '["pull_request.merged","release.published"]',
+      curation: 'brief',
+      curation_max_words: 25,
+    });
+    expect(logs.some((l) => l.includes('pull_request.merged, release.published'))).toBe(true);
+
+    logs.length = 0;
+    await run(['list']);
+    expect(
+      logs.some((l) => l.includes('kinds=pull_request.merged,release.published curation=brief max-words=25')),
+    ).toBe(true);
+  });
+
+  it('add with no settings flags leaves every setting unset (#119)', async () => {
+    const { subId } = await addAndGetId(['github', 'octo/plain']);
+    expect(settingsRow(subId)).toEqual({ event_kinds: null, curation: null, curation_max_words: null });
+  });
+
+  it('add rejects an unknown kind before contacting the proxy, listing the valid kinds (#119)', async () => {
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      errors.push(String(line));
+    });
+    await expect(
+      run(['add', 'github', 'octo/widget', '--kinds', 'pull_request.merged,pr.opened', '--accept-data-flow']),
+    ).rejects.toThrow(/process\.exit\(1\)/);
+    const message = errors.join('\n');
+    expect(message).toContain('unknown GitHub event kind: pr.opened');
+    expect(message).toContain('pull_request.merged, pull_request.closed_unmerged, issue.closed, release.published');
+    expect(proxy.db.prepare('SELECT COUNT(*) AS n FROM subscriptions').get()).toEqual({ n: 0 });
+  });
+
+  it('add rejects --kinds on a non-github subscription (#119)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(
+      run(['add', 'mock', '1', '--kinds', 'issue.closed', '--accept-data-flow']),
+    ).rejects.toThrow(/process\.exit\(1\)/);
+    expect(proxy.db.prepare('SELECT COUNT(*) AS n FROM subscriptions').get()).toEqual({ n: 0 });
+  });
+
+  it('set changes an existing subscription in place and keeps its credential (#119)', async () => {
+    const { subId } = await addAndGetId(['github', 'octo/widget']);
+    const { setCredential } = await import('../../src/lib/proxy-client.js');
+    await setCredential({ proxyUrl: proxy.url, token: proxy.token }, subId, 'ghp_keep_me');
+    const credentialRows = () =>
+      proxy.db.prepare('SELECT COUNT(*) AS n FROM source_credentials WHERE subscription_id = ?').get(subId);
+    expect(credentialRows()).toEqual({ n: 1 });
+
+    await run(['set', subId, '--kinds', 'pull_request.merged', '--curation', 'brief', '--max-words', '30']);
+    expect(settingsRow(subId)).toEqual({
+      event_kinds: '["pull_request.merged"]',
+      curation: 'brief',
+      curation_max_words: 30,
+    });
+    expect(credentialRows()).toEqual({ n: 1 });
+
+    // `default` clears one setting and leaves the others alone.
+    await run(['set', subId, '--kinds', 'default']);
+    expect(settingsRow(subId)).toEqual({ event_kinds: null, curation: 'brief', curation_max_words: 30 });
+    await run(['set', subId, '--curation', 'default', '--max-words', 'default']);
+    expect(settingsRow(subId)).toEqual({ event_kinds: null, curation: null, curation_max_words: null });
+    expect(credentialRows()).toEqual({ n: 1 });
+  });
+
+  it('set fails non-zero with nothing to change, a bad value, or an unknown subscription (#119)', async () => {
+    const { subId } = await addAndGetId(['github', 'octo/widget']);
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      errors.push(String(line));
+    });
+    await expect(run(['set', subId])).rejects.toThrow(/process\.exit\(1\)/);
+    expect(errors.join('\n')).toContain('nothing to change');
+    await expect(run(['set', subId, '--curation', 'tiny'])).rejects.toThrow(/process\.exit\(1\)/);
+    await expect(run(['set', subId, '--max-words', '2'])).rejects.toThrow(/process\.exit\(1\)/);
+    await expect(run(['set', 'no-such-sub', '--curation', 'brief'])).rejects.toThrow(/process\.exit\(1\)/);
+    expect(errors.join('\n')).toContain('subscription not found');
+    expect(settingsRow(subId)).toEqual({ event_kinds: null, curation: null, curation_max_words: null });
+  });
 });

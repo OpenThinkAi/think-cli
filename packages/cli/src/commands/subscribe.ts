@@ -10,8 +10,22 @@ import {
   setCredential,
   setRedactSelectors,
   testCredential,
+  updateSubscription,
   type ProxyConfig,
+  type SubscriptionRecord,
+  type SubscriptionSettings,
 } from '../lib/proxy-client.js';
+import {
+  CURATION_MODES,
+  DEFAULT_BRIEF_MAX_WORDS,
+  GITHUB_EVENT_KINDS,
+  MAX_BRIEF_MAX_WORDS,
+  MIN_BRIEF_MAX_WORDS,
+  SubscriptionSettingError,
+  parseBriefMaxWords,
+  parseCurationMode,
+  parseGitHubEventKindsList,
+} from '../lib/subscription-settings.js';
 import {
   installAgent as installSubscribeAgent,
   uninstallAgent as uninstallSubscribeAgent,
@@ -156,13 +170,79 @@ subscribeCommand.addCommand(new Command('configure')
     console.log(chalk.green('✓') + ` Proxy configured: ${parsed.origin}`);
   }));
 
+// Ingest settings (think-cli#119), shared by `subscribe add` and
+// `subscribe set`. `default` is accepted only by `set`, where it clears a
+// setting back to the proxy's default.
+interface SettingsFlags {
+  kinds?: string;
+  curation?: string;
+  maxWords?: string;
+}
+
+const KINDS_HELP = `Comma-separated GitHub event kinds to ingest: ${GITHUB_EVENT_KINDS.join(', ')}`;
+const CURATION_HELP = 'How events become memories: `full` (several paragraph memories per event) or `brief` (one single-line memory per event)';
+const MAX_WORDS_HELP = `Word cap for a brief memory, ${MIN_BRIEF_MAX_WORDS}-${MAX_BRIEF_MAX_WORDS} (proxy default ${DEFAULT_BRIEF_MAX_WORDS}); used only in brief mode`;
+
+/**
+ * Turn the settings flags into a request body, checking each value here so a
+ * typo is reported with the valid values instead of a bare 400 from the
+ * proxy (which enforces the same rules). `allowDefault` lets the literal
+ * `default` clear a setting (sent as null). Returns only the flags given.
+ */
+function settingsFromFlags(cmd: string, flags: SettingsFlags, allowDefault: boolean): SubscriptionSettings {
+  const settings: SubscriptionSettings = {};
+  const isDefault = (v: string) => allowDefault && v.trim().toLowerCase() === 'default';
+  try {
+    if (flags.kinds !== undefined) {
+      settings.event_kinds = isDefault(flags.kinds) ? null : parseGitHubEventKindsList(flags.kinds);
+    }
+    if (flags.curation !== undefined) {
+      settings.curation = isDefault(flags.curation) ? null : parseCurationMode(flags.curation);
+    }
+    if (flags.maxWords !== undefined) {
+      settings.max_words = isDefault(flags.maxWords) ? null : parseBriefMaxWords(flags.maxWords);
+    }
+  } catch (err) {
+    if (err instanceof SubscriptionSettingError) fail(`${cmd}: ${err.message}`);
+    throw err;
+  }
+  return settings;
+}
+
+/** One-line summary of a subscription's own settings; `-` when none are set. */
+function describeSettings(sub: SubscriptionRecord): string {
+  const parts: string[] = [];
+  if (sub.event_kinds && sub.event_kinds.length > 0) parts.push(`kinds=${sub.event_kinds.join(',')}`);
+  if (sub.curation) parts.push(`curation=${sub.curation}`);
+  if (typeof sub.max_words === 'number') parts.push(`max-words=${sub.max_words}`);
+  return parts.length > 0 ? parts.join(' ') : '-';
+}
+
+function printSettings(sub: SubscriptionRecord): void {
+  const unset = chalk.dim('(proxy default)');
+  console.log(`  ${chalk.cyan('kinds:')}     ${sub.event_kinds && sub.event_kinds.length > 0 ? sub.event_kinds.join(', ') : unset}`);
+  console.log(`  ${chalk.cyan('curation:')}  ${sub.curation ?? unset}`);
+  console.log(`  ${chalk.cyan('max words:')} ${typeof sub.max_words === 'number' ? sub.max_words : unset}`);
+}
+
+const PROXY_TOO_OLD_FOR_SETTINGS =
+  'the proxy does not support event kinds or curation settings yet. Upgrade `think serve` on the proxy host';
+
 // `think subscribe add <kind> <pattern>`
 subscribeCommand.addCommand(new Command('add')
-  .description('Create a subscription on the proxy (e.g. `think subscribe add mock 3`)')
-  .argument('<kind>', 'Source kind (today only `mock` is registered; github/linear/... land in follow-ups)')
+  .description('Create a subscription on the proxy (e.g. `think subscribe add github org/repo`)')
+  .argument('<kind>', 'Source kind: github, linear, meeting, notion, slack (or mock for testing)')
   .argument('<pattern>', 'Pattern the connector understands (kind-specific)')
   .option('--accept-data-flow', 'Acknowledge that ingested events flow into the proxy-side curator (and to Anthropic if curator consent is granted). Required for non-interactive use; interactive sessions get a y/N prompt instead.')
-  .action(async (kind: string, pattern: string, opts: { acceptDataFlow?: boolean }) => {
+  .option('--kinds <kinds>', `${KINDS_HELP}. GitHub only. Default: the proxy default (every kind, unless THINK_GITHUB_EVENT_KINDS is set there)`)
+  .option('--curation <mode>', `${CURATION_HELP}. Default: the proxy default (full, unless THINK_GITHUB_CURATION is set there)`)
+  .option('--max-words <n>', MAX_WORDS_HELP)
+  .action(async (kind: string, pattern: string, opts: { acceptDataFlow?: boolean } & SettingsFlags) => {
+    // Check the settings before the consent prompt so a typo costs nothing.
+    const settings = settingsFromFlags('subscribe add', opts, false);
+    if (settings.event_kinds !== undefined && kind !== 'github') {
+      fail(`subscribe add: --kinds applies to github subscriptions only (this one is ${kind}).`);
+    }
     // AGT-066 AC #1: explicit acknowledgment that third-party events
     // (commenter words, ticket bodies, webhook payloads) will flow through
     // the proxy's curator into the team cortex. Friction is the point.
@@ -175,11 +255,23 @@ subscribeCommand.addCommand(new Command('add')
 
     const proxy = getProxyConfig();
     try {
-      const sub = await createSubscription(proxy, kind, pattern);
+      const sub = await createSubscription(proxy, kind, pattern, settings);
       console.log(chalk.green('✓') + ` Created subscription`);
       console.log(`  ${chalk.cyan('id:')}      ${sub.id}`);
       console.log(`  ${chalk.cyan('kind:')}    ${sub.kind}`);
       console.log(`  ${chalk.cyan('pattern:')} ${sub.pattern}`);
+      if (Object.keys(settings).length > 0) {
+        // A proxy that predates these settings accepts the request, ignores
+        // the fields it does not know and returns a subscription without
+        // them. Say so plainly: the subscription exists, but it would ingest
+        // every kind with full curation.
+        if (sub.event_kinds === undefined && sub.curation === undefined && sub.max_words === undefined) {
+          console.error(chalk.red(`subscribe add: the subscription was created, but ${PROXY_TOO_OLD_FOR_SETTINGS}, then run \`think subscribe set ${sub.id}\` with the same options.`));
+          process.exitCode = 1;
+        } else {
+          printSettings(sub);
+        }
+      }
       console.log(chalk.dim(`  Configure per-subscription redact selectors with:`));
       console.log(chalk.dim(`    think subscribe redact-set ${sub.id} '$.user.email' '$.headers.x-real-ip'`));
     } catch (err) {
@@ -230,13 +322,51 @@ subscribeCommand.addCommand(new Command('list')
       const widthId = Math.max(2, ...subs.map((s) => s.id.length));
       const widthKind = Math.max(4, ...subs.map((s) => s.kind.length));
       const widthPattern = Math.max(7, ...subs.map((s) => s.pattern.length));
-      console.log(`${'id'.padEnd(widthId)}  ${'kind'.padEnd(widthKind)}  ${'pattern'.padEnd(widthPattern)}  last_polled_at`);
-      for (const s of subs) {
-        const last = s.last_polled_at ?? '(never)';
-        console.log(`${s.id.padEnd(widthId)}  ${s.kind.padEnd(widthKind)}  ${s.pattern.padEnd(widthPattern)}  ${last}`);
-      }
+      const lasts = subs.map((s) => s.last_polled_at ?? '(never)');
+      const widthLast = Math.max(14, ...lasts.map((l) => l.length));
+      console.log(`${'id'.padEnd(widthId)}  ${'kind'.padEnd(widthKind)}  ${'pattern'.padEnd(widthPattern)}  ${'last_polled_at'.padEnd(widthLast)}  settings`);
+      subs.forEach((s, i) => {
+        console.log(`${s.id.padEnd(widthId)}  ${s.kind.padEnd(widthKind)}  ${s.pattern.padEnd(widthPattern)}  ${lasts[i]!.padEnd(widthLast)}  ${describeSettings(s)}`);
+      });
     } catch (err) {
       if (err instanceof ProxyError) fail(`subscribe list: ${err.message}`);
+      throw err;
+    }
+  }));
+
+// `think subscribe set <id> [--kinds ...] [--curation ...] [--max-words ...]`
+// (think-cli#119)
+//
+// Changes an existing subscription's ingest settings in place. This is the
+// way to adjust a live subscription: `subscribe remove` + `subscribe add`
+// would delete its stored credential and its poll position.
+subscribeCommand.addCommand(new Command('set')
+  .description("Change a subscription's event kinds and curation mode in place")
+  .argument('<id>', 'Subscription id from `subscribe list`')
+  .option('--kinds <kinds>', `${KINDS_HELP}; or \`default\` to clear the list. GitHub only`)
+  .option('--curation <mode>', `${CURATION_HELP}; or \`default\` to clear the setting`)
+  .option('--max-words <n>', `${MAX_WORDS_HELP}; or \`default\` to clear the setting`)
+  .action(async (id: string, opts: SettingsFlags) => {
+    const settings = settingsFromFlags('subscribe set', opts, true);
+    if (Object.keys(settings).length === 0) {
+      fail(`subscribe set: nothing to change. Give at least one of --kinds, --curation (${CURATION_MODES.join(' | ')}), --max-words.`);
+    }
+    const proxy = getProxyConfig();
+    try {
+      const sub = await updateSubscription(proxy, id, settings);
+      console.log(chalk.green('✓') + ` Updated subscription ${sub.id} (${sub.kind} ${sub.pattern})`);
+      printSettings(sub);
+      console.log(chalk.dim('  Applies from the next poll. The stored credential and poll position are unchanged.'));
+      console.log(chalk.dim('  Events a narrower filter skipped are not ingested later if you widen it.'));
+    } catch (err) {
+      if (err instanceof ProxyError) {
+        // A proxy that predates these settings has no PATCH route; its
+        // authed catch-all answers 404 "endpoint not found".
+        if (err.status === 404 && err.message.startsWith('endpoint not found')) {
+          fail(`subscribe set: ${PROXY_TOO_OLD_FOR_SETTINGS}, then re-run this command.`);
+        }
+        fail(`subscribe set: ${err.message}`);
+      }
       throw err;
     }
   }));

@@ -244,3 +244,140 @@ describe('think serve status (AGT-388 AC #4)', () => {
     expect(out).toMatch(/\(none\)/);
   });
 });
+
+// think-cli#119 — host-side event-kind filter + brief curation.
+describe('think serve subscribe / set: ingest settings (#119)', () => {
+  function settingsRow(pattern: string) {
+    const db = openDb(process.env.THINK_DB_PATH as string);
+    try {
+      return db
+        .prepare('SELECT event_kinds, curation, curation_max_words FROM subscriptions WHERE kind = ? AND pattern = ?')
+        .get('github', pattern) as
+        | { event_kinds: string | null; curation: string | null; curation_max_words: number | null }
+        | undefined;
+    } finally {
+      db.close();
+    }
+  }
+
+  it('subscribe with no flags leaves every setting unset', async () => {
+    await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/plain']);
+    expect(settingsRow('octo/plain')).toEqual({ event_kinds: null, curation: null, curation_max_words: null });
+    expect(getOutput()).not.toMatch(/settings:/);
+  });
+
+  it('subscribe --kinds --curation --max-words stores the settings on a new subscription', async () => {
+    await findSub('subscribe').parseAsync([
+      'node', 'subscribe', 'github', 'octo/widget',
+      '--kinds', 'pull_request.merged,release.published', '--curation', 'brief', '--max-words', '25',
+    ]);
+    expect(settingsRow('octo/widget')).toEqual({
+      event_kinds: '["pull_request.merged","release.published"]',
+      curation: 'brief',
+      curation_max_words: 25,
+    });
+    expect(getOutput()).toMatch(/settings: kinds=pull_request\.merged,release\.published curation=brief max-words=25/);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('subscribe rejects an unknown kind, lists the valid ones, and creates nothing', async () => {
+    await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/widget', '--kinds', 'pr.merged']);
+    expect(process.exitCode).toBe(1);
+    expect(getErrors()).toMatch(/unknown GitHub event kind: pr\.merged/);
+    expect(getErrors()).toMatch(/valid kinds: pull_request\.merged, pull_request\.closed_unmerged, issue\.closed, release\.published/);
+    expect(settingsRow('octo/widget')).toBeUndefined();
+  });
+
+  it('subscribe with flags on an existing subscription changes nothing and exits non-zero', async () => {
+    await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/widget']);
+    await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/widget', '--curation', 'brief']);
+    expect(process.exitCode).toBe(1);
+    expect(getErrors()).toMatch(/settings were NOT changed/);
+    expect(getErrors()).toMatch(/think serve set github octo\/widget/);
+    expect(settingsRow('octo/widget')).toEqual({ event_kinds: null, curation: null, curation_max_words: null });
+  });
+
+  it('set changes a live subscription and keeps its credential and poll position', async () => {
+    const db = openDb(process.env.THINK_DB_PATH as string);
+    const { subscription } = addSubscription(db, 'github', 'octo/widget');
+    const vault = createVault(loadVaultKey());
+    vault.store(db, subscription.id, 'ghp_keep_me');
+    db.prepare('UPDATE subscriptions SET cursor = ?, redact_selectors = ? WHERE id = ?').run(
+      '{"issuesSince":"2026-05-19T12:00:00.001Z"}',
+      '["$.user.email"]',
+      subscription.id,
+    );
+    db.close();
+
+    await findSub('set').parseAsync([
+      'node', 'set', 'github', 'octo/widget', '--kinds', 'pull_request.merged', '--curation', 'brief', '--max-words', '30',
+    ]);
+    expect(process.exitCode).toBeUndefined();
+    expect(getOutput()).toMatch(/updated: kind=github pattern=octo\/widget/);
+    expect(getOutput()).toMatch(/settings: kinds=pull_request\.merged curation=brief max-words=30/);
+    expect(settingsRow('octo/widget')).toEqual({
+      event_kinds: '["pull_request.merged"]',
+      curation: 'brief',
+      curation_max_words: 30,
+    });
+
+    const after = openDb(process.env.THINK_DB_PATH as string);
+    expect(createVault(loadVaultKey()).load(after, subscription.id)).toBe('ghp_keep_me');
+    expect(after.prepare('SELECT cursor, redact_selectors FROM subscriptions WHERE id = ?').get(subscription.id)).toEqual({
+      cursor: '{"issuesSince":"2026-05-19T12:00:00.001Z"}',
+      redact_selectors: '["$.user.email"]',
+    });
+    after.close();
+
+    // `default` clears one setting and leaves the rest.
+    await findSub('set').parseAsync(['node', 'set', 'github', 'octo/widget', '--kinds', 'default']);
+    expect(settingsRow('octo/widget')).toEqual({ event_kinds: null, curation: 'brief', curation_max_words: 30 });
+  });
+
+  it('set exits non-zero for nothing to change, bad values, and an unknown subscription', async () => {
+    await findSub('subscribe').parseAsync(['node', 'subscribe', 'github', 'octo/widget']);
+    const attempts: string[][] = [
+      [],
+      ['--kinds', 'nope'],
+      ['--curation', 'tiny'],
+      ['--max-words', '2'],
+      ['--max-words', 'many'],
+    ];
+    for (const flags of attempts) {
+      process.exitCode = undefined;
+      await findSub('set').parseAsync(['node', 'set', 'github', 'octo/widget', ...flags]);
+      expect(process.exitCode, flags.join(' ')).toBe(1);
+    }
+    expect(settingsRow('octo/widget')).toEqual({ event_kinds: null, curation: null, curation_max_words: null });
+
+    process.exitCode = undefined;
+    await findSub('set').parseAsync(['node', 'set', 'github', 'octo/missing', '--curation', 'brief']);
+    expect(process.exitCode).toBe(1);
+    expect(getErrors()).toMatch(/no subscription found for kind=github pattern=octo\/missing/);
+  });
+
+  it('set rejects event kinds on a non-github subscription but allows brief curation there', async () => {
+    await findSub('subscribe').parseAsync(['node', 'subscribe', 'linear', 'ENG']);
+    await findSub('set').parseAsync(['node', 'set', 'linear', 'ENG', '--kinds', 'issue.closed']);
+    expect(process.exitCode).toBe(1);
+    expect(getErrors()).toMatch(/only be set on a github subscription/);
+
+    process.exitCode = undefined;
+    await findSub('set').parseAsync(['node', 'set', 'linear', 'ENG', '--curation', 'brief']);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('status shows a subscription\'s settings, and nothing extra when none are set', async () => {
+    const db = openDb(process.env.THINK_DB_PATH as string);
+    addSubscription(db, 'github', 'octo/plain');
+    addSubscription(db, 'github', 'octo/widget', {
+      settings: { event_kinds: ['pull_request.merged'], curation: 'brief', max_words: 20 },
+    });
+    db.close();
+
+    await findSub('status').parseAsync(['node', 'status']);
+    const out = getOutput();
+    expect(out).toMatch(/kinds=pull_request\.merged curation=brief max-words=20/);
+    expect(out.match(/kinds=/g)).toHaveLength(1);
+  });
+});

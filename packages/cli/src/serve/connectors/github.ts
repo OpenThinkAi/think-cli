@@ -5,6 +5,11 @@ import type {
   SourceConnector,
   VerifyCredentialResult,
 } from './types.js';
+import {
+  readGitHubEnvDefaults,
+  resolveGitHubEventKinds,
+  type GitHubEventKind,
+} from '../../lib/subscription-settings.js';
 
 /**
  * GitHub source connector (AGT-387). Emits **only terminal events**:
@@ -65,6 +70,21 @@ import type {
  * `INSERT OR IGNORE` against the existing row: `github:<owner>/<repo>:
  * pr:<n>:merged`, `:pr:<n>:closed-unmerged`, `:issue:<n>:closed`,
  * `:release:<id>:published`.
+ *
+ * Event-kind filter (think-cli#119)
+ * ---------------------------------
+ * A subscription ingests only the kinds it asks for: its own list
+ * (`ctx.subscription.eventKinds`, set with `think subscribe add --kinds` /
+ * `think subscribe set --kinds`), else the proxy-wide
+ * `THINK_GITHUB_EVENT_KINDS`, else all four. The filter is applied here, at
+ * the source, so an unwanted item costs no enrichment calls: a closed issue
+ * or a PR is skipped before its comments and reviews are fetched (a PR still
+ * needs its one detail call, since merged vs. closed-unmerged is only known
+ * from it).
+ *
+ * A skipped item is skipped for good. The issues cursor still advances past
+ * it and a skipped release's id is still remembered, so widening the filter
+ * later starts from that point and does not backfill what was filtered out.
  *
  * Tests pass a `fetchImpl` and `now` to make HTTP and time injectable
  * without spinning up a real GitHub.
@@ -142,6 +162,14 @@ export interface CreateGitHubConnectorOptions {
    * all history). Malformed values are ignored.
    */
   ingestSince?: string;
+  /**
+   * Proxy-wide default for which event kinds to ingest, used by every
+   * subscription that has no list of its own. Defaults to
+   * `THINK_GITHUB_EVENT_KINDS` (comma-separated), else unset (all kinds).
+   * Unlike the numeric knobs above, a set-but-invalid env value THROWS at
+   * construction — a typo in a filter must not silently ingest everything.
+   */
+  eventKinds?: GitHubEventKind[];
 }
 
 export class GitHubRateLimitError extends Error {
@@ -307,6 +335,11 @@ export function createGitHubConnector(
     ingestSinceRaw && Number.isFinite(Date.parse(ingestSinceRaw))
       ? new Date(ingestSinceRaw).toISOString()
       : undefined;
+  // Proxy-wide event-kind default (think-cli#119). `readGitHubEnvDefaults`
+  // throws on an invalid THINK_GITHUB_EVENT_KINDS (and on an invalid
+  // THINK_GITHUB_CURATION*, which the curator reads later), so a bad value
+  // stops `think serve` here, at boot, with the variable named.
+  const defaultEventKinds = opts.eventKinds ?? readGitHubEnvDefaults().eventKinds;
   // Defer the global-fetch lookup to call time so test environments that
   // patch globalThis.fetch after this module loads still get picked up.
   const fetchImpl: FetchFn = opts.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
@@ -567,8 +600,14 @@ export function createGitHubConnector(
     token: string,
     p: ParsedPattern,
     item: GitHubIssueListItem,
+    wanted: ReadonlySet<string>,
   ): Promise<EventInput | null> {
     const detail = await getPullDetail(token, p, item.number);
+    // Merged vs. closed-unmerged is only known from the detail call. Drop an
+    // unwanted kind here, before the two enrichment calls below.
+    if (!wanted.has(detail.merged === true ? 'pull_request.merged' : 'pull_request.closed_unmerged')) {
+      return null;
+    }
     const [comments, reviews] = await Promise.all([
       listIssueComments(token, p, item.number),
       listPullReviews(token, p, item.number),
@@ -649,6 +688,13 @@ export function createGitHubConnector(
     const pattern = parsePattern(ctx.subscription.pattern);
     const token = ctx.credential;
 
+    // Which kinds this subscription ingests: its own list, else the
+    // proxy-wide default, else every kind.
+    const wanted = resolveGitHubEventKinds(ctx.subscription.eventKinds, defaultEventKinds);
+    const wantsPulls = wanted.has('pull_request.merged') || wanted.has('pull_request.closed_unmerged');
+    const wantsIssues = wanted.has('issue.closed');
+    const wantsReleases = wanted.has('release.published');
+
     const events: EventInput[] = [];
     const cursorIn = ctx.cursor ?? {};
     // Floor the cursor at `ingestSince`: a fresh sub (no cursor) starts at the
@@ -667,6 +713,10 @@ export function createGitHubConnector(
     // after we've already gathered events — we keep the partial batch and
     // resume next tick rather than discarding the whole tick's progress.
     let processedAll = true;
+    // True once the event-kind filter has skipped an item. A filtered walk
+    // can make real progress (cursor advanced) while gathering no events, so
+    // it counts as progress for the rate-limit branch below.
+    let filteredAny = false;
     try {
       for (const item of closed.items) {
         // Defensive guard — only closed items have a closed_at, but a row
@@ -675,16 +725,25 @@ export function createGitHubConnector(
         if (item.state !== 'closed' || !item.closed_at) continue;
 
         const isPR = !!item.pull_request;
-        const evt = isPR
-          ? await emitForClosedPull(token, pattern, item)
-          : await emitForClosedIssue(token, pattern, item);
+        // An unwanted family is skipped with no API call at all; the cursor
+        // below still advances past the item.
+        let evt: EventInput | null = null;
+        if (isPR) {
+          // A null here is always the filter: the PR's kind is not wanted.
+          if (wantsPulls) evt = await emitForClosedPull(token, pattern, item, wanted);
+          if (!evt) filteredAny = true;
+        } else if (wantsIssues) {
+          evt = await emitForClosedIssue(token, pattern, item);
+        } else {
+          filteredAny = true;
+        }
         if (evt) events.push(evt);
         // Advance only AFTER a successful emit so a mid-item throw leaves
         // the cursor at the last fully-processed item.
         issuesSince = maxIso(issuesSince, item.updated_at);
       }
     } catch (err) {
-      if (err instanceof GitHubRateLimitError && events.length > 0) {
+      if (err instanceof GitHubRateLimitError && (events.length > 0 || filteredAny)) {
         processedAll = false;
       } else {
         throw err;
@@ -708,7 +767,10 @@ export function createGitHubConnector(
       // history — including CI auto-tag releases — without emitting them.
       if (ingestSince && r.published_at < ingestSince) continue;
       if (releaseIdSet.has(r.id)) continue;
-      events.push(emitForPublishedRelease(pattern, r));
+      // When releases are filtered out, still remember the id: a release
+      // skipped now must not be emitted as a backlog if the filter is widened
+      // later (matching issues/PRs, whose cursor moves past skipped items).
+      if (wantsReleases) events.push(emitForPublishedRelease(pattern, r));
       releaseIdSet.add(r.id);
       newlyEmittedIds.push(r.id);
     }

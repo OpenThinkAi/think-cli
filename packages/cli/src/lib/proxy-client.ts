@@ -30,6 +30,21 @@ export interface SubscriptionRecord {
   pattern: string;
   created_at: string;
   last_polled_at: string | null;
+  /** Ingest settings (think-cli#119). Null when not set; absent on a proxy older than 3.4.0. */
+  event_kinds?: string[] | null;
+  curation?: 'full' | 'brief' | null;
+  max_words?: number | null;
+}
+
+/**
+ * Per-subscription ingest settings. On create, omit a field to leave it
+ * unset. On update, omit a field to leave it as it is and pass `null` to
+ * clear it back to the proxy's default.
+ */
+export interface SubscriptionSettings {
+  event_kinds?: string[] | null;
+  curation?: 'full' | 'brief' | null;
+  max_words?: number | null;
 }
 
 export interface EventRecord {
@@ -95,9 +110,37 @@ async function call<T>(cfg: ProxyConfig, method: string, path: string, body?: un
   return { status: resp.status, data: data as T };
 }
 
-export async function createSubscription(cfg: ProxyConfig, kind: string, pattern: string): Promise<SubscriptionRecord> {
-  const { data } = await call<{ subscription: SubscriptionRecord }>(cfg, 'POST', '/v1/subscriptions', { kind, pattern });
+export async function createSubscription(
+  cfg: ProxyConfig,
+  kind: string,
+  pattern: string,
+  settings: SubscriptionSettings = {},
+): Promise<SubscriptionRecord> {
+  const { data } = await call<{ subscription: SubscriptionRecord }>(cfg, 'POST', '/v1/subscriptions', {
+    kind,
+    pattern,
+    ...settings,
+  });
   if (!data) throw new ProxyError('proxy returned empty body for POST /v1/subscriptions', { status: 0 });
+  return data.subscription;
+}
+
+/**
+ * Change a subscription's ingest settings in place (think-cli#119). The
+ * subscription's cursor, redact selectors and stored credential are untouched.
+ */
+export async function updateSubscription(
+  cfg: ProxyConfig,
+  id: string,
+  settings: SubscriptionSettings,
+): Promise<SubscriptionRecord> {
+  const { data } = await call<{ subscription: SubscriptionRecord }>(
+    cfg,
+    'PATCH',
+    `/v1/subscriptions/${encodeURIComponent(id)}`,
+    settings,
+  );
+  if (!data) throw new ProxyError('proxy returned empty body for PATCH /v1/subscriptions/:id', { status: 0 });
   return data.subscription;
 }
 

@@ -8,6 +8,7 @@ import {
 } from '../event-curator.js';
 import { pushDebouncer, getPushDebouncerMetrics } from '../../daemon/push-debouncer.js';
 import { useDirectApiCuration } from '../../lib/curator.js';
+import { decodeStoredEventKinds } from '../../lib/subscription-settings.js';
 
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
 /**
@@ -33,6 +34,7 @@ interface SubscriptionRow {
   kind: string;
   pattern: string;
   cursor: string | null;
+  event_kinds: string | null;
 }
 
 export interface PollOutcome {
@@ -405,7 +407,7 @@ export function createScheduler(opts: SchedulerOptions): SchedulerHandle {
     const outcomes: PollOutcome[] = [];
 
     const subs = db
-      .prepare('SELECT id, kind, pattern, cursor FROM subscriptions')
+      .prepare('SELECT id, kind, pattern, cursor, event_kinds FROM subscriptions')
       .all() as unknown as SubscriptionRow[];
 
     for (const sub of subs) {
@@ -442,7 +444,14 @@ export function createScheduler(opts: SchedulerOptions): SchedulerHandle {
         const credential = vault.load(db, sub.id);
         const result = await withTimeout(
           connector.poll({
-            subscription: { id: sub.id, kind: sub.kind, pattern: sub.pattern },
+            subscription: {
+              id: sub.id,
+              kind: sub.kind,
+              pattern: sub.pattern,
+              // Per-subscription event-kind filter (think-cli#119); null when
+              // the subscription has none and the connector's default applies.
+              eventKinds: decodeStoredEventKinds(sub.event_kinds),
+            },
             credential,
             cursor: cursor as never,
           }),

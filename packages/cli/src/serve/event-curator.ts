@@ -44,7 +44,12 @@
 
 import type { Database } from './db.js';
 import { applyRedactSelectors, stripBaselinePii } from '../lib/subscribe-redact.js';
-import { runTerminalEventCuration, type TerminalEventInput } from '../lib/curator.js';
+import {
+  runTerminalEventCuration,
+  type TerminalEventCurationMode,
+  type TerminalEventInput,
+} from '../lib/curator.js';
+import { readGitHubEnvDefaults, resolveCuration } from '../lib/subscription-settings.js';
 import {
   writeMemoriesForEvent,
   type WriteMemoriesForEventOptions,
@@ -189,17 +194,56 @@ function flattenPayload(
 }
 
 /**
- * Look up the connector kind for an event's subscription, used to seed
- * `sourceTags` when the caller doesn't supply one. A missing row returns
- * `null` — this only happens if the subscription was deleted after the
- * event was emitted, which the FK cascade should prevent but we guard
+ * Look up the connector kind and curation settings for an event's
+ * subscription. The kind seeds `sourceTags` when the caller doesn't supply
+ * one; the settings pick the curation mode (think-cli#119). A missing row
+ * returns `null` — this only happens if the subscription was deleted after
+ * the event was emitted, which the FK cascade should prevent but we guard
  * anyway.
  */
-function lookupConnectorKind(db: Database, subscriptionId: string): string | null {
+function lookupSubscription(
+  db: Database,
+  subscriptionId: string,
+): { kind: string; curation: string | null; curation_max_words: number | null } | null {
   const row = db
-    .prepare('SELECT kind FROM subscriptions WHERE id = ?')
-    .get(subscriptionId) as { kind: string } | undefined;
-  return row?.kind ?? null;
+    .prepare('SELECT kind, curation, curation_max_words FROM subscriptions WHERE id = ?')
+    .get(subscriptionId) as
+    | { kind: string; curation: string | null; curation_max_words: number | null }
+    | undefined;
+  return row ?? null;
+}
+
+/**
+ * Fields a brief memory never uses: the discussion around an artifact. Brief
+ * mode records the outcome only (what changed, who merged it, any ticket
+ * reference in the title or body), so these are dropped from the payload
+ * before the LLM call — less text sent to the provider, and no review
+ * narration for the model to pick up.
+ */
+const BRIEF_DROPPED_PAYLOAD_KEYS = ['comments', 'reviews'] as const;
+
+/**
+ * Some connectors (GitHub among them) hand the scheduler a payload that is
+ * already a JSON string, so the stored `payload_json` decodes to a string
+ * holding JSON rather than to an object. Brief mode needs the object, to
+ * drop the discussion fields. Returns the decoded object when `value` is such
+ * a string, else `value` unchanged.
+ */
+function unwrapJsonObjectString(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try {
+    const inner: unknown = JSON.parse(value);
+    return inner !== null && typeof inner === 'object' && !Array.isArray(inner) ? inner : value;
+  } catch {
+    return value;
+  }
+}
+
+function dropBriefPayloadKeys(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  for (const key of BRIEF_DROPPED_PAYLOAD_KEYS) delete out[key];
+  return out;
 }
 
 /**
@@ -267,15 +311,31 @@ export async function processTerminalEvent(
     return { status: 'already-curated', ids: [] };
   }
 
+  // Curation mode (think-cli#119): the subscription's own setting, else the
+  // proxy-wide THINK_GITHUB_CURATION* default for github subscriptions, else
+  // full. Resolved per event so `think subscribe set` takes effect on the
+  // next curation pass without a restart.
+  const subscription = lookupSubscription(db, event.subscription_id);
+  const resolved = resolveCuration(subscription?.kind ?? null, subscription, readGitHubEnvDefaults());
+  const curation: TerminalEventCurationMode =
+    resolved.mode === 'brief' ? { mode: 'brief', maxWords: resolved.maxWords } : { mode: 'full' };
+  const brief = curation.mode === 'brief';
+
   // Bridge: events row → TerminalEventInput. The parsed payload is
   // redacted BEFORE anything is derived from it (AGT-2337): the baseline
   // PII strip (email/phone/IP/GPG-shaped keys) and then the subscription's
   // own selectors, so neither the LLM provider nor the team cortex sees
-  // those fields.
+  // those fields. In brief mode the payload is first decoded to its object
+  // form if a connector stored it as a JSON string, and the discussion
+  // fields are dropped after redaction; full mode is unchanged.
   const selectors = lookupRedactSelectors(db, event.subscription_id);
-  const { payload, parsed } = flattenPayload(event.payload_json, (value) =>
-    applyRedactSelectors(stripBaselinePii(value), selectors),
-  );
+  const { payload, parsed } = flattenPayload(event.payload_json, (value) => {
+    const redacted = applyRedactSelectors(
+      stripBaselinePii(brief ? unwrapJsonObjectString(value) : value),
+      selectors,
+    );
+    return brief ? dropBriefPayloadKeys(redacted) : redacted;
+  });
   const title = extractTitle(parsed);
   const terminalInput: TerminalEventInput = {
     id: event.id,
@@ -286,10 +346,7 @@ export async function processTerminalEvent(
   }
 
   const sourceTags =
-    opts.sourceTags ?? (() => {
-      const kind = lookupConnectorKind(db, event.subscription_id);
-      return kind ? [kind] : undefined;
-    })();
+    opts.sourceTags ?? (subscription ? [subscription.kind] : undefined);
 
   // Curate.
   const curate = opts.curate ?? runTerminalEventCuration;
@@ -297,6 +354,8 @@ export async function processTerminalEvent(
     event: terminalInput,
     episodeKey: event.episode_key,
     sourceTags,
+    // Passed only in brief mode so a full-mode call is exactly what it was.
+    ...(brief ? { curation } : {}),
   });
 
   // Write to cortex JSONL + notify push-debouncer.
