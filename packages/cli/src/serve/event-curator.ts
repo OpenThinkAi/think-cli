@@ -45,6 +45,7 @@
 import type { Database } from './db.js';
 import { applyRedactSelectors, stripBaselinePii } from '../lib/subscribe-redact.js';
 import {
+  briefReferenceFromEpisodeKey,
   runTerminalEventCuration,
   type TerminalEventCurationMode,
   type TerminalEventInput,
@@ -330,6 +331,10 @@ export async function processTerminalEvent(
   const resolved = resolveCuration(subscription?.kind ?? null, subscription, readGitHubEnvDefaults());
   const curation: TerminalEventCurationMode =
     resolved.mode === 'brief' ? { mode: 'brief', maxWords: resolved.maxWords } : { mode: 'full' };
+  // Brief lines name their repository (think-cli#124). The reference comes
+  // from the episode key the connector built, not from the model.
+  const reference = briefReferenceFromEpisodeKey(event.episode_key);
+  if (curation.mode === 'brief' && reference) curation.reference = reference;
   const brief = curation.mode === 'brief';
 
   // Bridge: events row → TerminalEventInput. The parsed payload is

@@ -205,7 +205,7 @@ Your job is to write exactly ONE short memory for the event: a single line that 
 Rules:
 1. One memory only. Do not segment the event into topics.
 2. One line, at most {{MAX_WORDS}} words, no line breaks.
-3. Say what changed, and who merged, closed or published it when the data says so. Include the artifact's number or tag when the data has one (for example "PR 536").
+3. Say what changed, and who merged, closed or published it when the data says so. Include the artifact's number or tag when the data has one (for example "PR 536"), unless the task says it is added for you.
 4. If the title or body names a ticket or issue reference (for example "AGT-123", "ENG-42", "#17"), include it.
 5. Do NOT narrate review comments, approvals, discussion or process. Record the outcome only.
 6. Keep identifiers, product names, acronyms and abbreviations exactly as written. Never expand an acronym or abbreviation unless the expansion appears in the data or in a glossary supplied with the event. Do not invent facts.
@@ -227,21 +227,62 @@ Respond only with a valid JSON object. No markdown, no code fences, no explanati
 /** How one event is curated. Absent / `full` is the 1..N paragraph default. */
 export type TerminalEventCurationMode =
   | { mode: 'full' }
-  | { mode: 'brief'; maxWords: number };
+  | {
+      mode: 'brief';
+      maxWords: number;
+      /**
+       * Where the artifact lives, e.g. `owner/repo#63` or `owner/repo@v2.1.0`
+       * (think-cli#124). Built by the caller from event metadata, never by the
+       * model, and put in front of the line in code so a reader of a
+       * multi-repo cortex can tell one "PR 63" from another. It does not count
+       * toward `maxWords`. Callers must pass only a value they have checked
+       * (`briefReferenceFromEpisodeKey`): it is also named in the prompt.
+       */
+      reference?: string;
+    };
+
+/**
+ * The reference a brief line is prefixed with, taken from a GitHub episode
+ * key (`github:owner/repo#63`, `github:owner/repo@v2.1.0`). Returns null for
+ * any other connector and for a key outside the plain character set below —
+ * a release tag is chosen by whoever publishes it, and the reference is
+ * written into the prompt outside the `<data>` block.
+ */
+export function briefReferenceFromEpisodeKey(episodeKey: string): string | null {
+  const m = /^github:([A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}[#@][A-Za-z0-9._+\/-]{1,100})$/.exec(episodeKey);
+  return m ? m[1]! : null;
+}
+
+/**
+ * Drop a leading restatement of the artifact the reference already names
+ * ("PR 63 merged by…" → "merged by…"), so the prefixed line does not say the
+ * number twice. Only an exact match of this artifact's number or tag at the
+ * very start is removed.
+ */
+function stripLeadingArtifact(content: string, reference: string): string {
+  const id = reference.slice(Math.max(reference.lastIndexOf('#'), reference.lastIndexOf('@')) + 1);
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stripped = content
+    .trimStart()
+    .replace(new RegExp(`^(?:PR|pull request|issue|release)\\s*#?\\s*${escaped}(?![A-Za-z0-9._-])[\\s:,–—-]*`, 'i'), '');
+  return stripped.trim().length > 0 ? stripped : content;
+}
 
 /**
  * Hold a brief-mode result to its contract regardless of what the model
- * returned: exactly one memory (the first), on one line, cut to `maxWords`.
- * Exported for tests.
+ * returned: exactly one memory (the first), on one line, cut to `maxWords`,
+ * then prefixed with `reference` when there is one. Exported for tests.
  */
 export function enforceBrief(
   result: TerminalEventCurationResult,
   maxWords: number,
+  reference?: string,
 ): TerminalEventCurationResult {
   // validateTerminalEventResult guarantees at least one non-blank memory.
   const first = result.memories[0]!;
+  const line = clampToSingleLine(reference ? stripLeadingArtifact(first.content, reference) : first.content, maxWords);
   return {
-    memories: [{ content: clampToSingleLine(first.content, maxWords), topics: first.topics.slice(0, 3) }],
+    memories: [{ content: reference ? `${reference} ${line}` : line, topics: first.topics.slice(0, 3) }],
   };
 }
 
@@ -293,7 +334,11 @@ export function assembleTerminalEventPrompt(params: {
   sections.push(
     '## Your task',
     brief
-      ? `Write exactly one single-line memory of at most ${brief.maxWords} words for the event above, per the system instructions. Return JSON only.`
+      ? `Write exactly one single-line memory of at most ${brief.maxWords} words for the event above, per the system instructions.${
+          brief.reference
+            ? ` The line will be prefixed with "${brief.reference}" for you: do not repeat the repository or the artifact's number or tag, and begin with what happened (for example "merged by alice: ...").`
+            : ''
+        } Return JSON only.`
       : 'Segment the event above into 1..N self-contained topical memories per the system instructions. Return JSON only.',
   );
 
@@ -514,7 +559,7 @@ export async function runTerminalEventCuration(params: {
   const brief = params.curation?.mode === 'brief' ? params.curation : null;
   const callOnce = async (): Promise<TerminalEventCurationResult> => {
     const result = await callTerminalEventCurator(prompt);
-    return brief ? enforceBrief(result, brief.maxWords) : result;
+    return brief ? enforceBrief(result, brief.maxWords, brief.reference) : result;
   };
 
   try {
