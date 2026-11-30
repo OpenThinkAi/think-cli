@@ -48,7 +48,8 @@ function assertSafeBranch(name: string): void {
   }
 }
 
-function firstLine(err: unknown): string {
+/** The last non-empty line of an error: for a failed git command, the line that says why. */
+function lastLine(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   return message.split('\n').map((line) => line.trim()).filter(Boolean).slice(-1)[0] ?? 'unknown error';
 }
@@ -65,7 +66,7 @@ function publishToGit(cortex: string, content: string): PublishResult {
     try {
       git(['fetch', 'origin', '--', cortex]);
     } catch (err) {
-      return { ok: false, reason: `could not fetch the cortex branch: ${firstLine(err)}` };
+      return { ok: false, reason: `could not fetch the cortex branch: ${lastLine(err)}` };
     }
     let tip: string;
     try {
@@ -86,7 +87,7 @@ function publishToGit(cortex: string, content: string): PublishResult {
       if (tree === git(['rev-parse', `${tip}^{tree}`])) return { ok: true, backend: 'git', location };
       commit = git(['commit-tree', tree, '-p', tip, '-m', 'think: update team settings']);
     } catch (err) {
-      return { ok: false, reason: `could not build the commit: ${firstLine(err)}` };
+      return { ok: false, reason: `could not build the commit: ${lastLine(err)}` };
     } finally {
       fs.rmSync(scratchIndex, { force: true });
     }
@@ -95,7 +96,7 @@ function publishToGit(cortex: string, content: string): PublishResult {
       git(['push', 'origin', `${commit}:refs/heads/${cortex}`]);
     } catch (err) {
       if (attempt < 3) continue;
-      return { ok: false, reason: `the push was rejected: ${firstLine(err)}` };
+      return { ok: false, reason: `the push was rejected: ${lastLine(err)}` };
     }
     try {
       git(['fetch', 'origin', '--', cortex]);
@@ -116,7 +117,7 @@ function publishToFs(root: string, cortex: string, content: string): PublishResu
     fs.writeFileSync(tmp, content, 'utf-8');
     fs.renameSync(tmp, target);
   } catch (err) {
-    return { ok: false, reason: `could not write ${target}: ${firstLine(err)}` };
+    return { ok: false, reason: `could not write ${target}: ${lastLine(err)}` };
   }
   return { ok: true, backend: 'fs', location: target };
 }
@@ -138,7 +139,7 @@ export function publishTeamDocument(cortex: string, content: string): PublishRes
   return { ok: false, reason: 'no sync backend is configured (`think cortex setup`)' };
 }
 
-/** Best-effort refresh of the remote-tracking ref, for `think team apply` / `show`. Git backend only. */
+/** Best-effort refresh of the remote-tracking ref, for `think team apply`. Git backend only. */
 export function fetchTeamDocumentRef(cortex: string): { ok: boolean; reason?: string } {
   let config;
   try {
@@ -152,6 +153,6 @@ export function fetchTeamDocumentRef(cortex: string): { ok: boolean; reason?: st
     git(['fetch', 'origin', '--', cortex]);
     return { ok: true };
   } catch (err) {
-    return { ok: false, reason: firstLine(err) };
+    return { ok: false, reason: lastLine(err) };
   }
 }

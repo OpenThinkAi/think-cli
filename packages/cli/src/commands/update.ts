@@ -115,10 +115,10 @@ export const updateCommand = new Command('update')
       }
       // Team settings (think-cli#123) are applied by the same child process.
       for (const note of result.team?.notes ?? []) {
-        console.log(chalk.green('✓') + ` ${note[0]?.toUpperCase() ?? ''}${note.slice(1)}`);
+        console.log(chalk.green('✓') + ` ${note}`);
       }
       for (const warning of result.team?.warnings ?? []) {
-        console.error(chalk.yellow('⚠') + ` ${warning[0]?.toUpperCase() ?? ''}${warning.slice(1)}`);
+        console.error(chalk.yellow('⚠') + ` ${warning}`);
       }
     };
 

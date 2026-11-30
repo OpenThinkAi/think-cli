@@ -100,17 +100,36 @@ describe('checkTeamSettings (think-cli#123)', () => {
     expect(hub.detail).toContain('the hub backend does not carry team settings');
   });
 
-  it('warns, not fixable, when a document exists and this machine has not trusted it', () => {
+  it('says, without a warning, that a document exists and is not applied here', () => {
     const result = checkTeamSettings({
       ...base,
       read: () => found(DOC),
       trusted: () => false,
+      declined: () => false,
       state: () => ({}),
     });
-    expect(result.status).toBe('warn');
+    // Not applying a document is a choice, not a fault: no permanent warn.
+    expect(result.status).toBe('pass');
     expect(result.fixable).toBe(false);
     expect(result.detail).toContain('carries a team settings document that is not applied on this machine');
-    expect(result.detail).toContain('think team trust');
+    expect(result.detail).toContain('`think team trust` applies it');
+    expect(result.detail).toContain('`think team decline` dismisses it');
+  });
+
+  it('says only that a declined document is declined', () => {
+    const result = checkTeamSettings({
+      ...base,
+      read: () => found(DOC),
+      trusted: () => false,
+      declined: () => true,
+      state: () => ({}),
+    });
+    expect(result).toEqual({
+      id: TEAM_SETTINGS_CHECK_ID,
+      status: 'pass',
+      detail: 'Team settings for cortex "engineering" are declined on this machine and not applied.',
+      fixable: false,
+    });
   });
 
   it('names the source of each setting: from team settings, or local override', () => {
@@ -161,7 +180,9 @@ describe('checkTeamSettings (think-cli#123)', () => {
     });
     expect(result.status).toBe('warn');
     expect(result.fixable).toBe(false);
-    expect(result.detail).toContain("This machine runs think 3.4.0; the team's minimum is 3.5.0");
+    // One sentence among several: no "Run `think update`" wedged into the line.
+    expect(result.detail).toContain("This machine runs think 3.4.0; the team's minimum is 3.5.0. Team settings from cortex");
+    expect(result.detail).not.toContain('Run `think update`');
   });
 
   it('is fixable when the snapshot is behind the document', () => {
@@ -174,7 +195,9 @@ describe('checkTeamSettings (think-cli#123)', () => {
     });
     expect(result.status).toBe('warn');
     expect(result.fixable).toBe(true);
-    expect(result.detail).toContain('The document has changed since it was last applied here');
+    expect(result.detail).toContain(
+      'The document has changed since it was last applied here; the daemon applies it on its next start, or run `think team apply` now.',
+    );
   });
 
   it('reports an addendum waiting for acceptance, and one that changed, as not fixable', () => {

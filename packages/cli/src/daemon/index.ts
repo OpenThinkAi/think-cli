@@ -408,7 +408,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   // mode it reads is the current one.
   // ---------------------------------------------------------------------------
   try {
-    const team = runTeamApply();
+    const team = runTeamApply({ channel: 'daemon' });
     for (const note of team.notes) writeLine(`team-settings: ${note}`);
     for (const warning of team.warnings) writeLine(`team-settings: ${warning}`);
   } catch (teamErr: unknown) {

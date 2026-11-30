@@ -155,7 +155,7 @@ think team show                                             # on each machine: r
 think team trust                                            # then apply it there
 ```
 
-Nothing is applied on a machine until it runs `think team trust`. After that, changes arrive on `think update` and daemon start. Local config overrides the document key for key, and the document can never carry a credential, an endpoint or LLM consent. The addendum has a second gate: `think team addendum accept` pins its exact text, and a changed addendum waits for a new acceptance. Anyone who can write to the cortex can publish the document; there is no separate owner role. Carried by the git and fs backends, not by the hub backend. Reference: [docs/team-settings.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/team-settings.md).
+Nothing is applied on a machine until it runs `think team trust`; `think team decline` says no and stops think mentioning the document until it changes. After trusting, changes arrive on `think update` and daemon start. Local config overrides the document key for key, and the document can never carry a credential, an endpoint or LLM consent. The addendum has a second gate: `think team addendum accept --hash <sha256>` pins its exact text by its full SHA-256, and a changed addendum waits for a new acceptance. Anyone who can write to the cortex can publish the document; there is no separate owner role. Carried by the git and fs backends, not by the hub backend. Reference: [docs/team-settings.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/team-settings.md).
 
 > **A note on terminology.** Some CLI output (`Created cortex: foo (local + remote)`, `think cortex list`) uses "remote" as a generic label for whichever backend you configured. With `--fs` the "remote" is your folder; with a git URL it's the git remote.
 
@@ -188,7 +188,7 @@ think init --list                          # every file that currently has a man
 
 There is one template. think records every file it wrote a block into, so `think update` can refresh all of them and `think doctor` can enumerate them.
 
-A team can add its own guidance beside the block without a wrapper script: see [Team settings](#team-settings). `think doctor` reports think guidance that sits outside the managed markers, which is usually what a wrapper script left behind.
+A team can add its own guidance beside the block without a wrapper script: see [Team settings](#team-settings). `think doctor` reports think guidance that sits outside the managed markers, since it can contradict the block; `think doctor --ack foreign-guidance` accepts guidance you wrote on purpose until it changes.
 
 ## Choosing which model runs what
 
@@ -363,6 +363,7 @@ The next interactive `think` command prints a one-time summary of what was heale
 think doctor           # report
 think doctor --fix     # apply the safe repairs, then re-run the checks
 think doctor --json    # one JSON document on stdout, each check with a stable id
+think doctor --ack foreign-guidance   # accept hand-written think guidance as intentional
 ```
 
 Checks: stale LaunchAgents · managed blocks out of date · rows still waiting to be migrated · `~/.think/repo` index stale against HEAD · daemon running a different build than the one installed · configured LLM providers reachable · compaction backlog per cortex (entries permanently skipped, stuck running, deferred, never compacted) · Claude Code hook and MCP server registered and pointing at the installed build · more than one `THINK_HOME` present · a cortex branch carrying a bad salvage commit · retired vocabulary in instruction files think does not manage · the cortex's [team settings](https://github.com/OpenThinkAi/think-cli/blob/main/docs/team-settings.md): whether this machine applies them, and where each setting comes from · think guidance in `CLAUDE.md` / `AGENTS.md` outside the managed markers.
@@ -467,6 +468,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think team show` |  | Show the cortex team settings and what applies on this machine |
 | `think team trust` |  | Apply the active cortex team settings on this machine |
 | `think team untrust` |  | Stop applying the active cortex team settings on this machine |
+| `think team decline` |  | Do not apply the cortex team settings here, and stop mentioning them |
 | `think team apply` |  | Re-read the cortex team settings and apply them now |
 | `think team addendum` |  | Team-supplied agent guidance: view it, accept it or remove it |
 | `think team addendum show` |  | Show the team addendum and whether this machine accepted it |

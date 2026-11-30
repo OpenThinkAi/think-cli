@@ -10,8 +10,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildBlock, buildRetroBlock } from '../../../src/commands/init.js';
 import {
+  acknowledgeForeignGuidance,
   checkForeignGuidance,
   findForeignGuidance,
+  foreignGuidanceAcksPath,
+  guidanceHash,
   FOREIGN_GUIDANCE_CHECK_ID,
 } from '../../../src/lib/doctor/foreign-guidance.js';
 import { buildAddendumBlock } from '../../../src/lib/team-addendum.js';
@@ -117,7 +120,8 @@ describe('checkForeignGuidance (think-cli#123)', () => {
     expect(result.fixable).toBe(false);
     expect(result.detail).toContain("4 pieces of think guidance outside think's managed markers");
     expect(result.detail).toContain('/repo/CLAUDE.md:');
-    expect(result.detail).toContain('think does not edit this text');
+    expect(result.detail).toContain('`think doctor --ack foreign-guidance` accepts it until that text changes');
+    expect(result.detail).toContain('think does not edit it');
   });
 
   it('reports a legacy unscoped Work Logging block left beside the managed one', () => {
@@ -142,6 +146,58 @@ describe('checkForeignGuidance (think-cli#123)', () => {
     expect(result.status).toBe('warn');
     expect(result.detail).toContain('6 pieces');
     expect(result.detail).toContain('and 2 more');
+  });
+
+  it('acknowledged guidance stops warning until the flagged text changes', () => {
+    const file = '/home/me/.claude/CLAUDE.md';
+    const written = ['# Context Recall', '', 'Before any task, run `think recall "<topic>"`.'].join('\n');
+    const files: Record<string, string> = { [file]: written, '/repo/CLAUDE.md': '# Project\n' };
+    const options = { files: Object.keys(files), readFile: (p: string) => files[p] ?? null };
+    fs.rmSync(foreignGuidanceAcksPath(), { force: true });
+
+    expect(checkForeignGuidance(options).status).toBe('warn');
+
+    expect(acknowledgeForeignGuidance(options)).toEqual({ files: 1, findings: 2 });
+    expect(JSON.parse(fs.readFileSync(foreignGuidanceAcksPath(), 'utf-8'))).toEqual({
+      [file]: guidanceHash(findForeignGuidance(file, written)),
+    });
+    const acknowledged = checkForeignGuidance(options);
+    expect(acknowledged.status).toBe('pass');
+    expect(acknowledged.detail).toBe(
+      "No new think guidance outside think's managed markers in 2 CLAUDE.md / AGENTS.md files (1 file with acknowledged guidance).",
+    );
+
+    // Moving the section keeps the acknowledgement: the flagged text is the same.
+    files[file] = `# Preface\n\nNotes.\n\n${written}`;
+    expect(checkForeignGuidance(options).status).toBe('pass');
+
+    // Changing a flagged line, or adding one, brings the warning back for that file.
+    files[file] = written.replace('Before any task', 'Before every single task');
+    const changed = checkForeignGuidance(options);
+    expect(changed.status).toBe('warn');
+    expect(changed.detail).toContain('Before every single task');
+
+    files[file] = `${written}\n\n## think sync rules\n`;
+    expect(checkForeignGuidance(options).status).toBe('warn');
+
+    // Acknowledging again replaces the record; a file with nothing flagged drops out.
+    files[file] = '# Nothing here\n';
+    expect(acknowledgeForeignGuidance(options)).toEqual({ files: 0, findings: 0 });
+    expect(JSON.parse(fs.readFileSync(foreignGuidanceAcksPath(), 'utf-8'))).toEqual({});
+    fs.rmSync(foreignGuidanceAcksPath(), { force: true });
+  });
+
+  it('an acknowledgement covers its own file only', () => {
+    const a = '# Team Context\n\nRun `think recall` first.\n';
+    const files: Record<string, string> = { '/a/CLAUDE.md': a, '/b/CLAUDE.md': a };
+    const result = checkForeignGuidance({
+      files: Object.keys(files),
+      readFile: (p) => files[p] ?? null,
+      acks: { '/a/CLAUDE.md': guidanceHash(findForeignGuidance('/a/CLAUDE.md', a)) },
+    });
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('/b/CLAUDE.md:1');
+    expect(result.detail).not.toContain('/a/CLAUDE.md');
   });
 
   it('does not hide the rest of a file behind a BEGIN marker with no END', () => {

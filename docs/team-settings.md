@@ -21,8 +21,10 @@ On every machine that should follow it:
 think team show                  # read what the document asks for
 think team trust                 # apply it here, now and after later changes
 think team addendum show         # if it carries agent guidance: read it
-think team addendum accept --hash <hash printed by show>
+think team addendum accept --hash <the full sha256 printed by show>
 ```
+
+A machine that should not follow it runs `think team decline` instead.
 
 After that, a change to the document reaches the machine on its next `think update` or daemon start. `think team apply` does it immediately.
 
@@ -92,10 +94,10 @@ A team LLM default is not applied, and `think doctor` says why, when:
 
 The addendum is text from the cortex that ends up in `CLAUDE.md` / `AGENTS.md`, where agents treat it as instructions. It has its own gate on top of `think team trust`:
 
-- `think team addendum show` prints the text and its SHA-256.
-- `think team addendum accept --hash <hash>` accepts exactly that text. The hash must match the document's current addendum.
+- `think team addendum show` prints the text and its full SHA-256.
+- `think team addendum accept --hash <sha256>` accepts exactly that text. It takes the whole 64-character hash and compares it with the document as it is at that moment. A prefix is refused: whoever writes the document could prepare two texts with the same short prefix.
 - A changed addendum is not applied. The version accepted earlier stays in place, and `think update` and `think doctor` say a new one is waiting.
-- `think team addendum remove` removes it from this machine. Removing the addendum from the document, or `think team untrust`, removes it too.
+- `think team addendum remove` removes it from this machine. Removing the addendum from the document, `think team untrust` or `think team decline` removes it too.
 
 Accepted text is written in its own marker pair, directly after think's work-log block, in the files that carry that block and nowhere else:
 
@@ -103,7 +105,7 @@ Accepted text is written in its own marker pair, directly after think's work-log
 <!-- think:team-addendum:begin (team guidance from a cortex's team settings, accepted on this machine with `think team addendum accept` — do not edit between markers) -->
 # Team guidance (cortex: engineering)
 
-_Supplied by the team settings of the `engineering` cortex, not by think. sha256 3f1c0a9b2d4e. Remove with `think team addendum remove`._
+_Supplied by the team settings of the `engineering` cortex, not by think. sha256 3f1c0a9b2d4e…(64 characters). Remove with `think team addendum remove`._
 
 Record decisions with `think event`.
 <!-- think:team-addendum:end -->
@@ -116,12 +118,24 @@ Removing it restores the file to what it was before.
 | Backend | Location | Carried? |
 |---|---|---|
 | git (`think cortex setup <remote>`) | `<cortex>/team.json` on the cortex's branch | Yes. Read from `origin/<cortex>` as last fetched; the daemon's pull loop keeps that current. |
-| fs (`think cortex setup --fs <path>`) | `<path>/<cortex>/team.json` | Yes. Whatever syncs the folder carries the file. |
-| hub (`cortex.hub`) | none | No. The hub protocol moves memory lines only. `think team publish` says so. |
+| fs (`think cortex setup --fs <path>`) | `<path>/<cortex>/team.json` | Yes. Whatever syncs the folder carries the file. It must be a regular file; a symbolic link is refused. |
+| hub (`cortex.hub`) | none | No. The hub protocol moves memory lines only. `think team publish` and `think team trust` say so. |
 
 `think team publish` on a git-backed cortex commits the file on top of the remote tip and pushes it, without touching the local branch, index or working tree.
 
 The document is outside the memory stream: it is not an entry, is not recalled, compacted or superseded, and does not appear in `think list`.
+
+## A document this machine has not trusted
+
+Not applying a team document is a choice, so think does not nag about it.
+
+| State | `think update` and the daemon log | `think doctor` |
+|---|---|---|
+| Neither trusted nor declined | Mention the document once per version of it | States that it exists and is not applied; not a warning |
+| Declined (`think team decline`) | Silent until the document changes, then one mention | States that it is declined |
+| Trusted | Report what was applied, and real problems | Names each setting's source; warns on a refused document, a changed addendum, a think below the minimum, or a default that is not in force |
+
+`think team trust` clears a decline, and `think team decline` withdraws trust. `think team show` and `think team apply` always say what state the machine is in.
 
 ## Who can change it
 
@@ -135,10 +149,10 @@ Applying takes a snapshot of the validated document and stores it under the thin
 
 - `think update` (through the newly installed build);
 - daemon start;
-- `think team apply`, `think team trust`, `think team untrust`;
+- `think team apply`, `think team trust`, `think team untrust`, `think team decline`;
 - `think doctor --fix`.
 
-`think team untrust` takes effect immediately: the snapshot is ignored from that moment and cleared on the next apply.
+`think team untrust` and `think team decline` take effect immediately: the snapshot is ignored from that moment and cleared on the next apply.
 
 Team settings follow the **active** cortex. A machine that switches its active cortex follows that cortex's document, if it trusts it.
 
@@ -150,13 +164,22 @@ Team settings follow the **active** cortex. A machine that switches its active c
 | `think team validate <file>` | Check a document and list what it asks for. Exit 1 when it would be refused. |
 | `think team publish <file>` | Validate, then store it as the active cortex's document. |
 | `think team show [--json]` | The cortex's document, whether this machine trusts it, and each setting's source. |
-| `think team trust` | Apply the document on this machine. Recorded in `cortex.team.trusted`. |
+| `think team trust` | Apply the document on this machine. Recorded in `cortex.team.trusted`. With no document yet, the machine applies one when it is published. |
 | `think team untrust` | Stop applying it, and remove an accepted addendum. |
+| `think team decline` | Do not apply it, and stop mentioning it until it changes. Recorded in `cortex.team.declined`. |
 | `think team apply` | Fetch (git) and apply now. |
-| `think team addendum show` | Print the addendum, its hash and whether it is accepted. |
+| `think team addendum show` | Print the addendum, its full SHA-256 and whether it is accepted. |
 | `think team addendum accept --hash <sha256>` | Accept exactly that text. |
 | `think team addendum remove` | Remove the accepted addendum from this machine. |
 
 ## Related: guidance think did not write
 
-`think doctor` also has a `foreign-guidance` check. It reads the `CLAUDE.md` / `AGENTS.md` files think knows about (the ones with a managed block, their siblings, `~/.claude/CLAUDE.md` and the current directory's), ignores everything between think's own markers, and reports what remains that reads as think guidance: a heading that names think or one of its commands, a "Work Logging" / "Team Context" / "Context Recall" section that mentions a think command, or an instruction to run `think recall`. Such text often comes from a wrapper script and can contradict the managed block. The check reports `file:line` and never edits.
+`think doctor` also has a `foreign-guidance` check. It reads the `CLAUDE.md` / `AGENTS.md` files think knows about (the ones with a managed block, their siblings, `~/.claude/CLAUDE.md` and the current directory's), ignores everything between think's own markers, and reports what remains that reads as think guidance: a heading that names think or one of its commands, a "Work Logging" / "Team Context" / "Context Recall" section that mentions a think command, or an instruction to run `think recall`. Such text can contradict the managed block. The check reports `file:line` and never edits.
+
+Guidance you wrote on purpose can be accepted:
+
+```bash
+think doctor --ack foreign-guidance
+```
+
+That records, per file, a hash of the flagged lines (in `foreign-guidance-acks.json` under the think home). The check then passes for that file and warns again only if a flagged line changes or a new one appears. Moving the section does not undo it.

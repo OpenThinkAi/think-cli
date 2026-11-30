@@ -202,10 +202,10 @@ export function doctorChecks(): DoctorCheckDefinition[] {
       // document or accepts an addendum.
       fix: async () => {
         const applied = runTeamApply();
-        const detail = [...applied.notes, ...applied.warnings].map((line) => line.replace(/\.$/, '')).join('. ');
+        const detail = [...applied.notes, ...applied.warnings].join(' ');
         return {
           ok: applied.addendum.failures.length === 0,
-          detail: detail.length > 0 ? `${detail[0].toUpperCase()}${detail.slice(1)}.` : 'Team settings were already up to date.',
+          detail: detail.length > 0 ? detail : 'Team settings were already up to date.',
         };
       },
     },

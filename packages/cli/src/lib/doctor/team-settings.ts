@@ -3,12 +3,16 @@
  * does with it (think-cli#123).
  *
  * A team document is applied only on machines that trusted it, so the first
- * job here is to make an unapplied document visible. On a machine that did
- * trust it, the check names where each setting comes from ("from team
- * settings" / "local override"), and warns when something the team asked for
- * is not in force: a default with no matching local provider or no consent, a
- * think older than the team's minimum, an addendum waiting for acceptance, or
- * a snapshot that is behind the document.
+ * job here is to make an unapplied document visible. That is a statement, not
+ * a problem: not applying a document is a legitimate choice, so it reports as
+ * a pass with the detail saying so (the check statuses are pass / warn / fail
+ * only), and a declined document says only that it is declined.
+ *
+ * On a machine that did trust it, the check names where each setting comes
+ * from ("from team settings" / "local override"), and warns when something
+ * the team asked for is not in force: a default with no matching local
+ * provider or no consent, a think older than the team's minimum, an addendum
+ * waiting for acceptance, or a snapshot that is behind the document.
  *
  * `--fix` re-runs the apply step (`runTeamApply`), the same one `think update`
  * and daemon start run. It never trusts a document and never accepts an
@@ -20,6 +24,7 @@ import {
   activeCortexName,
   addendumHash,
   describeEffectiveSettings,
+  isTeamDeclined,
   isTeamTrusted,
   minimumVersionWarning,
   parseTeamDocument,
@@ -39,6 +44,7 @@ export interface TeamSettingsCheckOptions {
   cortex?: string | null;
   read?: (cortex: string) => TeamDocumentRead;
   trusted?: (cortex: string) => boolean;
+  declined?: (cortex: string) => boolean;
   state?: (cortex: string) => CortexTeamState;
   rows?: (settings: Omit<TeamSettings, 'addendum'>) => SettingRow[];
   /** Installed think version, for the minimum-version comparison. */
@@ -86,10 +92,17 @@ export function checkTeamSettings(options: TeamSettingsCheckOptions = {}): Check
   }
 
   if (!trusted) {
+    if ((options.declined ?? isTeamDeclined)(cortex)) {
+      return result(
+        TEAM_SETTINGS_CHECK_ID,
+        'pass',
+        `Team settings for cortex "${cortex}" are declined on this machine and not applied.`,
+      );
+    }
     return result(
       TEAM_SETTINGS_CHECK_ID,
-      'warn',
-      `Cortex "${cortex}" carries a team settings document that is not applied on this machine. Review it with \`think team show\`, then run \`think team trust\` to apply it.`,
+      'pass',
+      `Cortex "${cortex}" carries a team settings document that is not applied on this machine. \`think team show\` to review it; \`think team trust\` applies it, \`think team decline\` dismisses it.`,
     );
   }
 
@@ -108,27 +121,29 @@ export function checkTeamSettings(options: TeamSettingsCheckOptions = {}): Check
   let fixable = false;
 
   if (!state.applied || JSON.stringify(state.applied.settings) !== JSON.stringify(settings)) {
-    problems.push('the document has changed since it was last applied here');
+    problems.push(
+      'The document has changed since it was last applied here; the daemon applies it on its next start, or run `think team apply` now.',
+    );
     fixable = true;
   }
   const versionWarning = minimumVersionWarning(settings.minimumThinkVersion, options.installedVersion);
-  if (versionWarning) problems.push(versionWarning.replace(/\.$/, ''));
+  if (versionWarning) problems.push(versionWarning);
 
   const rows = (options.rows ?? describeEffectiveSettings)(settings);
 
   if (addendum !== undefined && state.addendum?.hash !== addendumHash(addendum)) {
     problems.push(
       state.addendum
-        ? 'the team addendum has changed and the new text is not accepted here (`think team addendum show`)'
-        : 'the team addendum is not accepted here (`think team addendum show`)',
+        ? 'The team addendum has changed and the new text is not accepted here (`think team addendum show`).'
+        : 'The team addendum is not accepted here (`think team addendum show`).',
     );
   }
   const filesOutOfDate = (options.addendumFilesOutOfDate ?? defaultAddendumFilesOutOfDate)(cortex, state);
   if (filesOutOfDate > 0) {
-    problems.push(`the team addendum in ${filesOutOfDate} managed file${filesOutOfDate === 1 ? '' : 's'} is out of date`);
+    problems.push(`The team addendum in ${filesOutOfDate} managed file${filesOutOfDate === 1 ? '' : 's'} is out of date.`);
     fixable = true;
   }
-  for (const key of parsed.ignored) problems.push(`unknown key ignored: ${key}`);
+  for (const key of parsed.ignored) problems.push(`Unknown key ignored: ${key}.`);
 
   const sources = rows.length > 0 ? rows.map(describeRow).join('; ') : 'it sets no LLM or compaction defaults';
   const unapplied = rows.some((row) => row.source === 'not-applied');
@@ -136,15 +151,12 @@ export function checkTeamSettings(options: TeamSettingsCheckOptions = {}): Check
   if (problems.length === 0 && !unapplied) {
     return result(TEAM_SETTINGS_CHECK_ID, 'pass', `Team settings from cortex "${cortex}" are applied: ${sources}.`);
   }
-  const lead = problems.length > 0 ? `${capitalize(problems.join('; '))}. ` : '';
+  // Each problem is a finished sentence.
+  const lead = problems.length > 0 ? `${problems.join(' ')} ` : '';
   return result(
     TEAM_SETTINGS_CHECK_ID,
     'warn',
     `${lead}Team settings from cortex "${cortex}": ${sources}.`,
     fixable,
   );
-}
-
-function capitalize(text: string): string {
-  return text.length === 0 ? text : text[0].toUpperCase() + text.slice(1);
 }

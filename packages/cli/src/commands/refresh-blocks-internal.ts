@@ -25,7 +25,7 @@ export const refreshBlocksInternalCommand = new Command('refresh-blocks-internal
   .action(() => {
     const result = refreshRegisteredBlocks();
     // After the block refresh, so the addendum lands beside a current block.
-    const team = runTeamApply();
+    const team = runTeamApply({ channel: 'update' });
     process.stdout.write(
       JSON.stringify({ ...result, team: { notes: team.notes, warnings: team.warnings } }) + '\n',
     );

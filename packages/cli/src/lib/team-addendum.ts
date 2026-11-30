@@ -30,7 +30,7 @@ export function buildAddendumBlock(cortex: string, text: string, hash: string): 
     ADDENDUM_BEGIN_MARKER,
     `# Team guidance (cortex: ${name})`,
     '',
-    `_Supplied by the team settings of the \`${name}\` cortex, not by think. sha256 ${hash.slice(0, 12)}. Remove with \`think team addendum remove\`._`,
+    `_Supplied by the team settings of the \`${name}\` cortex, not by think. sha256 ${hash}. Remove with \`think team addendum remove\`._`,
     '',
     text,
     ADDENDUM_END_MARKER,

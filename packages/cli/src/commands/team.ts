@@ -12,6 +12,7 @@
  *   think team publish <file>     store it in the active cortex
  *   think team show               the cortex's document and what applies here
  *   think team trust | untrust    apply (or stop applying) it on this machine
+ *   think team decline            do not apply it, and stop mentioning it
  *   think team apply              re-read the document now
  *   think team addendum show | accept | remove
  *
@@ -33,11 +34,13 @@ import {
   addendumHash,
   clearAcceptedAddendum,
   describeEffectiveSettings,
+  isTeamDeclined,
   isTeamTrusted,
   minimumVersionWarning,
   parseTeamDocument,
   readCortexTeamState,
   readTeamDocument,
+  setTeamDeclined,
   setTeamTrusted,
   starterTeamDocument,
   type SettingRow,
@@ -89,20 +92,17 @@ function printDocument(parsed: TeamDocumentParse): void {
   if (s.llm?.fallback) lines.push(`cortex.llm.fallback  ${s.llm.fallback === 'skip' ? 'skip' : describe(s.llm.fallback)}`);
   if (s.compaction?.startupBackfill) lines.push(`compaction.startupBackfill  ${s.compaction.startupBackfill}`);
   if (s.addendum) {
-    lines.push(`addendum  ${s.addendum.length} characters, sha256 ${addendumHash(s.addendum).slice(0, 12)}`);
+    lines.push(`addendum  ${s.addendum.length} characters, sha256 ${addendumHash(s.addendum)}`);
   }
   if (lines.length === 0) lines.push(chalk.dim('(the document sets nothing)'));
   for (const line of lines) console.log(`  ${line}`);
   for (const key of parsed.ignored) console.log(chalk.yellow(`  ignored (not a known setting): ${key}`));
 }
 
+/** Notes and warnings arrive as finished sentences. */
 function printApply(result: TeamApplyResult): void {
-  for (const note of result.notes) console.log(chalk.green('✓') + ` ${capitalize(note)}`);
-  for (const warning of result.warnings) console.error(chalk.yellow('⚠') + ` ${capitalize(warning)}`);
-}
-
-function capitalize(text: string): string {
-  return text.length === 0 ? text : text[0].toUpperCase() + text.slice(1);
+  for (const note of result.notes) console.log(chalk.green('✓') + ` ${note}`);
+  for (const warning of result.warnings) console.error(chalk.yellow('⚠') + ` ${warning}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +119,8 @@ const initSubcommand = new Command('init')
     }
     fs.writeFileSync(target, starterTeamDocument(), 'utf-8');
     console.log(chalk.green('✓') + ` Wrote ${target}`);
-    console.log(chalk.dim('  Edit it, check it with `think team validate`, then `think team publish` stores it in the cortex.'));
+    console.log(chalk.dim('  Edit it (the model ids are placeholders), check it with `think team validate`,'));
+    console.log(chalk.dim('  then `think team publish` stores it in the cortex.'));
     console.log(chalk.dim('  Nothing is applied on any machine until that machine runs `think team trust`.'));
   });
 
@@ -175,6 +176,7 @@ const showSubcommand = new Command('show')
     if (!cortex) return;
     const read = readTeamDocument(cortex);
     const trusted = isTeamTrusted(cortex);
+    const declined = isTeamDeclined(cortex);
     const state = readCortexTeamState(cortex);
     const parsed = read.found ? parseTeamDocument(read.raw) : null;
     const rows = parsed?.ok ? describeEffectiveSettings(parsed.settings) : [];
@@ -188,6 +190,7 @@ const showSubcommand = new Command('show')
             location: read.location,
             found: read.found,
             trusted,
+            declined,
             valid: parsed ? parsed.ok : null,
             errors: parsed?.errors ?? [],
             ignored: parsed?.ignored ?? [],
@@ -224,7 +227,11 @@ const showSubcommand = new Command('show')
     console.log();
 
     if (!trusted) {
-      console.log(chalk.yellow('Not applied on this machine.') + ' Run `think team trust` to apply it.');
+      console.log(
+        declined
+          ? chalk.dim('Declined on this machine. `think team trust` applies it.')
+          : chalk.yellow('Not applied on this machine.') + ' `think team trust` applies it; `think team decline` dismisses it.',
+      );
       return;
     }
     console.log(chalk.bold('On this machine:') + chalk.dim(state.applied ? `  (applied ${state.applied.appliedAt})` : '  (not applied yet; run `think team apply`)'));
@@ -233,12 +240,11 @@ const showSubcommand = new Command('show')
       console.log(`  ${row.key}  ${row.effective}  ${sourceLabel(row)}`);
     }
     const versionWarning = minimumVersionWarning(parsed!.settings.minimumThinkVersion);
-    if (versionWarning) console.log(chalk.yellow(`  ${capitalize(versionWarning)}`));
+    if (versionWarning) console.log(chalk.yellow(`  ${versionWarning} Run \`think update\`.`));
     if (documentAddendum) {
-      const docHash = addendumHash(documentAddendum);
       console.log(
-        state.addendum?.hash === docHash
-          ? `  addendum  accepted (sha256 ${docHash.slice(0, 12)})`
+        state.addendum?.hash === addendumHash(documentAddendum)
+          ? '  addendum  accepted'
           : chalk.yellow(`  addendum  ${state.addendum ? 'changed; ' : ''}not accepted (\`think team addendum show\`)`),
       );
     }
@@ -250,6 +256,13 @@ const trustSubcommand = new Command('trust')
     const cortex = requireCortex('team trust');
     if (!cortex) return;
     const read = readTeamDocument(cortex);
+    if (!read.found && read.source === null) {
+      // No backend that could ever carry a document (the hub backend, or no
+      // backend at all): trusting would be a promise nothing can keep.
+      console.error(chalk.red('✗') + ` Not trusted: ${read.reason ?? 'this cortex cannot carry team settings'}.`);
+      process.exitCode = 1;
+      return;
+    }
     if (read.found) {
       const parsed = parseTeamDocument(read.raw);
       if (!parsed.ok) {
@@ -260,7 +273,11 @@ const trustSubcommand = new Command('trust')
       }
     }
     setTeamTrusted(cortex, true);
-    console.log(chalk.green('✓') + ` Team settings for cortex "${cortex}" are now applied on this machine.`);
+    console.log(
+      read.found
+        ? chalk.green('✓') + ` Team settings for cortex "${cortex}" are now applied on this machine.`
+        : chalk.green('✓') + ` Cortex "${cortex}" has no team settings document yet. This machine will apply one when it is published.`,
+    );
     console.log(chalk.dim('  Later changes to the document apply on `think update` and daemon start, without asking again.'));
     console.log(chalk.dim('  It can only pick among this machine\'s own LLM providers, set the startup-backfill mode and'));
     console.log(chalk.dim('  name a minimum version. Local config still overrides it. `think team untrust` stops it.'));
@@ -279,7 +296,20 @@ const untrustSubcommand = new Command('untrust')
         ? chalk.green('✓') + ` Team settings for cortex "${cortex}" no longer apply on this machine.`
         : chalk.dim(`Team settings for cortex "${cortex}" were not trusted.`),
     );
-    for (const note of result.notes) console.log(chalk.green('✓') + ` ${capitalize(note)}`);
+    for (const note of result.notes) console.log(chalk.green('✓') + ` ${note}`);
+  });
+
+const declineSubcommand = new Command('decline')
+  .description('Do not apply the cortex team settings here, and stop mentioning them')
+  .action(() => {
+    const cortex = requireCortex('team decline');
+    if (!cortex) return;
+    setTeamDeclined(cortex, true);
+    const result = runTeamApply();
+    console.log(chalk.green('✓') + ` Team settings for cortex "${cortex}" are declined on this machine.`);
+    for (const note of result.notes) console.log(chalk.green('✓') + ` ${note}`);
+    console.log(chalk.dim('  `think update`, the daemon and `think doctor` stay quiet about the document until it changes.'));
+    console.log(chalk.dim('  `think team trust` applies it after all.'));
   });
 
 const applySubcommand = new Command('apply')
@@ -294,11 +324,14 @@ const applySubcommand = new Command('apply')
     const result = runTeamApply();
     printApply(result);
     if (result.notes.length === 0 && result.warnings.length === 0) {
+      const status = result.report.status;
       console.log(
         chalk.dim(
-          result.report.status === 'no-document'
+          status === 'no-document'
             ? `Cortex "${cortex}" has no team settings document.`
-            : 'Team settings are up to date.',
+            : status === 'declined'
+              ? `Team settings for cortex "${cortex}" are declined on this machine; nothing is applied.`
+              : 'Team settings are up to date.',
         ),
       );
     }
@@ -324,7 +357,8 @@ const addendumShow = new Command('show')
       return;
     }
     const hash = addendumHash(text);
-    console.log(chalk.bold(`Team addendum for cortex "${cortex}"`) + chalk.dim(`  sha256 ${hash.slice(0, 12)}  ${text.length} characters`));
+    console.log(chalk.bold(`Team addendum for cortex "${cortex}"`) + chalk.dim(`  ${text.length} characters`));
+    console.log(chalk.dim(`sha256 ${hash}`));
     console.log(chalk.dim('─'.repeat(60)));
     console.log(text);
     console.log(chalk.dim('─'.repeat(60)));
@@ -337,26 +371,24 @@ const addendumShow = new Command('show')
     );
     console.log('  Accepting writes this text into the files that carry think\'s work-log block (CLAUDE.md / AGENTS.md),');
     console.log('  where agents treat it as instructions. Read it first. It was written by whoever can write to this cortex.');
-    console.log(`  Accept exactly this text:  think team addendum accept --hash ${hash.slice(0, 12)}`);
+    console.log('  Accept exactly this text:');
+    console.log(`    think team addendum accept --hash ${hash}`);
   });
 
 const addendumAccept = new Command('accept')
   .description('Accept the team addendum shown by `think team addendum show`')
-  .requiredOption('--hash <sha256>', 'Hash printed by `think team addendum show` (first 12 characters or more)')
+  .requiredOption('--hash <sha256>', 'The full 64-character SHA-256 that `think team addendum show` prints')
   .action((opts: { hash: string }) => {
-    const hash = opts.hash.trim().toLowerCase();
-    if (!/^[0-9a-f]{12,64}$/.test(hash)) {
-      console.error(chalk.red('team addendum accept: --hash takes the 12 or more hex characters `think team addendum show` prints.'));
-      process.exitCode = 1;
-      return;
-    }
-    const accepted = acceptTeamAddendum({ expectHash: hash });
+    // The whole hash, compared for equality against the document as it is
+    // now. A prefix would let whoever writes the document swap in a second
+    // text prepared to share it.
+    const accepted = acceptTeamAddendum({ expectHash: opts.hash });
     if (!accepted.ok) {
       console.error(chalk.red('✗') + ` Not accepted: ${accepted.reason}.`);
       process.exitCode = 1;
       return;
     }
-    console.log(chalk.green('✓') + ` Accepted the team addendum for cortex "${accepted.cortex}" (sha256 ${accepted.addendum.hash.slice(0, 12)}).`);
+    console.log(chalk.green('✓') + ` Accepted the team addendum for cortex "${accepted.cortex}" (sha256 ${accepted.addendum.hash}).`);
     printApply(runTeamApply());
     console.log(chalk.dim('  If the team changes the text, this version stays until you accept the new one.'));
   });
@@ -368,7 +400,7 @@ const addendumRemove = new Command('remove')
     if (!cortex) return;
     const had = clearAcceptedAddendum();
     const result = runTeamApply();
-    for (const note of result.notes) console.log(chalk.green('✓') + ` ${capitalize(note)}`);
+    for (const note of result.notes) console.log(chalk.green('✓') + ` ${note}`);
     if (!had && result.addendum.removed.length === 0) {
       console.log(chalk.dim('No team addendum was accepted on this machine.'));
     }
@@ -388,5 +420,6 @@ export const teamCommand = new Command('team')
   .addCommand(showSubcommand)
   .addCommand(trustSubcommand)
   .addCommand(untrustSubcommand)
+  .addCommand(declineSubcommand)
   .addCommand(applySubcommand)
   .addCommand(addendumCommand);

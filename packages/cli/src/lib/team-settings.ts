@@ -40,7 +40,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { STARTUP_BACKFILL_MODES, type StartupBackfillMode } from './compaction-config.js';
+import { resolveBackfillConfig, STARTUP_BACKFILL_MODES, type StartupBackfillMode } from './compaction-config.js';
 import { getConfig, saveConfig, type LlmConfig } from './config.js';
 import { readFileFromBranch } from './git.js';
 import { hasLlmConsent } from './llm-consent.js';
@@ -62,7 +62,6 @@ export const MAX_TEAM_DOCUMENT_BYTES = 32 * 1024;
 export const MAX_ADDENDUM_CHARS = 4_000;
 const MAX_MODEL_CHARS = 128;
 
-export { STARTUP_BACKFILL_MODES, type StartupBackfillMode };
 
 /** Picks one of THIS machine's providers. Never carries an endpoint or a key. */
 export interface TeamProviderSelector {
@@ -111,6 +110,20 @@ const FORBIDDEN_KEYS = new Set([
   'llmconsent', 'consent', 'offmachine',
 ]);
 
+/**
+ * A key name or value taken from the document, made safe to print. The
+ * document is untrusted, and these strings reach the terminal, `think doctor`
+ * output and the daemon log: control characters (an ESC sequence can rewrite
+ * what the terminal shows), bidi overrides and zero-width characters are
+ * replaced before the string is cut to length.
+ */
+export function safeLabel(text: string, max = 120): string {
+  return text
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '?')
+    .slice(0, max);
+}
+
 function normalizeKey(key: string): string {
   return key.toLowerCase().replace(/[_-]/g, '');
 }
@@ -129,7 +142,7 @@ function findForbiddenKeys(value: unknown, at: string, out: string[], depth = 0)
   if (!isPlainObject(value)) return;
   for (const [key, child] of Object.entries(value)) {
     const here = at ? `${at}.${key}` : key;
-    if (FORBIDDEN_KEYS.has(normalizeKey(key))) out.push(here.slice(0, 120));
+    if (FORBIDDEN_KEYS.has(normalizeKey(key))) out.push(safeLabel(here));
     findForbiddenKeys(child, here, out, depth + 1);
   }
 }
@@ -145,7 +158,7 @@ function parseSelector(
     return undefined;
   }
   for (const key of Object.keys(value)) {
-    if (key !== 'kind' && key !== 'model') ignored.push(`${at}.${key}`.slice(0, 120));
+    if (key !== 'kind' && key !== 'model') ignored.push(safeLabel(`${at}.${key}`));
   }
   const kind = value['kind'];
   if (kind !== 'openai' && kind !== 'anthropic') {
@@ -162,7 +175,7 @@ function parseSelector(
 }
 
 /** Line endings normalised and outer blank lines trimmed; the hashed form. */
-export function normalizeAddendum(text: string): string {
+function normalizeAddendum(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim();
 }
 
@@ -189,7 +202,7 @@ function parseAddendum(value: unknown, errors: string[]): string | undefined {
     return undefined;
   }
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u0008\u000b-\u001f\u007f​-‏‪-‮⁦-⁩]/.test(text)) {
+  if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/.test(text)) {
     errors.push('addendum must not contain control or invisible direction characters');
     return undefined;
   }
@@ -216,7 +229,7 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
 
   if (doc['version'] !== TEAM_DOCUMENT_VERSION) {
     return fail(
-      `"version" must be ${TEAM_DOCUMENT_VERSION} (got ${JSON.stringify(doc['version'] ?? null).slice(0, 40)}); ` +
+      `"version" must be ${TEAM_DOCUMENT_VERSION} (got ${safeLabel(JSON.stringify(doc['version'] ?? null) ?? 'null', 40)}); ` +
         'a newer version needs a newer think',
     );
   }
@@ -266,7 +279,7 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
             const operations: Record<string, TeamProviderSelector> = {};
             for (const [op, selector] of Object.entries(llmValue)) {
               if (!known.has(op)) {
-                ignored.push(`llm.operations.${op}`.slice(0, 120));
+                ignored.push(safeLabel(`llm.operations.${op}`));
                 continue;
               }
               const parsed = parseSelector(selector, `llm.operations.${op}`, errors, ignored);
@@ -274,7 +287,7 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
             }
             if (Object.keys(operations).length > 0) llm.operations = operations;
           } else {
-            ignored.push(`llm.${llmKey}`.slice(0, 120));
+            ignored.push(safeLabel(`llm.${llmKey}`));
           }
         }
         if (llm.default || llm.operations || llm.fallback) settings.llm = llm;
@@ -287,7 +300,7 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
         }
         for (const [compactionKey, compactionValue] of Object.entries(value)) {
           if (compactionKey !== 'startupBackfill') {
-            ignored.push(`compaction.${compactionKey}`.slice(0, 120));
+            ignored.push(safeLabel(`compaction.${compactionKey}`));
             continue;
           }
           if (!(STARTUP_BACKFILL_MODES as readonly unknown[]).includes(compactionValue)) {
@@ -304,7 +317,7 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
         break;
       }
       default:
-        ignored.push(key.slice(0, 120));
+        ignored.push(safeLabel(key));
     }
   }
 
@@ -323,8 +336,11 @@ export function starterTeamDocument(): string {
         minimumThinkVersion: readPackageVersion(),
         llm: {
           operations: {
-            compaction: { kind: 'anthropic', model: 'claude-sonnet-4-6' },
-            supersession: { kind: 'anthropic', model: 'claude-sonnet-4-6' },
+            // An on-device model, matching the docs and the privacy default:
+            // a starter that moved content off machines would be a bad one to
+            // publish unread. Replace the model id with the one your machines serve.
+            compaction: { kind: 'openai', model: 'qwen3' },
+            supersession: { kind: 'openai', model: 'qwen3' },
           },
           fallback: 'skip',
         },
@@ -370,11 +386,21 @@ export function readTeamDocument(cortex: string): TeamDocumentRead {
   if (fsRoot) {
     const location = path.join(fsRoot, sanitizeName(cortex), TEAM_DOCUMENT_FILE);
     try {
-      const stat = fs.statSync(location);
-      if (!stat.isFile()) return { found: false, source: 'fs', location };
+      // lstat, and O_NOFOLLOW on the open: the shared folder is writable by
+      // every peer, and a symlink named team.json would otherwise have think
+      // read whatever file it points at on THIS machine.
+      const stat = fs.lstatSync(location);
+      if (!stat.isFile()) {
+        return {
+          found: false,
+          source: 'fs',
+          location,
+          reason: stat.isSymbolicLink() ? 'team.json is a symbolic link, which is refused' : 'team.json is not a regular file',
+        };
+      }
       // Read one byte past the cap at most: enough for the parser to refuse
       // an oversized file without loading whatever was dropped in the folder.
-      const fd = fs.openSync(location, 'r');
+      const fd = fs.openSync(location, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
       try {
         const buffer = Buffer.alloc(MAX_TEAM_DOCUMENT_BYTES + 1);
         const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
@@ -427,9 +453,18 @@ export interface AcceptedAddendum {
   acceptedAt: string;
 }
 
+/** Who is being told about a document this machine has not trusted. */
+export type NoticeChannel = 'update' | 'daemon';
+
 export interface CortexTeamState {
   applied?: AppliedSnapshot;
   addendum?: AcceptedAddendum;
+  /**
+   * For a document this machine has NOT trusted: the hash of the document
+   * each channel last mentioned, so `think update` and the daemon log say it
+   * once per document and not on every run.
+   */
+  noticed?: Partial<Record<NoticeChannel, string>>;
 }
 
 interface TeamStateFile {
@@ -465,9 +500,9 @@ export function readCortexTeamState(cortex: string): CortexTeamState {
   return readStateFile().cortexes[cortex] ?? {};
 }
 
-export function writeCortexTeamState(cortex: string, next: CortexTeamState): void {
+function writeCortexTeamState(cortex: string, next: CortexTeamState): void {
   const state = readStateFile();
-  if (next.applied === undefined && next.addendum === undefined) {
+  if (next.applied === undefined && next.addendum === undefined && next.noticed === undefined) {
     delete state.cortexes[cortex];
   } else {
     state.cortexes[cortex] = next;
@@ -485,17 +520,54 @@ export function isTeamTrusted(cortex: string): boolean {
   }
 }
 
-/** Record or withdraw trust in local config. Returns whether anything changed. */
-export function setTeamTrusted(cortex: string, trusted: boolean): boolean {
+/** Has this machine's user said no to team settings for `cortex`? */
+export function isTeamDeclined(cortex: string): boolean {
+  try {
+    const declined = getConfig().cortex?.team?.declined;
+    return Array.isArray(declined) && declined.includes(cortex);
+  } catch {
+    return false;
+  }
+}
+
+function setTeamList(cortex: string, list: 'trusted' | 'declined', member: boolean): boolean {
   const config = getConfig();
   if (!config.cortex) return false;
-  const current = Array.isArray(config.cortex.team?.trusted) ? config.cortex.team.trusted : [];
+  const other = list === 'trusted' ? 'declined' : 'trusted';
+  const current = config.cortex.team?.[list] ?? [];
+  const otherCurrent = config.cortex.team?.[other] ?? [];
   const has = current.includes(cortex);
-  if (has === trusted) return false;
-  const next = trusted ? [...current, cortex] : current.filter((name) => name !== cortex);
-  config.cortex.team = { ...config.cortex.team, trusted: next };
+  // Trusting clears a decline and declining clears trust: a cortex is in at
+  // most one of the two lists.
+  const clearOther = member && otherCurrent.includes(cortex);
+  if (has === member && !clearOther) return false;
+  config.cortex.team = {
+    ...config.cortex.team,
+    [list]: member ? (has ? current : [...current, cortex]) : current.filter((name) => name !== cortex),
+    ...(clearOther ? { [other]: otherCurrent.filter((name) => name !== cortex) } : {}),
+  };
   saveConfig(config);
   return true;
+}
+
+/** Record or withdraw trust in local config. Trusting clears a decline. Returns whether anything changed. */
+export function setTeamTrusted(cortex: string, trusted: boolean): boolean {
+  return setTeamList(cortex, 'trusted', trusted);
+}
+
+/**
+ * Record or withdraw "do not apply, and stop telling me" in local config.
+ * Declining withdraws trust. The document as it stands is marked as already
+ * mentioned on every channel, so nothing more is said until it changes.
+ */
+export function setTeamDeclined(cortex: string, declined: boolean): boolean {
+  const changed = setTeamList(cortex, 'declined', declined);
+  if (declined) {
+    const read = readTeamDocument(cortex);
+    const hash = read.found ? documentHash(read.raw) : undefined;
+    writeCortexTeamState(cortex, hash ? { noticed: { update: hash, daemon: hash } } : {});
+  }
+  return changed;
 }
 
 export function activeCortexName(): string | null {
@@ -670,26 +742,6 @@ export function effectiveLlmConfig(local: LlmConfig | undefined): LlmConfig | un
   return resolveEffectiveLlm(local, applied.settings.llm, hasLlmConsent()).llm;
 }
 
-/**
- * `compaction.startupBackfill` with its source. `value` is undefined when
- * neither local config nor the team document sets it, so the caller applies
- * its own default.
- */
-export function resolveStartupBackfill(): { value: StartupBackfillMode | undefined; source: 'local' | 'team' | 'default' } {
-  let local: unknown;
-  try {
-    local = getConfig().compaction?.startupBackfill;
-  } catch {
-    local = undefined;
-  }
-  if ((STARTUP_BACKFILL_MODES as readonly unknown[]).includes(local)) {
-    return { value: local as StartupBackfillMode, source: 'local' };
-  }
-  const team = appliedTeamSettings()?.settings.compaction?.startupBackfill;
-  if (team !== undefined) return { value: team, source: 'team' };
-  return { value: undefined, source: 'default' };
-}
-
 /** Every team-set key with its effective value and source, for doctor and `think team show`. */
 export function describeEffectiveSettings(settings: Omit<TeamSettings, 'addendum'>): SettingRow[] {
   const rows: SettingRow[] = [];
@@ -703,19 +755,24 @@ export function describeEffectiveSettings(settings: Omit<TeamSettings, 'addendum
 
   const teamBackfill = settings.compaction?.startupBackfill;
   if (teamBackfill !== undefined) {
-    const local = config?.compaction?.startupBackfill;
-    const localSet = (STARTUP_BACKFILL_MODES as readonly unknown[]).includes(local);
+    // The one definition of this precedence is `resolveBackfillConfig`: a
+    // local value wins, and an invalid local value means off, not the team's.
+    const localSet = config?.compaction?.startupBackfill !== undefined;
     rows.push({
       key: 'compaction.startupBackfill',
       teamValue: teamBackfill,
-      effective: localSet ? String(local) : teamBackfill,
+      effective: resolveBackfillConfig(config?.compaction, teamBackfill).mode,
       source: localSet ? 'local' : 'team',
     });
   }
   return rows;
 }
 
-/** A warning when the installed think is older than the team's minimum, else null. */
+/**
+ * A sentence saying the installed think is older than the team's minimum, or
+ * null. It states the fact only; callers that want to add "run `think update`"
+ * do so themselves, since `think doctor` joins several findings into one line.
+ */
 export function minimumVersionWarning(
   minimum: string | undefined,
   installed: string = readPackageVersion(),
@@ -725,7 +782,7 @@ export function minimumVersionWarning(
   const have = parseVersion(installed);
   if (!want || !have) return null;
   if (comparePrecedence(have, want) >= 0) return null;
-  return `this machine runs think ${installed}; the team's minimum is ${minimum}. Run \`think update\`.`;
+  return `This machine runs think ${installed}; the team's minimum is ${minimum}.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -736,6 +793,7 @@ export type ApplyStatus =
   | 'no-cortex'
   | 'no-document'
   | 'untrusted'
+  | 'declined'
   | 'invalid'
   | 'applied'
   | 'unchanged';
@@ -754,17 +812,28 @@ export interface ApplyReport {
   cortex: string | null;
   /** Where the document was read from, when known. */
   location: string | null;
-  /** Things that happened, in plain sentences. */
+  /** Things that happened. Each is a complete, capitalised sentence. */
   notes: string[];
-  /** Things the user should look at. */
+  /** Things the user should look at. Each is a complete, capitalised sentence. */
   warnings: string[];
   addendum: AddendumStatus;
-  /** The accepted addendum text to keep in managed files, or null to remove it. */
-  addendumText: string | null;
+  /** The accepted addendum to keep in managed files, or null to remove it. */
+  acceptedAddendum: { text: string; hash: string } | null;
 }
 
 function sameSettings(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+export interface ApplyOptions {
+  now?: () => Date;
+  /**
+   * Who is calling, for a document this machine has not trusted. `update` and
+   * `daemon` mention such a document once per document hash and then stay
+   * quiet; a declined document is mentioned only when it changes. Left out
+   * (an explicit command such as `think team apply`), it is always mentioned.
+   */
+  channel?: NoticeChannel;
 }
 
 /**
@@ -773,9 +842,9 @@ function sameSettings(a: unknown, b: unknown): boolean {
  *
  * This updates the snapshot and reports the addendum's state; writing the
  * addendum into CLAUDE.md / AGENTS.md is `syncTeamAddendum` in
- * `team-addendum.ts`, which callers run with the returned `addendumText`.
+ * `team-addendum.ts`, which `runTeamApply` runs with `acceptedAddendum`.
  */
-export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyReport {
+export function applyTeamSettings(options: ApplyOptions = {}): ApplyReport {
   const now = options.now ?? (() => new Date());
   const cortex = activeCortexName();
   const base: ApplyReport = {
@@ -785,7 +854,7 @@ export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyRepo
     notes: [],
     warnings: [],
     addendum: { state: 'none' },
-    addendumText: null,
+    acceptedAddendum: null,
   };
   if (!cortex) return base;
 
@@ -795,17 +864,34 @@ export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyRepo
   base.location = read.location;
 
   if (!isTeamTrusted(cortex)) {
-    // Not trusted: nothing is in force and nothing is kept. `untrust` clears
-    // the state; this also covers a trust list edited by hand.
-    if (state.applied || state.addendum) writeCortexTeamState(cortex, {});
+    const declined = isTeamDeclined(cortex);
+    // Not trusted: nothing is in force and nothing is kept, apart from which
+    // document each channel has already mentioned.
+    let noticed = state.noticed;
     if (read.found) {
-      base.status = 'untrusted';
-      base.warnings.push(
-        `cortex "${cortex}" carries a team settings document that is not applied on this machine. ` +
-          'Review it with `think team show`, then `think team trust` to apply it.',
-      );
+      base.status = declined ? 'declined' : 'untrusted';
+      const hash = documentHash(read.raw);
+      const channel = options.channel;
+      // A declined document was marked as mentioned when it was declined, so
+      // an explicit command stays quiet about it too until it changes.
+      const alreadySaid = declined
+        ? state.noticed?.[channel ?? 'update'] === hash
+        : channel !== undefined && state.noticed?.[channel] === hash;
+      if (!alreadySaid) {
+        base.warnings.push(
+          declined
+            ? `The team settings document for cortex "${cortex}", which you declined on this machine, has changed. ` +
+                'Review it with `think team show`; `think team trust` applies it.'
+            : `Cortex "${cortex}" carries a team settings document that is not applied on this machine. ` +
+                'Review it with `think team show`, then `think team trust` to apply it or `think team decline` to dismiss it.',
+        );
+        if (channel !== undefined) noticed = { ...state.noticed, [channel]: hash };
+      }
     } else {
       base.status = 'no-document';
+    }
+    if (state.applied || state.addendum || noticed !== state.noticed) {
+      writeCortexTeamState(cortex, noticed ? { noticed } : {});
     }
     return base;
   }
@@ -814,7 +900,7 @@ export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyRepo
     base.status = 'no-document';
     if (state.applied || state.addendum) {
       writeCortexTeamState(cortex, {});
-      base.notes.push(`cortex "${cortex}" no longer carries a team settings document; its settings no longer apply.`);
+      base.notes.push(`Cortex "${cortex}" no longer carries a team settings document; its settings no longer apply.`);
     }
     return base;
   }
@@ -823,15 +909,15 @@ export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyRepo
   if (!parsed.ok) {
     base.status = 'invalid';
     base.addendum = acceptedHash ? { state: 'accepted', acceptedHash } : { state: 'none' };
-    base.addendumText = state.addendum?.text ?? null;
+    base.acceptedAddendum = state.addendum ? { text: state.addendum.text, hash: state.addendum.hash } : null;
     base.warnings.push(
-      `the team settings document for cortex "${cortex}" was refused: ${parsed.errors.join('; ')}.` +
+      `The team settings document for cortex "${cortex}" was refused: ${parsed.errors.join('; ')}.` +
         (state.applied ? ' The settings applied earlier stay in force.' : ' Nothing is applied.'),
     );
     return base;
   }
   for (const key of parsed.ignored) {
-    base.warnings.push(`the team settings document has a key this think does not know and ignored: ${key}.`);
+    base.warnings.push(`The team settings document has a key this think does not know and ignored: ${key}.`);
   }
 
   const { addendum: documentAddendum, ...settings } = parsed.settings;
@@ -842,7 +928,7 @@ export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyRepo
   if (documentAddendum === undefined) {
     if (state.addendum) {
       nextAddendum = undefined;
-      base.notes.push('the team document no longer has an addendum; it is removed from managed files.');
+      base.notes.push('The team document no longer has an addendum; it is removed from managed files.');
     }
     base.addendum = { state: 'none' };
   } else {
@@ -853,29 +939,29 @@ export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyRepo
       base.addendum = { state: 'pending', documentHash: docHash, acceptedHash };
       base.warnings.push(
         (acceptedHash
-          ? 'the team addendum (agent guidance) has changed; the version accepted on this machine stays in place. '
-          : 'the team document has an addendum (agent guidance) that is not applied on this machine. ') +
+          ? 'The team addendum (agent guidance) has changed; the version accepted on this machine stays in place. '
+          : 'The team document has an addendum (agent guidance) that is not applied on this machine. ') +
           'View it with `think team addendum show`, then `think team addendum accept`.',
       );
     }
   }
-  base.addendumText = nextAddendum?.text ?? null;
+  base.acceptedAddendum = nextAddendum ? { text: nextAddendum.text, hash: nextAddendum.hash } : null;
 
-  if (changed || state.applied?.documentHash !== hash || nextAddendum !== state.addendum) {
+  if (changed || state.applied?.documentHash !== hash || nextAddendum !== state.addendum || state.noticed) {
     writeCortexTeamState(cortex, {
       applied: { documentHash: hash, appliedAt: changed ? now().toISOString() : state.applied!.appliedAt, settings },
       addendum: nextAddendum,
     });
   }
   base.status = changed ? 'applied' : 'unchanged';
-  if (changed) base.notes.push(`applied team settings from cortex "${cortex}".`);
+  if (changed) base.notes.push(`Applied team settings from cortex "${cortex}".`);
 
   const versionWarning = minimumVersionWarning(settings.minimumThinkVersion);
-  if (versionWarning) base.warnings.push(versionWarning);
+  if (versionWarning) base.warnings.push(`${versionWarning} Run \`think update\`.`);
 
   for (const row of describeEffectiveSettings(settings)) {
     if (row.source === 'not-applied') {
-      base.warnings.push(`team default ${row.key} = ${row.teamValue} is not applied: ${row.reason}.`);
+      base.warnings.push(`Team default ${row.key} = ${row.teamValue} is not applied: ${row.reason}.`);
     }
   }
   return base;
@@ -883,13 +969,18 @@ export function applyTeamSettings(options: { now?: () => Date } = {}): ApplyRepo
 
 /**
  * Accept the addendum currently in the active cortex's document, pinning its
- * exact text. Returns the accepted record, or a reason it could not be done.
- * `expectHash` guards against the document changing between `show` and
- * `accept`.
+ * exact text. `expectHash` is the full SHA-256 that `think team addendum show`
+ * printed; the document is re-read here and its addendum must hash to exactly
+ * that. A prefix is not enough: whoever writes the document could prepare two
+ * texts that share a short prefix and swap them between `show` and `accept`.
  */
 export function acceptTeamAddendum(
-  options: { expectHash?: string; now?: () => Date } = {},
+  options: { expectHash: string; now?: () => Date },
 ): { ok: true; cortex: string; addendum: AcceptedAddendum } | { ok: false; reason: string } {
+  const expect = options.expectHash.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expect)) {
+    return { ok: false, reason: 'the hash must be the full 64-character SHA-256 that `think team addendum show` prints' };
+  }
   const cortex = activeCortexName();
   if (!cortex) return { ok: false, reason: 'no active cortex' };
   if (!isTeamTrusted(cortex)) {
@@ -902,10 +993,10 @@ export function acceptTeamAddendum(
   const text = parsed.settings.addendum;
   if (text === undefined) return { ok: false, reason: 'the team settings document has no addendum' };
   const hash = addendumHash(text);
-  if (options.expectHash !== undefined && !hash.startsWith(options.expectHash.toLowerCase())) {
+  if (hash !== expect) {
     return {
       ok: false,
-      reason: `the addendum's hash is ${hash.slice(0, 12)}, not ${options.expectHash}; view it again with \`think team addendum show\``,
+      reason: 'the addendum in the document does not have that hash (it may have changed); view it again with `think team addendum show`',
     };
   }
   const addendum: AcceptedAddendum = { hash, text, acceptedAt: (options.now ?? (() => new Date()))().toISOString() };

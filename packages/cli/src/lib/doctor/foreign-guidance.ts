@@ -2,11 +2,15 @@
  * Check: think guidance in CLAUDE.md / AGENTS.md that think did not write
  * (think-cli#123).
  *
- * Team wrapper scripts and hand edits leave their own think instructions next
- * to think's managed block: a "Team Context" section, or a line telling
- * agents to run `think recall` before every task while think's block says the
- * hook already does. Nothing detects the contradiction, and the agent follows
- * whichever it read last.
+ * Hand-written sections and team wrapper scripts put their own think
+ * instructions next to think's managed block: a "Team Context" section, or a
+ * line telling agents to run `think recall` before every task while think's
+ * block says the hook already does. Nothing detects the contradiction, and the
+ * agent follows whichever it read last.
+ *
+ * Such text is often deliberate. `think doctor --ack foreign-guidance` records
+ * what is there now as intentional, per file and by a hash of the flagged
+ * lines, so the check goes quiet and speaks again only if that text changes.
  *
  * This check reads the files think knows about, cuts out everything between
  * think's own markers, and reports what is left that reads as think guidance.
@@ -27,10 +31,12 @@
  * finding.
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { listRegisteredBlocks } from '../block-registry.js';
+import { getThinkDir } from '../paths.js';
 import { ADDENDUM_BEGIN_MARKER, ADDENDUM_END_MARKER } from '../team-addendum.js';
 import { RETRO_UPSERT, WORKLOG_UPSERT } from '../../commands/init.js';
 import { plural, result, type CheckResult } from './types.js';
@@ -48,6 +54,71 @@ export interface ForeignGuidanceOptions {
   /** Files to read. Tests MUST inject; production derives them from the block registry, HOME and cwd. */
   files?: string[];
   readFile?: (filePath: string) => string | null;
+  /** Acknowledged guidance: file path to the hash of its flagged lines. Tests inject; production reads the acks file. */
+  acks?: Record<string, string>;
+}
+
+/** Where acknowledgements are kept: `{ "<file path>": "<sha256 of its flagged lines>" }`. */
+export function foreignGuidanceAcksPath(): string {
+  return path.join(getThinkDir(), 'foreign-guidance-acks.json');
+}
+
+/**
+ * The identity of one file's flagged guidance: a hash of the flagged lines'
+ * text, in order. Line numbers are left out, so moving the section does not
+ * undo an acknowledgement; changing, adding or removing a flagged line does.
+ */
+export function guidanceHash(findings: ForeignGuidanceFinding[]): string {
+  return createHash('sha256').update(findings.map((f) => f.text).join('\n'), 'utf8').digest('hex');
+}
+
+function readAcks(): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(foreignGuidanceAcksPath(), 'utf-8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/** Findings per file, for the files that have any. */
+function scan(options: ForeignGuidanceOptions): { read: number; byFile: Map<string, ForeignGuidanceFinding[]> } {
+  const files = options.files ?? defaultFiles();
+  const readFile = options.readFile ?? defaultReadFile;
+  const byFile = new Map<string, ForeignGuidanceFinding[]>();
+  let read = 0;
+  for (const filePath of files) {
+    const content = readFile(filePath);
+    if (content === null) continue;
+    read += 1;
+    const findings = findForeignGuidance(filePath, content);
+    if (findings.length > 0) byFile.set(filePath, findings);
+  }
+  return { read, byFile };
+}
+
+/**
+ * Record every file's currently flagged guidance as intentional
+ * (`think doctor --ack foreign-guidance`). Replaces the whole record, so an
+ * acknowledgement for a file that no longer has guidance is dropped.
+ */
+export function acknowledgeForeignGuidance(
+  options: Omit<ForeignGuidanceOptions, 'acks'> = {},
+): { files: number; findings: number } {
+  const { byFile } = scan(options);
+  const acks: Record<string, string> = {};
+  let findings = 0;
+  for (const [filePath, found] of byFile) {
+    acks[filePath] = guidanceHash(found);
+    findings += found.length;
+  }
+  const target = foreignGuidanceAcksPath();
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, JSON.stringify(acks, null, 2) + '\n', 'utf-8');
+  return { files: byFile.size, findings };
 }
 
 const MARKER_PAIRS: ReadonlyArray<readonly [string, string]> = [
@@ -169,23 +240,27 @@ function defaultReadFile(filePath: string): string | null {
 }
 
 export function checkForeignGuidance(options: ForeignGuidanceOptions = {}): CheckResult {
-  const files = options.files ?? defaultFiles();
-  const readFile = options.readFile ?? defaultReadFile;
+  const { read, byFile } = scan(options);
+  const acks = options.acks ?? readAcks();
 
   const findings: ForeignGuidanceFinding[] = [];
-  let read = 0;
-  for (const filePath of files) {
-    const content = readFile(filePath);
-    if (content === null) continue;
-    read += 1;
-    findings.push(...findForeignGuidance(filePath, content));
+  let acknowledged = 0;
+  for (const [filePath, found] of byFile) {
+    if (acks[filePath] === guidanceHash(found)) {
+      acknowledged += 1;
+    } else {
+      findings.push(...found);
+    }
   }
 
   if (findings.length === 0) {
+    const scope = plural(read, 'CLAUDE.md / AGENTS.md file');
     return result(
       FOREIGN_GUIDANCE_CHECK_ID,
       'pass',
-      `No think guidance outside think's managed markers in ${plural(read, 'CLAUDE.md / AGENTS.md file')}.`,
+      acknowledged === 0
+        ? `No think guidance outside think's managed markers in ${scope}.`
+        : `No new think guidance outside think's managed markers in ${scope} (${plural(acknowledged, 'file')} with acknowledged guidance).`,
     );
   }
 
@@ -194,6 +269,7 @@ export function checkForeignGuidance(options: ForeignGuidanceOptions = {}): Chec
   return result(
     FOREIGN_GUIDANCE_CHECK_ID,
     'warn',
-    `${plural(findings.length, 'piece')} of think guidance outside think's managed markers, which may contradict the managed block: ${shown}${more}. Review by hand; think does not edit this text.`,
+    `${plural(findings.length, 'piece')} of think guidance outside think's managed markers, which may contradict the managed block: ${shown}${more}. ` +
+      'If it is there on purpose, `think doctor --ack foreign-guidance` accepts it until that text changes. think does not edit it.',
   );
 }
