@@ -168,6 +168,16 @@ Default recall output: top-8 entries, **headlines-by-default** (200-char truncat
 
 Default recall surfaces compacted entries; raw entries surface only when no compaction exists for them (in-flight window) or via `--full`.
 
+**What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two things recall uses to hide entries are local L2 state on the peer that compacted: `compaction_links` (hides the raw entry behind its compaction) and `superseded_at` / `superseded_by` (hides the entries the compaction replaced). No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones. The one place a peer does read a pulled `compacted_from` is the backfill scan, which will not compact a raw entry that some peer's compaction already covers.
+
+**Backfill.** Entries that were never compacted (written on a machine with no LLM, or during an outage) are picked up three ways, all through one scan (`lib/compaction-scan.ts`):
+
+- at daemon start, the newest `compaction.startupBackfillCap` (default 100) per cortex. `compaction.startupBackfill` picks whose: `all` (default), `own`, or `off`. An unrecognised value means `off`.
+- on a designated compactor (`compaction.designated: true`), the same pass for every author every `compaction.designatedIntervalMinutes`, skipped while the queue still holds work.
+- by hand with `think compaction backfill`, oldest first, with filters, a limit, a dry run that estimates tokens, and `--no-apply-supersedes`, which records proposed supersessions in the local `supersession_proposals` table instead of applying them.
+
+An entry can only supersede entries with an earlier timestamp. At write time that is always true; the rule exists for backfill, where an old entry is compared against the whole index.
+
 ## Write path (kind=retro and kind=event)
 
 Synchronous: same as memory but `compacted_from: null` permanently. Text never gets rewritten.
@@ -221,6 +231,7 @@ shutdown                             → graceful stop
 - **Pull (polling)**: per cortex; active mode every 5-10s (recent CLI traffic), idle mode every 60-120s
 - **Pull (subscribe)**: WebSocket connection to think-serve proxy for near-realtime notifications; on notify, fetch immediately. Falls back to polling if disconnected.
 - **Compaction**: pulls from in-memory queue, runs prompts, writes results to L1, indexes into L2
+- **Designated compactor** (only with `compaction.designated: true`): every `compaction.designatedIntervalMinutes`, enqueues uncompacted entries by any author, up to the cap
 
 ## Embeddings + vector search
 

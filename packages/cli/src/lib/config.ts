@@ -705,6 +705,56 @@ export interface CompactionConfig {
    * Default: unset (no glossary)
    */
   glossaryPath?: string;
+
+  /**
+   * Whose raw, never-compacted entries the daemon picks up by itself when it
+   * starts (think-cli#121):
+   *
+   *   "all"  every author's entries (the behaviour before this setting).
+   *          Compacting another author's entry writes the compacted entry to
+   *          the shared cortex under this machine's author, made with this
+   *          machine's model.
+   *   "own"  only entries written by this machine's author or peer id.
+   *   "off"  none. Entries written on this machine are still compacted as
+   *          they are written; a backlog is worked off with
+   *          `think compaction backfill`.
+   *
+   * An unrecognised value is treated as "off" and reported in the daemon log.
+   *
+   * Default: "all"
+   */
+  startupBackfill?: 'own' | 'all' | 'off';
+
+  /**
+   * Most entries the startup backfill (and each designated-compactor pass)
+   * enqueues per cortex. Integer, 1 to 10000.
+   *
+   * Default: 100
+   */
+  startupBackfillCap?: number;
+
+  /**
+   * Make this peer the cortex's designated compactor (think-cli#121): besides
+   * its own writes, the daemon looks every `designatedIntervalMinutes` for raw
+   * entries by ANY author that still need compaction and enqueues up to
+   * `startupBackfillCap` of them, skipping a pass while the previous one is
+   * still draining.
+   *
+   * This is a per-machine setting a team agrees on, not a lock: nothing stops
+   * two peers from both setting it. Pair it with `compaction.enabled: false`
+   * (or `startupBackfill: "own"`) on the other peers so one machine and one
+   * model do the cortex's compaction.
+   *
+   * Default: false
+   */
+  designated?: boolean;
+
+  /**
+   * Minutes between designated-compactor passes. Integer, 1 to 1440.
+   *
+   * Default: 15
+   */
+  designatedIntervalMinutes?: number;
 }
 
 export interface ProxyConfig {

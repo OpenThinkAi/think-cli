@@ -286,6 +286,62 @@ describe('applyCompaction (AGT-301)', () => {
     expect(secondTs).toBe(firstTs);
   });
 
+  it('reports the compacted id and which ids it superseded', async () => {
+    const rawId = 'raw-report-001';
+    await insertRawEntry(rawId, 'the new fact.');
+    await insertRawEntry('old-report-001', 'the old fact.');
+
+    const { applyCompaction } = await import('../../src/daemon/compaction/apply.js');
+    const applied = await applyCompaction(
+      { id: rawId, ts: new Date().toISOString(), content: 'the new fact.' },
+      { status: 'ok', compacted_text: 'fact: new.', supersedes: ['old-report-001', 'no-such-entry'], topics: ['fact'] },
+      CORTEX,
+    );
+
+    // Only the id that was really marked is reported as applied.
+    expect(applied.applied).toEqual(['old-report-001']);
+    expect(applied.proposed).toEqual([]);
+    expect(await getCompactionLink(rawId, applied.compactedId)).toBe(true);
+  });
+
+  it('applySupersedes: false writes the compaction but hides nothing, recording proposals instead (#121)', async () => {
+    const rawId = 'raw-review-001';
+    const oldId = 'old-review-001';
+    await insertRawEntry(rawId, 'indexedDb has perf problems.');
+    await insertRawEntry(oldId, 'indexedDb is the chosen storage.');
+
+    const { applyCompaction } = await import('../../src/daemon/compaction/apply.js');
+    const applied = await applyCompaction(
+      { id: rawId, ts: new Date().toISOString(), content: 'indexedDb has perf problems.' },
+      { status: 'ok', compacted_text: 'Storage: sqlite again.', supersedes: [oldId], topics: ['storage'] },
+      CORTEX,
+      { applySupersedes: false },
+    );
+
+    expect(applied.applied).toEqual([]);
+    expect(applied.proposed).toEqual([oldId]);
+
+    // The old entry is still active.
+    const oldRow = await getMemoryRow(oldId);
+    expect(oldRow!['superseded_at']).toBeNull();
+    expect(oldRow!['superseded_by']).toBeNull();
+
+    // The compacted entry and its link exist as usual.
+    expect(await getMemoryRow(applied.compactedId)).toBeDefined();
+    expect(await getCompactionLink(rawId, applied.compactedId)).toBe(true);
+
+    // The proposal is recorded for review.
+    const { getCortexDb } = await import('../../src/db/engrams.js');
+    const proposals = getCortexDb(CORTEX).prepare('SELECT target_id, superseded_by, raw_id FROM supersession_proposals').all();
+    expect(proposals).toEqual([{ target_id: oldId, superseded_by: applied.compactedId, raw_id: rawId }]);
+
+    // The synced line claims no supersession, since none was applied.
+    const lines = await readOutboxLines();
+    const compacted = lines.find(l => l['id'] === applied.compactedId);
+    expect(compacted!['supersedes']).toEqual([]);
+    expect(compacted!['compacted_from']).toEqual([rawId]);
+  });
+
   it('handles empty supersedes list without errors', async () => {
     const rawId = 'raw-empty-sup-001';
     await insertRawEntry(rawId, 'standalone note.');
@@ -302,7 +358,7 @@ describe('applyCompaction (AGT-301)', () => {
         },
         CORTEX,
       ),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ applied: [], proposed: [] });
 
     // The compacted line was enqueued to the outbox.
     const lines = await readOutboxLines();

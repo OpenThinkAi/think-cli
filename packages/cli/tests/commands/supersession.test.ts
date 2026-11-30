@@ -153,3 +153,129 @@ describe('think supersession revert', () => {
     expect(process.exitCode).toBe(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Proposed supersessions (think-cli#121)
+// ---------------------------------------------------------------------------
+
+function propose(targetId: string, by: string, rawId = `raw-of-${by}`): void {
+  getCortexDb(CORTEX).prepare(
+    'INSERT INTO supersession_proposals (target_id, superseded_by, raw_id, proposed_at) VALUES (?, ?, ?, ?)',
+  ).run(targetId, by, rawId, new Date().toISOString());
+}
+
+function supersededBy(id: string): string | null {
+  const row = getCortexDb(CORTEX).prepare('SELECT superseded_by FROM memories WHERE id = ?').get(id) as
+    { superseded_by: string | null };
+  return row.superseded_by;
+}
+
+function proposalCount(): number {
+  return (getCortexDb(CORTEX).prepare('SELECT COUNT(*) AS n FROM supersession_proposals').get() as { n: number }).n;
+}
+
+describe('think supersession list --proposed', () => {
+  it('lists each proposal with the entry it would hide and the entry that would replace it', async () => {
+    insertEntry('compacted-1', 'storage: sqlite (was indexedDb)');
+    insertEntry('old-1', 'storage is indexedDb');
+    propose('old-1', 'compacted-1');
+
+    const output = (await runSupersession(['list', '--proposed'])).join('\n');
+    expect(output).toContain('1 proposed supersession');
+    expect(output).toContain('old-1');
+    expect(output).toContain('would be hidden');
+    expect(output).toContain('storage is indexedDb');
+    expect(output).toContain('by compacted-1:');
+    expect(output).toContain('think supersession apply');
+    // Listing changes nothing.
+    expect(supersededBy('old-1')).toBeNull();
+    expect(proposalCount()).toBe(1);
+  });
+
+  it('says so when there are none, and leaves the plain list alone', async () => {
+    expect((await runSupersession(['list', '--proposed'])).join('\n')).toContain('no proposed supersessions');
+    insertEntry('winner', 'new');
+    insertEntry('hidden', 'old', 'winner');
+    expect((await runSupersession(['list'])).join('\n')).toMatch(/1 superseded entry/);
+  });
+});
+
+describe('think supersession apply', () => {
+  it('hides the named entry, removes its proposal, and leaves other proposals waiting', async () => {
+    insertEntry('compacted-1', 'new fact one');
+    insertEntry('compacted-2', 'new fact two');
+    insertEntry('old-1', 'old fact one');
+    insertEntry('old-2', 'old fact two');
+    propose('old-1', 'compacted-1');
+    propose('old-2', 'compacted-2');
+
+    const output = (await runSupersession(['apply', 'old-1'])).join('\n');
+    expect(output).toContain('applied 1 proposed supersession');
+    expect(supersededBy('old-1')).toBe('compacted-1');
+    expect(supersededBy('old-2')).toBeNull();
+    expect(proposalCount()).toBe(1);
+  });
+
+  it('--all applies every proposal', async () => {
+    insertEntry('compacted-1', 'new fact one');
+    insertEntry('old-1', 'old fact one');
+    insertEntry('old-2', 'old fact two');
+    propose('old-1', 'compacted-1');
+    propose('old-2', 'compacted-1');
+
+    const output = (await runSupersession(['apply', '--all'])).join('\n');
+    expect(output).toContain('applied 2 proposed supersessions');
+    expect(supersededBy('old-1')).toBe('compacted-1');
+    expect(supersededBy('old-2')).toBe('compacted-1');
+    expect(proposalCount()).toBe(0);
+  });
+
+  it('drops a proposal without hiding anything when the replacing entry is gone or the target is already superseded', async () => {
+    insertEntry('old-1', 'old fact one');
+    propose('old-1', 'compacted-that-was-forgotten');
+    insertEntry('winner', 'earlier replacement');
+    insertEntry('compacted-2', 'new fact two');
+    insertEntry('old-2', 'old fact two', 'winner');
+    propose('old-2', 'compacted-2');
+
+    const output = (await runSupersession(['apply', '--all'])).join('\n');
+    expect(output).toContain('applied 0 proposed supersessions');
+    expect(output).toContain('2 dropped without effect');
+    expect(supersededBy('old-1')).toBeNull();
+    expect(supersededBy('old-2')).toBe('winner');
+    expect(proposalCount()).toBe(0);
+  });
+
+  it('exits 1 for an id with no proposal, and for neither or both of <id> and --all', async () => {
+    insertEntry('old-1', 'old fact one');
+    expect((await runSupersession(['apply', 'old-1'])).join('\n')).toContain('no proposed supersession for entry old-1');
+    expect(process.exitCode).toBe(1);
+
+    process.exitCode = undefined;
+    expect((await runSupersession(['apply'])).join('\n')).toContain('give an entry id or --all');
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+describe('think supersession discard', () => {
+  it('removes the proposal and hides nothing', async () => {
+    insertEntry('compacted-1', 'new fact one');
+    insertEntry('old-1', 'old fact one');
+    insertEntry('old-2', 'old fact two');
+    propose('old-1', 'compacted-1');
+    propose('old-2', 'compacted-1');
+
+    expect((await runSupersession(['discard', 'old-1'])).join('\n')).toContain('discarded 1 proposed supersession');
+    expect(proposalCount()).toBe(1);
+    expect(supersededBy('old-1')).toBeNull();
+
+    expect((await runSupersession(['discard', '--all'])).join('\n')).toContain('discarded 1 proposed supersession');
+    expect(proposalCount()).toBe(0);
+    expect(supersededBy('old-2')).toBeNull();
+  });
+
+  it('exits 1 when there is nothing to discard', async () => {
+    expect((await runSupersession(['discard', '--all'])).join('\n')).toContain('no proposed supersessions');
+    expect(process.exitCode).toBe(1);
+  });
+});

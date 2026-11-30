@@ -46,7 +46,13 @@ import {
   recoverInterruptedCompactions,
   scanAndEnqueueUncompacted,
 } from './compaction/queue.js';
-import { handleCompactionRetry } from './compaction/handlers.js';
+import {
+  handleCompactionBackfillPlan,
+  handleCompactionRetry,
+  handleCompactionRunOne,
+} from './compaction/handlers.js';
+import { startDesignatedCompactor, type DesignatedCompactorHandle } from './compaction/designated.js';
+import { resolveBackfillConfig } from '../lib/compaction-config.js';
 import { pushDebouncer } from './push-debouncer.js';
 import { indexPendingOutboxEntries } from './outbox-index.js';
 import { migrateStrandedEngrams } from '../lib/engram-migration.js';
@@ -504,9 +510,10 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   // Compaction queue startup (AGT-299)
   //
   // 1. Start the serial worker loop.
-  // 2. Scan L1 for raw kind=memory entries with no compaction_links row and
-  //    re-enqueue them. Capped at 100 per cortex; older entries via `think reindex`.
-  //    Queue runs in DRY_RUN mode until AGT-301 ships.
+  // 2. Further down, once the active cortex is known: clear stale statuses,
+  //    then scan L1 for raw kind=memory entries that still need compaction
+  //    and re-enqueue them (compaction.startupBackfill picks whose; capped
+  //    per cortex). Older entries via `think compaction backfill`.
   // ---------------------------------------------------------------------------
 
   compactionQueue.start();
@@ -549,6 +556,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   }
 
   const activeCortex = getConfig().cortex?.active;
+  let designatedCompactor: DesignatedCompactorHandle | null = null;
 
   // ---------------------------------------------------------------------------
   // Activity-seq backfill on startup (AGT-292 AC #2)
@@ -571,8 +579,14 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     }
     // Clear the statuses the previous daemon left behind and re-queue what it
     // was in the middle of (think-cli#120), then scan for the rest.
+    // A bad backfill setting is reported here, once, with what was used
+    // instead (think-cli#121); it never silently means "compact everything".
+    for (const problem of resolveBackfillConfig(getConfig().compaction).problems) {
+      writeLine(`[ERROR] config: ${problem}`);
+    }
     recoverInterruptedCompactions(compactionQueue, activeCortex);
     scanAndEnqueueUncompacted(compactionQueue, [activeCortex]);
+    designatedCompactor = startDesignatedCompactor(compactionQueue, activeCortex);
   }
 
   // ---------------------------------------------------------------------------
@@ -682,6 +696,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     writeLine(`shutting down (reason=${reason}, inFlightRequests=${inFlight})`);
 
     // Stop background loops so they don't issue network calls during drain.
+    if (designatedCompactor !== null) designatedCompactor.stop();
     if (pullLoopHandle !== null) {
       pullLoopHandle.stop();
     }
@@ -752,6 +767,8 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     ['delete', handleDelete],
     ['forget', handleForget],
     ['compaction_retry', handleCompactionRetry],
+    ['compaction_backfill_plan', handleCompactionBackfillPlan],
+    ['compaction_run_one', handleCompactionRunOne],
     ['retro_migrate', handleRetroMigrate],
     ['status', handleStatus],
   ]);

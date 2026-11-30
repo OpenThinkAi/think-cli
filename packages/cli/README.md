@@ -113,6 +113,38 @@ Supported, over the git backend — it's what the daemon's push-debouncer, pull 
 
 `think pull <cortex>` prints what another cortex has already synced into your local store, without switching to it.
 
+#### Who compacts what on a shared cortex
+
+Compaction runs on the machine that wrote the entry, with that machine's model. A compacted entry is written to the cortex and syncs to every peer. The supersessions it applies (which older entries it hides from recall) are local to the machine that compacted: each peer's index keeps its own.
+
+Three things decide whether a machine also compacts entries other people wrote:
+
+```jsonc
+// ~/.config/think/config.json
+"compaction": {
+  "startupBackfill": "own",        // "all" (default) | "own" | "off"
+  "startupBackfillCap": 100,       // most entries picked up per daemon start, 1-10000
+  "designated": false,             // true: this machine compacts for the whole cortex
+  "designatedIntervalMinutes": 15  // how often a designated machine looks, 1-1440
+}
+```
+
+- **`startupBackfill`** is what the daemon picks up by itself when it starts. `all` takes the newest uncompacted entries by any author, and the daemon log names the other authors and how many entries each. `own` takes only entries written by this machine's author or peer id. `off` takes none. A value think does not recognise is treated as `off` and reported in the daemon log.
+- **`designated`** makes one machine the cortex's compactor: on top of its own writes, it looks every `designatedIntervalMinutes` for uncompacted entries by any author and takes up to `startupBackfillCap`, skipping a pass while the previous one is still running. Set `compaction.enabled` to `false` on the other machines and they need no LLM key for compaction. This is a setting the team agrees on, not a lock: two machines that both set it will both compact.
+- **`think compaction backfill`** works a backlog off by hand, oldest first:
+
+```bash
+think compaction backfill --dry-run                    # what would run, and a token estimate
+think compaction backfill --limit 200 --until 2026-06-30
+think compaction backfill --author alice --no-apply-supersedes
+think supersession list --proposed                     # review what that run proposed
+think supersession apply --all                         # or: apply <id>, discard <id>, discard --all
+```
+
+`--dry-run` reports how many entries match, how many would reach the LLM, and an estimated token count for the configured provider. think has no price data, so it prints tokens, not a cost. `--no-apply-supersedes` writes the compacted entries but hides nothing: the proposed supersessions wait for `think supersession apply` or `discard`. A run takes 100 entries unless `--limit` says otherwise, stops at once if the provider is unreachable, and ends with a summary. An entry can only supersede entries written before it.
+
+`think compaction retry` re-queues entries compaction gave up on, and `think doctor` shows how many of each there are.
+
 > **A note on terminology.** Some CLI output (`Created cortex: foo (local + remote)`, `think cortex list`) uses "remote" as a generic label for whichever backend you configured. With `--fs` the "remote" is your folder; with a git URL it's the git remote.
 
 ### Privacy
@@ -337,8 +369,11 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think supersession list` |  | List superseded (hidden) entries in the active cortex, most recent first |
 | `think supersession show` | `<id>` | Show the supersession state of an entry: what hid it, and what it hid |
 | `think supersession revert` | `<id>` | Clear a supersession link, restoring the entry to active recall on this machine |
+| `think supersession apply` | `[id]` | Apply proposed supersessions: hide the entries on this machine |
+| `think supersession discard` | `[id]` | Discard proposed supersessions without hiding anything |
 | `think compaction` |  | Retry and backfill write-time compaction |
 | `think compaction retry` |  | Re-queue entries that compaction permanently skipped |
+| `think compaction backfill` |  | Compact raw entries that were never compacted, oldest first |
 | `think export` |  | Export entries as a sync bundle (file-based sync) |
 | `think import` | `<file>` | Import a sync bundle from another device |
 | `think init` |  | Set up CLAUDE.md (and AGENTS.md) for auto-logging and retros |

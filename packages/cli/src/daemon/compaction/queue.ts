@@ -10,8 +10,9 @@
  * `resetInterruptedCompactions` clears the statuses a stopped daemon left
  * behind, and `scanAndEnqueueUncompacted` scans L1 for raw `kind=memory`
  * entries that still need compaction and re-enqueues them (cap: 100 per
- * cortex), excluding entries this machine has finished with (`completed`) or
- * given up on (`permanently_skipped`, AGT-302).
+ * cortex by default; `compaction.startupBackfill` picks whose entries),
+ * excluding entries this machine has finished with (`completed`) or given up
+ * on (`permanently_skipped`, AGT-302).
  *
  * AGT-301 wired the live apply path. AGT-302 added per-entry `compaction_status`
  * tracking and routes both retries-exhausted and content-fault failures to
@@ -31,14 +32,19 @@
 import { getCortexDb } from '../../db/engrams.js';
 import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
-import { scanUncompacted } from '../../lib/compaction-scan.js';
+import { scanUncompacted, isOwnEntry, type OwnIdentity } from '../../lib/compaction-scan.js';
+import { resolveBackfillConfig, type StartupBackfillMode } from '../../lib/compaction-config.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { searchVectors } from '../../lib/search-vectors.js';
 import { gateSupersedes } from '../../lib/supersession-guard.js';
 import { parseTopicsJson } from '../../lib/topics.js';
 import { daemonLog } from '../log.js';
 import type { NewEntry, CandidateEntry } from './call.js';
-import { PermanentCompactionFailure, classifyCompactionError } from './failure.js';
+import {
+  PermanentCompactionFailure,
+  classifyCompactionError,
+  type CompactionFailureKind,
+} from './failure.js';
 
 export { PermanentCompactionFailure };
 
@@ -56,8 +62,6 @@ const DRY_RUN = false;
 const BACKOFF_BASE_MS = 1000;
 /** Maximum number of retry attempts per job (4 retries → delays: 1s, 4s, 16s, 64s). */
 const MAX_RETRIES = 4;
-/** Maximum number of entries re-enqueued per cortex on daemon startup. */
-const BACKFILL_CAP = 100;
 /**
  * Wait before re-trying the head job after a provider outage. Doubles on each
  * consecutive outage up to the cap, and resets as soon as a job gets through,
@@ -352,7 +356,7 @@ export class CompactionQueue {
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
         const outcome = await this.runCompactionPipeline(job);
-        if (outcome === 'disabled') {
+        if (outcome.result === 'disabled') {
           // Kill-switch drain: nothing was decided about this entry, so it
           // must not look finished. Cleared status = pending again once
           // compaction is re-enabled.
@@ -414,26 +418,25 @@ export class CompactionQueue {
   /**
    * Run the compaction pipeline for one job.
    *
-   * AGT-300 triage gate:
+   * AGT-300 triage gate (`prepareCompaction`):
    *   1. Read entry content + embedding from L2.
    *   2. If the embedding is present, vector-search L2 for the top-K most
    *      similar entries in the same cortex (excluding the entry itself).
-   *   3. If max(candidate.cosine) < triageThreshold, skip the LLM call and
-   *      return { status: "no_compaction_needed" } — the raw entry IS the
-   *      current entry (no compacted entry is written).
-   *   4. If above threshold (or no embedding yet), fall through to the LLM
-   *      path (DRY_RUN while AGT-301 is pending).
+   *   3. If max(candidate.cosine) < triageThreshold, skip the LLM call — the
+   *      raw entry IS the current entry (no compacted entry is written).
+   *   4. Otherwise call the LLM, guard its proposed supersessions, and apply.
    *
-   * AGT-301 will clear DRY_RUN and add the L1+L2 write for the compacted entry.
-   *
-   * Throws on any error so the retry loop can back off.
+   * Throws on any error so the caller can classify it (`failure.ts`).
    *
    * Delegates to `_pipelineOverride` when set (test-only injection).
    */
-  private async runCompactionPipeline(job: CompactionJob): Promise<PipelineOutcome> {
+  private async runCompactionPipeline(
+    job: CompactionJob,
+    options: { applySupersedes?: boolean } = {},
+  ): Promise<CompactionOutcome> {
     if (this._pipelineOverride !== undefined) {
       await this._pipelineOverride(job);
-      return 'done';
+      return { result: 'done' };
     }
 
     // Sanitize all externally-sourced values used in log lines once, up-front.
@@ -446,99 +449,51 @@ export class CompactionQueue {
     // without revoking general LLM consent. Jobs drain as no-op skips.
     if (getConfig().compaction?.enabled === false) {
       log(`compaction disabled by config (entry=${safeId}, cortex=${safeCortex})`);
-      return 'disabled';
+      return { result: 'disabled' };
     }
 
     // Already compacted (a retry or backfill raced a queued job, or the entry
     // was re-queued by hand): compacting it again would write a duplicate.
     if (hasCompactionLink(job.entry_id, job.cortex)) {
       log(`compaction skipped: entry ${safeId} is already compacted (cortex=${safeCortex})`);
-      return 'done';
+      return { result: 'already-compacted' };
     }
 
-    // Read the entry content + embedding from L2 (inserted by the sync handler).
-    const entryWithEmbedding = readEntryWithEmbeddingFromL2(job.entry_id, job.cortex);
-    if (entryWithEmbedding === null) {
+    const prepared = prepareCompaction(job.entry_id, job.cortex);
+
+    if (prepared.state === 'not-found') {
       // Entry not found in L2 — skip (may have been deleted or L2 insert
       // failed; backfill on next startup handles the reconciliation case).
       log(`compaction skipped: entry ${safeId} not found in L2 (cortex=${safeCortex})`);
-      return 'done';
+      return { result: 'not-found' };
     }
 
-    const { newEntry, embedding } = entryWithEmbedding;
-
-    // ── Triage gate (AGT-300) ─────────────────────────────────────────────────
-    //
-    // If the embedding is available, check whether any existing entry in the
-    // same cortex is similar enough to warrant compaction. If not, the new
-    // entry is net-new on its topic and the LLM call is unnecessary.
-    //
-    // `triageOthers` is hoisted to the outer scope so the live path can use
-    // these IDs to build the L2 candidate rows for the compaction prompt.
-    let triageOthers: Array<{ id: string; similarity: number }> = [];
-    if (embedding !== null) {
-      const threshold = getConfig().compaction?.triageThreshold ?? TRIAGE_THRESHOLD_DEFAULT;
-      const triageResults = searchVectors(job.cortex, embedding, TRIAGE_TOP_K + 1);
-
-      // Exclude the entry itself from the candidate list (it may appear in the
-      // results if its embedding was indexed before the triage check ran).
-      triageOthers = triageResults.filter(c => c.id !== job.entry_id);
-
-      const maxSimilarity = triageOthers.length > 0
-        ? Math.max(...triageOthers.map(c => c.similarity))
-        : -1;
-
-      if (maxSimilarity < threshold) {
-        this._compactionsSkippedTriage++;
-        log(
-          `compaction triage: skipped LLM (entry=${safeId}, cortex=${safeCortex}, ` +
-          `max_cosine=${maxSimilarity.toFixed(4)}, threshold=${threshold}) — no_compaction_needed`,
-        );
-        return 'done';
-      }
+    if (prepared.state === 'triage-skipped') {
+      this._compactionsSkippedTriage++;
+      log(
+        `compaction triage: skipped LLM (entry=${safeId}, cortex=${safeCortex}, ` +
+        `max_cosine=${prepared.maxSimilarity.toFixed(4)}, threshold=${prepared.threshold}) — no_compaction_needed`,
+      );
+      return { result: 'triage-skipped' };
     }
-    // ── End triage gate ───────────────────────────────────────────────────────
 
     this._compactionsPassedTriage++;
 
+    if (prepared.state === 'no-candidates') {
+      // No usable candidates — skip LLM call. Raw entry remains as current state.
+      log(`compaction skipped: no candidates for entry=${safeId} cortex=${safeCortex}`);
+      return { result: 'no-candidates' };
+    }
+
+    const { newEntry, candidates, similarityById } = prepared;
+
     if (DRY_RUN) {
       // Dry-run: log intent without calling the LLM or writing any output.
-      // AGT-301 will replace this branch with the real apply path.
       log(
         `[dry-run] would compact entry=${safeId} cortex=${safeCortex} ` +
         `content="${newEntry.content.slice(0, 60)}${newEntry.content.length > 60 ? '…' : ''}"`,
       );
-      return 'done';
-    }
-
-    // --- live path (AGT-301) ---
-    // Fetch full candidate content + topics from L2 for the compaction prompt.
-    // This also handles the no-embedding case: when triageOthers is empty (because
-    // the embedding was null and the triage gate was skipped), candidates will be
-    // empty. With no context to compact against, there is nothing to do — skip.
-    const db = getCortexDb(job.cortex);
-    const candidateStmt = db.prepare(
-      `SELECT id, ts, content, topics_json FROM memories
-       WHERE id = ? AND deleted_at IS NULL AND superseded_at IS NULL`,
-    );
-    const candidates: CandidateEntry[] = [];
-    for (const c of triageOthers) {
-      const row = candidateStmt.get(c.id) as
-        { id: string; ts: string; content: string; topics_json: string | null } | undefined;
-      if (row) {
-        candidates.push({
-          id: row.id,
-          ts: row.ts,
-          content: row.content,
-          topics: row.topics_json ? (JSON.parse(row.topics_json) as string[]) : [],
-        });
-      }
-    }
-
-    if (candidates.length === 0) {
-      // No usable candidates — skip LLM call. Raw entry remains as current state.
-      log(`compaction skipped: no candidates for entry=${safeId} cortex=${safeCortex}`);
-      return 'done';
+      return { result: 'done' };
     }
 
     const { runCompaction } = await import('./call.js');
@@ -546,8 +501,8 @@ export class CompactionQueue {
 
     if (result.status === 'response_invalid') {
       // Content-level failure — the LLM responded but produced unparseable
-      // output. Throw PermanentCompactionFailure so processJobWithRetry maps
-      // this directly to permanently_skipped without consuming retry budget.
+      // output. Throw PermanentCompactionFailure so the caller maps this
+      // directly to permanently_skipped without consuming retry budget.
       // Retrying the same prompt with the same entry content won't produce a
       // valid response; this is a content fault, not a transient one.
       throw new PermanentCompactionFailure('response_invalid');
@@ -572,10 +527,10 @@ export class CompactionQueue {
     // (common topic tag or named entity). A vocabulary-adjacent entry about a
     // different repo/project must never be superseded; rejections are logged
     // so a mislink attempt is visible in the daemon log.
+    const db = getCortexDb(job.cortex);
     const newEntryTopicsRow = db.prepare(
       'SELECT topics_json FROM memories WHERE id = ?',
     ).get(job.entry_id) as { topics_json: string | null } | undefined;
-    const similarityById = new Map(triageOthers.map(c => [c.id, c.similarity]));
     const minPairCosine = getConfig().compaction?.supersedeMinCosine ?? SUPERSEDE_MIN_COSINE_DEFAULT;
     const gate = gateSupersedes(
       { content: newEntry.content, topics: parseTopicsJson(newEntryTopicsRow?.topics_json) },
@@ -594,20 +549,172 @@ export class CompactionQueue {
         `(${rejection.reason}) — entry stays active`,
       );
     }
-    const safeResult = { ...result, supersedes: gate.accepted };
+
+    // Time-order guard (think-cli#121): an entry can only supersede entries
+    // written before it. At write time every candidate is older, so this
+    // changes nothing; a backfill compacts OLD entries against the whole
+    // index, and without the guard a months-old entry could hide the newer
+    // entry that replaced it.
+    const accepted: string[] = [];
+    for (const id of gate.accepted) {
+      const candidate = candidates.find(c => c.id === id);
+      if (candidate !== undefined && candidate.ts > newEntry.ts) {
+        log(
+          `supersession time-order guard: rejected supersedes ${sanitizeForLog(id)} for entry ${safeId} ` +
+          `(target is newer than the entry) — entry stays active`,
+        );
+        continue;
+      }
+      accepted.push(id);
+    }
+    const safeResult = { ...result, supersedes: accepted };
 
     const { applyCompaction } = await import('./apply.js');
-    await applyCompaction(
+    const applied = await applyCompaction(
       { id: job.entry_id, ts: newEntry.ts, content: newEntry.content },
       safeResult,
       job.cortex,
+      { applySupersedes: options.applySupersedes },
     );
-    return 'done';
+    return {
+      result: 'compacted',
+      compactedId: applied.compactedId,
+      supersedesApplied: applied.applied.length,
+      supersedesProposed: applied.proposed.length,
+    };
+  }
+
+  /**
+   * Compact one entry now, outside the queue (think-cli#121). The path
+   * `think compaction backfill` drives, one entry per call, so the CLI can
+   * report progress and stop between entries.
+   *
+   * Never throws for a compaction failure: the failure is classified and
+   * returned. A content fault marks the entry `permanently_skipped` exactly as
+   * the queue would; an outage, a config gap or a transient error leaves the
+   * entry's status alone so it stays eligible.
+   *
+   * Returns `busy` when the entry is already queued or being processed.
+   */
+  async runOne(
+    entry_id: string,
+    cortex: string,
+    options: { applySupersedes?: boolean } = {},
+  ): Promise<RunOneResult> {
+    const key = jobKey(entry_id, cortex);
+    if (this.pending.has(key)) return { result: 'busy' };
+    this.pending.add(key);
+    try {
+      const outcome = await this.runCompactionPipeline({ entry_id, cortex }, options);
+      if (outcome.result !== 'disabled') {
+        setCompactionStatus(entry_id, cortex, 'completed');
+      }
+      return outcome;
+    } catch (err: unknown) {
+      const failure = classifyCompactionError(err);
+      const message = sanitizeForLog(err instanceof Error ? err.message : String(err));
+      if (failure === 'content') {
+        setCompactionStatus(entry_id, cortex, 'permanently_skipped', 'content-fault');
+        log(`[ERROR] compaction permanently skipped for entry ${sanitizeForLog(entry_id)} (reason=content-fault): ${message} (cortex=${sanitizeForLog(cortex)})`);
+      } else {
+        log(`backfill: compaction of entry ${sanitizeForLog(entry_id)} failed (${failure}): ${message} (cortex=${sanitizeForLog(cortex)})`);
+      }
+      return { result: 'failed', failure, message };
+    } finally {
+      this.pending.delete(key);
+    }
   }
 }
 
-/** `disabled`: the kill-switch drained the job without deciding anything. */
-type PipelineOutcome = 'done' | 'disabled';
+/**
+ * What the pipeline did with one entry. `disabled`: the kill-switch drained
+ * the job without deciding anything. `done`: the test pipeline override ran.
+ */
+export type CompactionOutcome =
+  | { result: 'compacted'; compactedId: string; supersedesApplied: number; supersedesProposed: number }
+  | { result: 'triage-skipped' | 'no-candidates' | 'not-found' | 'already-compacted' | 'disabled' | 'done' };
+
+export type RunOneResult =
+  | CompactionOutcome
+  | { result: 'busy' }
+  | { result: 'failed'; failure: CompactionFailureKind; message: string };
+
+/** What the triage gate decided for one entry, before any LLM call. */
+export type PreparedCompaction =
+  | { state: 'not-found' }
+  | { state: 'triage-skipped'; maxSimilarity: number; threshold: number }
+  | { state: 'no-candidates' }
+  | {
+      state: 'ready';
+      newEntry: NewEntry;
+      candidates: CandidateEntry[];
+      similarityById: Map<string, number>;
+    };
+
+/**
+ * The read-only front half of the pipeline: load the entry, run the triage
+ * gate, and collect the candidate entries the prompt would be built from.
+ * No LLM call, no write. Shared by the pipeline and by
+ * `think compaction backfill --dry-run`, so the dry run reports exactly the
+ * decision the real run would make against the same index.
+ */
+export function prepareCompaction(entryId: string, cortex: string): PreparedCompaction {
+  // Read the entry content + embedding from L2 (inserted by the sync handler).
+  const entryWithEmbedding = readEntryWithEmbeddingFromL2(entryId, cortex);
+  if (entryWithEmbedding === null) return { state: 'not-found' };
+  const { newEntry, embedding } = entryWithEmbedding;
+
+  // ── Triage gate (AGT-300) ───────────────────────────────────────────────
+  // If the embedding is available, check whether any existing entry in the
+  // same cortex is similar enough to warrant compaction. If not, the new
+  // entry is net-new on its topic and the LLM call is unnecessary.
+  let triageOthers: Array<{ id: string; similarity: number }> = [];
+  if (embedding !== null) {
+    const threshold = getConfig().compaction?.triageThreshold ?? TRIAGE_THRESHOLD_DEFAULT;
+    const triageResults = searchVectors(cortex, embedding, TRIAGE_TOP_K + 1);
+
+    // Exclude the entry itself from the candidate list (it may appear in the
+    // results if its embedding was indexed before the triage check ran).
+    triageOthers = triageResults.filter(c => c.id !== entryId);
+
+    const maxSimilarity = triageOthers.length > 0
+      ? Math.max(...triageOthers.map(c => c.similarity))
+      : -1;
+    if (maxSimilarity < threshold) return { state: 'triage-skipped', maxSimilarity, threshold };
+  }
+
+  // Fetch full candidate content + topics from L2 for the compaction prompt.
+  // This also handles the no-embedding case: when triageOthers is empty
+  // (because the embedding was null and the triage gate was skipped),
+  // candidates will be empty. With no context to compact against, there is
+  // nothing to do.
+  const db = getCortexDb(cortex);
+  const candidateStmt = db.prepare(
+    `SELECT id, ts, content, topics_json FROM memories
+     WHERE id = ? AND deleted_at IS NULL AND superseded_at IS NULL`,
+  );
+  const candidates: CandidateEntry[] = [];
+  for (const c of triageOthers) {
+    const row = candidateStmt.get(c.id) as
+      { id: string; ts: string; content: string; topics_json: string | null } | undefined;
+    if (row) {
+      candidates.push({
+        id: row.id,
+        ts: row.ts,
+        content: row.content,
+        topics: row.topics_json ? (JSON.parse(row.topics_json) as string[]) : [],
+      });
+    }
+  }
+  if (candidates.length === 0) return { state: 'no-candidates' };
+
+  return {
+    state: 'ready',
+    newEntry,
+    candidates,
+    similarityById: new Map(triageOthers.map(c => [c.id, c.similarity])),
+  };
+}
 
 function jobKey(entryId: string, cortex: string): string {
   return `${cortex}\u0000${entryId}`;
@@ -617,11 +724,44 @@ function jobKey(entryId: string, cortex: string): string {
 // Startup backfill
 // ---------------------------------------------------------------------------
 
+/** How one backfill pass picks entries. */
+export interface BackfillPassOptions {
+  /** Whose entries to pick up. `off` enqueues nothing. */
+  mode: StartupBackfillMode;
+  /** Most entries enqueued per cortex. */
+  cap: number;
+  /** Whose entries count as this machine's own. */
+  own: OwnIdentity;
+  /** Which pass this is, for the log line. */
+  label: 'startup' | 'designated';
+}
+
+/** The pass settings from config: `compaction.startupBackfill` and its cap. */
+export function backfillPassFromConfig(label: BackfillPassOptions['label'] = 'startup'): BackfillPassOptions {
+  const config = getConfig();
+  const resolved = resolveBackfillConfig(config.compaction);
+  return {
+    mode: resolved.mode,
+    cap: resolved.cap,
+    own: ownIdentityFromConfig(),
+    label,
+  };
+}
+
+/** This machine's author and peer id, as configured. */
+export function ownIdentityFromConfig(): OwnIdentity {
+  const config = getConfig();
+  return {
+    author: config.cortex?.author ?? null,
+    peerId: typeof config.peerId === 'string' && config.peerId.length > 0 ? config.peerId : null,
+  };
+}
+
 /**
- * On daemon startup, scan each cortex for raw `kind=memory` L1 entries that
- * still need compaction and enqueue them, newest first, capped at
- * BACKFILL_CAP (100) per cortex. Older entries are reached by later restarts
- * or by `think compaction backfill`.
+ * Scan each cortex for raw `kind=memory` L1 entries that still need
+ * compaction and enqueue them, newest first, up to the cap per cortex. Runs
+ * at daemon startup, and periodically on a designated compactor. Older
+ * entries are reached by later passes or by `think compaction backfill`.
  *
  * What counts as "still needs compaction" is defined once, in
  * `lib/compaction-scan.ts`: a raw entry with no compaction (local link or an
@@ -629,14 +769,29 @@ function jobKey(entryId: string, cortex: string): string {
  * (`completed`) or given up on (`permanently_skipped` — those come back only
  * through `think compaction retry`).
  *
+ * `compaction.startupBackfill` (think-cli#121) decides whose entries are
+ * picked up: every author's (`all`, the default), only this machine's own
+ * (`own`), or none (`off`). Compacting another author's entry writes to the
+ * shared cortex with this machine's model, so whenever that happens the pass
+ * says so in the log, with the count per author.
+ *
  * @param queue     The CompactionQueue to enqueue jobs into.
  * @param cortexes  List of cortex names to scan (from config.cortex.active or
  *                  an explicit list for multi-cortex support).
+ * @param options   Pass settings. Defaults to the configured startup pass.
+ * @returns How many entries were enqueued across all cortexes.
  */
 export function scanAndEnqueueUncompacted(
   queue: CompactionQueue,
   cortexes: string[],
-): void {
+  options: BackfillPassOptions = backfillPassFromConfig(),
+): number {
+  if (options.mode === 'off') {
+    log(`${options.label} backfill: off (compaction.startupBackfill) — no uncompacted entries enqueued`);
+    return 0;
+  }
+
+  let total = 0;
   for (const cortex of cortexes) {
     let safeCortex: string;
     try {
@@ -646,19 +801,44 @@ export function scanAndEnqueueUncompacted(
       continue;
     }
 
-    const scan = scanUncompacted(safeCortex, { limit: BACKFILL_CAP, keep: 'newest' });
+    const scan = scanUncompacted(safeCortex, {
+      limit: options.cap,
+      keep: 'newest',
+      ...(options.mode === 'own' ? { ownOnly: options.own } : {}),
+    });
+
+    const othersByAuthor = new Map<string, number>();
     let enqueued = 0;
     for (const entry of scan.entries) {
-      if (queue.enqueue(entry.id, safeCortex)) enqueued += 1;
+      if (!queue.enqueue(entry.id, safeCortex)) continue;
+      enqueued += 1;
+      if (!isOwnEntry(entry, options.own)) {
+        othersByAuthor.set(entry.author, (othersByAuthor.get(entry.author) ?? 0) + 1);
+      }
     }
+    total += enqueued;
+    if (enqueued === 0) continue;
 
-    if (enqueued > 0) {
-      const capMsg = scan.totalMatching > scan.entries.length
-        ? ` (cap reached, ${scan.totalMatching - scan.entries.length} more waiting — run 'think compaction backfill' to work them off)`
-        : '';
-      log(`backfill: enqueued ${enqueued} uncompacted entries for cortex '${sanitizeForLog(safeCortex)}'${capMsg}`);
+    const logCortex = sanitizeForLog(safeCortex);
+    const capMsg = scan.totalMatching > scan.entries.length
+      ? ` (cap reached, ${scan.totalMatching - scan.entries.length} more waiting — run 'think compaction backfill' to work them off)`
+      : '';
+    log(`${options.label} backfill: enqueued ${enqueued} uncompacted entries for cortex '${logCortex}'${capMsg}`);
+
+    if (othersByAuthor.size > 0) {
+      const others = [...othersByAuthor.values()].reduce((a, b) => a + b, 0);
+      const authors = [...othersByAuthor.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([author, n]) => `${sanitizeForLog(author)}: ${n}`)
+        .join(', ');
+      log(
+        `${options.label} backfill: ${others} of those ${enqueued} entries in cortex '${logCortex}' were written by other authors ` +
+        `(${authors}). They will be compacted with this machine's model and the results written to the shared cortex. ` +
+        `Set compaction.startupBackfill to "own" or "off" to stop this.`,
+      );
     }
   }
+  return total;
 }
 
 /**
@@ -712,20 +892,50 @@ export function resetInterruptedCompactions(cortexName: string): {
  * Startup step for one cortex: clear stale statuses, then re-queue the
  * entries that were in progress when the daemon stopped. Entries that are
  * already compacted, deleted or gone are filtered out by the pipeline.
+ *
+ * The re-queue follows `compaction.startupBackfill` like every other
+ * automatic pickup: `off` re-queues nothing (the statuses are still cleared,
+ * so the entries are pending, not stuck), and `own` re-queues only this
+ * machine's own entries.
  */
-export function recoverInterruptedCompactions(queue: CompactionQueue, cortexName: string): void {
+export function recoverInterruptedCompactions(
+  queue: CompactionQueue,
+  cortexName: string,
+  options: Pick<BackfillPassOptions, 'mode' | 'own'> = backfillPassFromConfig(),
+): void {
   const reset = resetInterruptedCompactions(cortexName);
   const total = reset.running + reset.deferred + reset.queued;
   if (total === 0) return;
 
   let requeued = 0;
-  for (const id of reset.interruptedIds) {
-    if (queue.enqueue(id, cortexName)) requeued += 1;
+  if (options.mode !== 'off') {
+    const authorOf = makeAuthorLookup(cortexName);
+    for (const id of reset.interruptedIds) {
+      if (options.mode === 'own') {
+        const entry = authorOf(id);
+        if (entry === null || !isOwnEntry(entry, options.own)) continue;
+      }
+      if (queue.enqueue(id, cortexName)) requeued += 1;
+    }
   }
   log(
     `startup: cleared stale compaction status on ${total} entries in cortex '${sanitizeForLog(cortexName)}' ` +
     `(running=${reset.running}, deferred=${reset.deferred}, queued=${reset.queued}); re-queued ${requeued} interrupted`,
   );
+}
+
+function makeAuthorLookup(
+  cortexName: string,
+): (id: string) => { author: string; originPeerId: string | null } | null {
+  try {
+    const stmt = getCortexDb(cortexName).prepare('SELECT author, origin_peer_id FROM memories WHERE id = ?');
+    return (id) => {
+      const row = stmt.get(id) as { author: string; origin_peer_id: string | null } | undefined;
+      return row === undefined ? null : { author: row.author, originPeerId: row.origin_peer_id };
+    };
+  } catch {
+    return () => null;
+  }
 }
 
 // ---------------------------------------------------------------------------

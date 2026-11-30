@@ -11,7 +11,12 @@
  */
 
 import type { Tool } from '@anthropic-ai/sdk/resources/messages/messages.js';
-import { LlmStructuredOutputError, type LlmClient, type LlmJsonSchema } from '../../lib/llm/client.js';
+import {
+  LlmStructuredOutputError,
+  estimateTokens,
+  type LlmClient,
+  type LlmJsonSchema,
+} from '../../lib/llm/client.js';
 import { getDefaultLlmClient, OP_COMPACTION } from '../../lib/llm/router.js';
 import {
   COMPACTION_SYSTEM_PROMPT,
@@ -63,7 +68,9 @@ export type CompactionResult = CompactionSuccess | CompactionResponseInvalid;
 // is no longer the model's job. validateShape() remains as a belt-and-braces
 // check for business rules (non-empty compacted_text, non-empty topics).
 const MODEL = 'claude-haiku-4-5';
-const MAX_TOKENS = 600;
+/** The most output tokens one compaction call may produce. */
+export const COMPACTION_MAX_OUTPUT_TOKENS = 600;
+const MAX_TOKENS = COMPACTION_MAX_OUTPUT_TOKENS;
 const TEMPERATURE = 0.2;
 
 const COMPACTION_TOOL: Tool = {
@@ -180,6 +187,25 @@ async function attemptCompaction(
   if (payload === undefined) return null;
 
   return validateShape(payload);
+}
+
+/**
+ * Estimate the input tokens one compaction call would send, without sending
+ * it: the same system prompt, messages and schema `attemptCompaction` builds,
+ * through the client layer's own estimator (which rounds up on purpose).
+ * Used by `think compaction backfill --dry-run`.
+ */
+export function estimateCompactionInputTokens(newEntry: NewEntry, candidates: CandidateEntry[]): number {
+  const { messages } = buildCompactionMessages(newEntry, candidates);
+  return estimateTokens({
+    system: COMPACTION_SYSTEM_PROMPT,
+    messages: messages.map((m) => ({
+      role: m.role as 'user' | 'assistant',
+      content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+    })),
+    maxTokens: MAX_TOKENS,
+    schema: COMPACTION_SCHEMA,
+  });
 }
 
 /** Parse a text response for backends that don't return structured `json`. */
