@@ -32,6 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reapStaleLaunchAgents } from '../launch-agent.js';
 import { refreshRegisteredBlocks } from '../block-refresh.js';
+import { describeRecallChange } from '../recall-mode.js';
 import { migrateStrandedEngrams } from '../engram-migration.js';
 import { reconcilePlumbingStaleIndex } from '../git.js';
 import { restartDaemonViaBin } from '../daemon-drift.js';
@@ -95,9 +96,12 @@ export function doctorChecks(): DoctorCheckDefinition[] {
       // process IS the installed one. (`think update` must use
       // `refreshBlocksViaBin` for exactly the opposite reason.)
       fix: async () => {
-        const { refreshed, failures } = refreshRegisteredBlocks();
+        const { refreshed, failures, recall } = refreshRegisteredBlocks();
         const parts: string[] = [];
         if (refreshed.length > 0) parts.push(`Refreshed ${plural(refreshed.length, 'managed block')}.`);
+        // A changed recall paragraph changes what agents are told about how
+        // context reaches them; say so, as `think update` does (think-cli#126).
+        for (const change of recall ?? []) parts.push(describeRecallChange(change));
         for (const failure of failures) parts.push(`Could not refresh ${failure.path}: ${failure.reason}.`);
         return {
           ok: failures.length === 0,

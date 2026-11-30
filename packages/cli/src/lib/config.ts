@@ -518,6 +518,22 @@ export interface DaemonConfig {
 
 export interface RecallConfig {
   /**
+   * How the managed block tells agents to recall (think-cli#126):
+   *
+   *   "hook"  context is injected by the UserPromptSubmit hook.
+   *   "mcp"   agents call the `think_recall` MCP tool.
+   *   "cli"   agents run `think recall "<topic>"` in a shell; neither
+   *           integration is needed, and `think doctor` does not ask for them.
+   *
+   * Set with `think init --recall <mode>`; `think update` keeps it. Absent
+   * (auto), the block follows what is registered: both, one, or neither
+   * (which reads as "cli"). An unrecognised value reads as absent.
+   *
+   * Default: unset (auto)
+   */
+  mode?: 'hook' | 'mcp' | 'cli';
+
+  /**
    * Exponential decay constant for recency-weighted ranking.
    *
    * score = cosine × exp(-recencyDecay × (max_seq - entry_seq))

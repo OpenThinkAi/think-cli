@@ -158,6 +158,40 @@ describe('think update — block refresh (AGT-1306)', () => {
     expect(logs.some((l) => l.includes('Refreshed 2 managed blocks'))).toBe(true);
   });
 
+  // think-cli#126: a refresh that changed the recall paragraph is said out
+  // loud; one that did not is not.
+  it('prints a notice when the refresh changed the recall paragraph, and only then', async () => {
+    writePkgVersion('2.6.0');
+    mockNpm({ latest: '2.6.0' });
+    vi.mocked(blockRefresh.refreshBlocksViaBin).mockReturnValue({
+      ok: true,
+      refreshed: ['/a/CLAUDE.md'],
+      failures: [],
+      recall: [
+        {
+          from: 'both',
+          to: 'cli',
+          mode: null,
+          reason: 'neither the think hook nor the MCP server is registered',
+          paths: ['/a/CLAUDE.md'],
+        },
+      ],
+    });
+
+    const { updateCommand } = await importUpdate();
+    await updateCommand.parseAsync([], { from: 'user' });
+
+    const notice = logs.find((l) => l.includes('Recall guidance in 1 managed block changed'));
+    expect(notice).toContain('from hook and MCP tool to `think recall` in a shell');
+    expect(notice).toContain('because neither the think hook nor the MCP server is registered');
+
+    logs.length = 0;
+    vi.mocked(blockRefresh.refreshBlocksViaBin).mockReturnValue({ ok: true, refreshed: ['/a/CLAUDE.md'], failures: [] });
+    const again = await importUpdate();
+    await again.updateCommand.parseAsync([], { from: 'user' });
+    expect(logs.some((l) => l.includes('Recall guidance'))).toBe(false);
+  });
+
   it('does not attempt a refresh when the package root cannot be resolved at all', async () => {
     mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
       const a = args ?? [];

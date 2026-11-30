@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [3.8.0] — 2026-11-30
+
+The managed block's recall paragraph now says what is true on the machine, and a team
+that runs neither the hook nor the MCP server can choose CLI recall (think-cli#126).
+
+### Upgrading — behaviour changes
+
+- **The managed block's recall paragraph now matches what is installed (think-cli#126).** The work-log block used to tell every agent that context is injected by the hook and that the `think_recall` MCP tool exists. `think update` now rewrites that one paragraph on a machine where that is not true: only the hook registered, only the MCP server, or neither (the block then says to run `think recall "<topic>"` in a shell, and when). A machine with both registered keeps its block byte for byte. Registration is read per block: the global Claude Code files, plus the project files beside the block (`.claude/settings.local.json`, `.claude/settings.json`, `.mcp.json`), so a repo set up with `think hook install --project` keeps the hook paragraph while other repos on the machine follow the global files. When the paragraph changes, `think update`, `think doctor --fix` and `think init --recall` each print what it changed from and to, and why; `think doctor` says so before fixing. **Do:** nothing if the new text is right; run `think hook install` / `think mcp install` if an integration was meant to be there; or pin a mode with `think init --recall hook|mcp|cli`.
+
+### Added
+
+- **Recall mode: `think init --recall hook|mcp|cli` and `recall.mode` (think-cli#126).** A machine or team that runs neither the hook nor the MCP server can say so: `think init --recall cli` saves `recall.mode: "cli"` and writes a block that tells agents to run `think recall "<topic>"` in a shell before answering a question about a person, a ticket, a prior decision or whether something shipped, and before starting non-trivial work. An explicit mode wins over what is registered, applies to every registered work-log block, and is kept by `think update`; `--recall auto` clears it. With no mode set, the paragraph follows what is registered. There is no explicit hook-plus-MCP value: both registered with no mode set already gives that paragraph.
+- **`think doctor` follows the recall mode (think-cli#126).** In `cli` mode the `claude-integration` check passes without the hook or the MCP server and reports the mode; it notes a hook that is still registered, because that hook still injects. In `hook` or `mcp` mode it asks only for that integration. With no mode set it behaves as before, and its warning now names the mode that matches what is registered: `think init --recall hook` or `--recall mcp` when only that one is, `--recall cli` when neither is. The check reports on the machine's global files; a project-scoped install is not something it looks for.
+
+### Not changed
+
+- **`think update` does not change the recall mode, and does not know whether a hook works.** It keeps `recall.mode` as set and reports a change to the recall paragraph. It cannot tell a registered hook that injects from one that silently does nothing: the 3.3.1 fix turned a hook that had never injected into a live one without any change to the block, and an update like that is announced in this changelog, not by `think update`.
+
 ## [3.7.0] — 2026-11-30
 
 Team settings: a shared cortex can carry one settings document that each machine opts in

@@ -250,6 +250,8 @@ Two surfaces, both talk to the same daemon:
 
 Both surfaces talk to the same daemon. The hook handles guaranteed orientation; the MCP server handles agent-initiated continuous recall.
 
+Neither is required. A machine can run one, or none and have agents run `think recall "<topic>"` in a shell. The managed block's opening paragraph tells agents which of these applies: it follows what is registered, or the `recall.mode` set with `think init --recall hook|mcp|cli`. `think doctor` asks only for the integrations the mode needs.
+
 ## Storage paths
 
 - `~/.think/index/<cortex>.db` — L2, the per-cortex vector index (previously the pre-daemon tool's vector-index directory under a different name; a one-time migration on first launch renames the directory if the new one doesn't already exist, leaving a timestamped backup of the old copy when both exist).

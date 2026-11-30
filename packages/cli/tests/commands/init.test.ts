@@ -647,9 +647,10 @@ describe('think init — one template, --block-version removed (AGT-1300)', () =
     const content = readClaude();
     expect(content).not.toMatch(/\bv2\b/i);
     expect(content).not.toMatch(/\bv3\b/i);
-    // Shape that used to be gated behind daemon reachability is now always present.
-    expect(content).toContain('think_recall');
-    expect(content).toContain('UserPromptSubmit hook');
+    // Shape that used to be gated behind daemon reachability is now always
+    // present. (The recall paragraph varies with what is installed —
+    // think-cli#126, covered in recall-mode.test.ts.)
+    expect(content).toContain('think recall');
     expect(content).toContain('kind=memory');
     expect(content).toContain('kind=retro');
     expect(content).toContain('kind=event');

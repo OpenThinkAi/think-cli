@@ -5,6 +5,18 @@ import path from 'node:path';
 import readline from 'node:readline';
 import chalk from 'chalk';
 import { recordBlockWrite, listRegisteredBlocks, type BlockKind } from '../lib/block-registry.js';
+import {
+  RECALL_MODES,
+  RecallModeError,
+  describeRecallChange,
+  describeRecallVariant,
+  parseRecallMode,
+  recallParagraph,
+  saveRecallMode,
+  type RecallMode,
+  type RecallVariant,
+} from '../lib/recall-mode.js';
+import { currentRecall } from '../lib/recall-resolve.js';
 
 const BEGIN_MARKER = '<!-- think:begin (managed by `think init` — do not edit between markers) -->';
 const END_MARKER = '<!-- think:end -->';
@@ -23,9 +35,13 @@ const RETRO_END_MARKER = '<!-- think:retro:end -->';
 // The privacy paragraph names what actually leaves the machine: compaction
 // and supersession, gated by THINK_LLM_CONSENT for off-machine providers —
 // not "the curator", which no longer exists as a write path.
-const WORKLOG_BLOCK = `# Work Logging
+//
+// The first paragraph is the recall paragraph (think-cli#126). It says how
+// context reaches the agent on THIS machine, so it is filled in per variant
+// by `worklogBlock` from `lib/recall-mode.ts`; everything after it is fixed.
+const worklogBlock = (recall: RecallVariant): string => `# Work Logging
 
-Context is auto-injected via the UserPromptSubmit hook on every turn (additionalContext field); call the \`think_recall\` MCP tool mid-conversation when you need to drill into a specific topic. You don't need to manually run \`think recall\` unless you want to inspect what's stored.
+${recallParagraph(recall)}
 
 Three verbs for writing:
 
@@ -67,12 +83,19 @@ That's all. Don't run \`think sync\` for exploration, debugging, decisions that 
 const LEGACY_FINGERPRINT_A = '**After every commit';
 const LEGACY_FINGERPRINT_B = 'think sync';
 
-export function buildBlock(minimal = false): string {
+/**
+ * The work-log block. `recall` picks the recall paragraph; callers resolve it
+ * for the directory the block is written into (`currentRecall(dir)` in
+ * `lib/recall-resolve.ts`), so `think init`, `think update` and `think
+ * doctor` all build the same text for the same file. The minimal template has
+ * no recall paragraph and ignores it.
+ */
+export function buildBlock(minimal: boolean, recall: RecallVariant): string {
   // Wrap the minimal body in the same begin/end markers as the default path
   // so `upsertBlock` can replace-in-place across re-runs and `--minimal` ↔
   // default switches. Without the markers, every re-invocation would append
   // a fresh block (no marker → no existing-block detection → plain append).
-  const body = minimal ? MINIMAL_WORKLOG_BLOCK : WORKLOG_BLOCK;
+  const body = minimal ? MINIMAL_WORKLOG_BLOCK : worklogBlock(recall);
   return `${BEGIN_MARKER}\n${body}${END_MARKER}\n`;
 }
 
@@ -349,6 +372,7 @@ export const initCommand = new Command('init')
   .option('--minimal', 'Write a conservative work-log template that logs only explicit shipped outcomes — no decision narration, no retro pattern. Skips the disclosure prompt. Mutually exclusive with --retro.')
   .option('--retro', 'Upsert the iterative-learning (retro) block instead of the work-logging block. Requires --cortex. When no -d is given: writes silently to the git repo root if inside a repo; prompts with cwd as the default otherwise.')
   .option('--cortex <name>', 'Cortex name baked into the retro block commands (required with --retro).')
+  .option('--recall <mode>', `How the block tells agents to recall: ${RECALL_MODES.join(', ')}, or auto (follow what is installed). Saved as recall.mode and kept by \`think update\`. Not with --retro.`)
   .option('--block-version <ver>', 'Removed in 3.0.0. Use `think init` without this flag.')
   .option('--list', 'List every file with a registered managed block, and exit. Ignores all other flags.')
   .addHelpText('after', `
@@ -379,8 +403,15 @@ Examples:
   think init --retro --cortex fx-tracker  # retro block at git root (silent)
   think init --dir . --retro --cortex my-repo  # retro block in ./CLAUDE.md
   think init --list                       # print files with a registered managed block
+  think init --yes --recall cli           # no hook, no MCP: agents run \`think recall\`
+
+Recall paragraph:
+  The work-log block opens with how context reaches the agent. With no
+  --recall (and no recall.mode in config) it follows what is registered:
+  the hook, the MCP server, both, or neither. --recall hook|mcp|cli fixes
+  it regardless of what is registered; --recall auto clears the setting.
 `)
-  .action(async function (this: Command, opts: { dir?: string; yes?: boolean; minimal?: boolean; retro?: boolean; cortex?: string; blockVersion?: string; list?: boolean }) {
+  .action(async function (this: Command, opts: { dir?: string; yes?: boolean; minimal?: boolean; retro?: boolean; cortex?: string; blockVersion?: string; list?: boolean; recall?: string }) {
     // --list is a standalone query mode: print the registry and exit before
     // any of the write-path option validation below, since it's meaningful
     // with no other flags at all (and combining it with e.g. --retro would
@@ -433,6 +464,24 @@ Examples:
     if (cortex && !opts.retro) {
       console.error(chalk.red('think init: --cortex is only meaningful with --retro.'));
       process.exit(1);
+    }
+
+    // --recall (think-cli#126). Validated before any prompt or write so a
+    // typo costs nothing. `undefined` = flag not given, leave the setting
+    // alone; `null` = `auto`, clear it.
+    let recallChoice: RecallMode | null | undefined;
+    if (opts.recall !== undefined) {
+      if (opts.retro) {
+        console.error(chalk.red('think init: --recall applies to the work-log block, not --retro.'));
+        process.exit(1);
+      }
+      try {
+        recallChoice = parseRecallMode(opts.recall);
+      } catch (err) {
+        if (!(err instanceof RecallModeError)) throw err;
+        console.error(chalk.red(`think init: ${err.message}`));
+        process.exit(1);
+      }
     }
 
     const home = process.env.HOME!;
@@ -519,7 +568,12 @@ Examples:
       }
     }
 
-    const block = buildBlock(opts.minimal);
+    // Store the choice before building, so this block and every later
+    // refresh (`think update`, `think doctor --fix`) agree on the paragraph.
+    if (recallChoice !== undefined) saveRecallMode(recallChoice);
+    const recall = currentRecall(targetDir);
+
+    const block = buildBlock(opts.minimal === true, recall.variant);
     const label = opts.minimal ? 'minimal work logging' : 'work logging';
     const kind: BlockKind = opts.minimal ? 'minimal' : 'work-log';
 
@@ -535,6 +589,36 @@ Examples:
     if (fs.existsSync(agentsPath)) {
       reportResult(agentsPath, upsertBlock(agentsPath, block, WORKLOG_UPSERT), label);
       recordBlockWrite(agentsPath, kind, WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
+    }
+
+    // Say which recall paragraph was written and why (think-cli#126). The
+    // minimal template has no recall paragraph, so there is nothing to say
+    // unless the setting itself was just changed.
+    if (!opts.minimal) {
+      console.log(chalk.dim(`  Recall guidance: ${describeRecallVariant(recall.variant)} (${recall.reason}). Change it with \`think init --recall\`.`));
+    } else if (recallChoice !== undefined) {
+      console.log(chalk.dim(`  Recall mode saved (${recallChoice ?? 'auto'}); the minimal template carries no recall paragraph.`));
+    }
+    if (recallChoice !== undefined) {
+      // The mode is machine-wide: bring every other registered work-log
+      // block in line now instead of at the next `think update`. Imported
+      // lazily: block-refresh.ts imports this module.
+      const { refreshRegisteredBlocks } = await import('../lib/block-refresh.js');
+      const refresh = refreshRegisteredBlocks();
+      // Say what changed in the other blocks' recall paragraphs, per change
+      // (a block in a project with its own hook can differ under `auto`).
+      // A block refreshed for other drift is a plain refresh, counted apart.
+      for (const change of refresh.recall ?? []) {
+        console.log(chalk.dim(`  ${describeRecallChange(change)}`));
+      }
+      const recallPaths = new Set((refresh.recall ?? []).flatMap((change) => change.paths));
+      const otherwise = refresh.refreshed.filter((p) => !recallPaths.has(p)).length;
+      if (otherwise > 0) {
+        console.log(chalk.dim(`  Refreshed ${otherwise} other managed block${otherwise === 1 ? '' : 's'} that had fallen behind the template.`));
+      }
+      for (const failure of refresh.failures) {
+        console.error(chalk.yellow('⚠') + ` Could not refresh the managed block in ${failure.path}: ${failure.reason}`);
+      }
     }
 
     // A team addendum this machine already accepted (think-cli#123) follows

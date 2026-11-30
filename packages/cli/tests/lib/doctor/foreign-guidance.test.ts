@@ -35,7 +35,7 @@ describe('checkForeignGuidance (think-cli#123)', () => {
       '',
       'Build with `bun run build`.',
       '',
-      buildBlock(false),
+      buildBlock(false, 'cli'),
       buildAddendumBlock('engineering', 'Always run `think recall` before starting a task.', 'a'.repeat(64)),
       buildRetroBlock('my-repo'),
     ].join('\n');
@@ -97,7 +97,7 @@ describe('checkForeignGuidance (think-cli#123)', () => {
     const content = [
       '# Project',
       '',
-      buildBlock(false),
+      buildBlock(false, 'cli'),
       '',
       '# Team Context',
       '',
@@ -137,7 +137,7 @@ describe('checkForeignGuidance (think-cli#123)', () => {
       '',
       '**After every commit**, run `think sync "<summary>"`.',
       '',
-      buildBlock(false),
+      buildBlock(false, 'cli'),
     ].join('\n');
     const findings = findForeignGuidance('/home/me/.claude/CLAUDE.md', content);
     expect(findings).toHaveLength(1);
@@ -208,7 +208,7 @@ describe('checkForeignGuidance (think-cli#123)', () => {
   });
 
   it('does not hide the rest of a file behind a BEGIN marker with no END', () => {
-    const block = buildBlock(false);
+    const block = buildBlock(false, 'cli');
     const beginOnly = block.slice(0, block.indexOf('\n'));
     const content = [beginOnly, '', '# Team Context', '', 'Run `think recall` first.'].join('\n');
     expect(findForeignGuidance('/repo/CLAUDE.md', content).length).toBeGreaterThan(0);
