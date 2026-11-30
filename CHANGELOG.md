@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [3.3.1] — 2026-11-30
+
+Fixes the Claude Code `UserPromptSubmit` hook, which has never injected context
+(think-cli#118).
+
+### Upgrading — behaviour changes
+
+- **The hook starts injecting context.** If you ran `think hook install`, every Claude Code prompt of 10 characters or more now receives up to five recalled entries as `Relevant context from think`. Until this release the hook returned nothing, so this is the first time those entries reach the agent. **Do:** nothing to turn it on; `think update` is enough, with no need to re-run `think hook install`. Run `think hook uninstall` if you do not want per-prompt recall.
+
+### Fixed
+
+- **`UserPromptSubmit` hook reads the prompt from `prompt` (think-cli#118).** Claude Code sends the prompt in a field named `prompt`; the hook read `user_prompt`, treated every prompt as missing and wrote `{}`. It exited 0 with valid JSON, so Claude Code showed no error and `think doctor` passed. The hook now reads `prompt`, and falls back to `user_prompt` for anything that fed it the old name. The hook's tests now use the payload shape Claude Code documents; before, they used the same wrong field name as the hook.
+
+### Changed
+
+- **Injected entries carry their date.** Each line the hook injects is now `- 2026-11-19 [cortex] <content>` (the entry's own UTC date), so an agent can weigh an old entry against a newer one on the same topic.
+
 ## [3.3.0] — 2026-11-19
 
 Adds `think forget`, a way to erase a memory on every peer (AGT-2331). Nothing changes
