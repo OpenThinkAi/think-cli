@@ -48,6 +48,30 @@ describe('checkManagedBlocks (AGT-1308)', () => {
     expect(result.detail).toContain('/tmp/b/AGENTS.md');
   });
 
+  it('says when refreshing would change the recall guidance (think-cli#126)', () => {
+    const result = checkManagedBlocks({
+      refresh: () => ({
+        refreshed: ['/tmp/a/CLAUDE.md'],
+        failures: [],
+        recall: [
+          {
+            from: 'both',
+            to: 'cli',
+            mode: null,
+            reason: 'neither the think hook nor the MCP server is registered',
+            paths: ['/tmp/a/CLAUDE.md'],
+          },
+        ],
+      }),
+    });
+
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain(
+      'Refreshing changes the recall guidance in 1 block from hook and MCP tool to `think recall` in a shell, ' +
+        'because neither the think hook nor the MCP server is registered.',
+    );
+  });
+
   it('reports an entry it could not evaluate as an unfixable warn', () => {
     // `--fix` would hit exactly the same wall, so offering it would be a lie.
     const result = checkManagedBlocks({
@@ -99,7 +123,7 @@ describe('checkManagedBlocks (AGT-1308)', () => {
     });
 
     it('passes for a file already carrying the current template', () => {
-      upsertBlock(file, buildBlock(false), WORKLOG_UPSERT);
+      upsertBlock(file, buildBlock(false, 'cli'), WORKLOG_UPSERT);
       recordBlockWrite(file, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
 
       expect(checkManagedBlocks().status).toBe('pass');

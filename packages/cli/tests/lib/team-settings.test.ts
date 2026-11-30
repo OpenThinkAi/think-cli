@@ -90,7 +90,7 @@ function writeDocument(doc: unknown): void {
 function managedFile(name = 'CLAUDE.md', preface = '# My project\n\nHand-written notes.\n'): string {
   const file = path.join(workDir, name);
   fs.writeFileSync(file, preface, 'utf-8');
-  upsertBlock(file, buildBlock(false), WORKLOG_UPSERT);
+  upsertBlock(file, buildBlock(false, 'cli'), WORKLOG_UPSERT);
   recordBlockWrite(file, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
   return file;
 }

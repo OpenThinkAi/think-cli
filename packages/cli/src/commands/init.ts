@@ -8,6 +8,7 @@ import { recordBlockWrite, listRegisteredBlocks, type BlockKind } from '../lib/b
 import {
   RECALL_MODES,
   RecallModeError,
+  describeRecallChange,
   describeRecallVariant,
   parseRecallMode,
   recallParagraph,
@@ -83,12 +84,13 @@ const LEGACY_FINGERPRINT_A = '**After every commit';
 const LEGACY_FINGERPRINT_B = 'think sync';
 
 /**
- * The work-log block. `recall` picks the recall paragraph; it defaults to
- * this machine's current variant (`recall.mode`, else what is registered), so
- * `think init`, `think update` and `think doctor` all build the same text.
- * The minimal template has no recall paragraph and ignores it.
+ * The work-log block. `recall` picks the recall paragraph; callers resolve it
+ * for the directory the block is written into (`currentRecall(dir)` in
+ * `lib/recall-resolve.ts`), so `think init`, `think update` and `think
+ * doctor` all build the same text for the same file. The minimal template has
+ * no recall paragraph and ignores it.
  */
-export function buildBlock(minimal = false, recall: RecallVariant = currentRecall().variant): string {
+export function buildBlock(minimal: boolean, recall: RecallVariant): string {
   // Wrap the minimal body in the same begin/end markers as the default path
   // so `upsertBlock` can replace-in-place across re-runs and `--minimal` ↔
   // default switches. Without the markers, every re-invocation would append
@@ -569,9 +571,9 @@ Recall paragraph:
     // Store the choice before building, so this block and every later
     // refresh (`think update`, `think doctor --fix`) agree on the paragraph.
     if (recallChoice !== undefined) saveRecallMode(recallChoice);
-    const recall = currentRecall();
+    const recall = currentRecall(targetDir);
 
-    const block = buildBlock(opts.minimal, recall.variant);
+    const block = buildBlock(opts.minimal === true, recall.variant);
     const label = opts.minimal ? 'minimal work logging' : 'work logging';
     const kind: BlockKind = opts.minimal ? 'minimal' : 'work-log';
 
@@ -602,9 +604,20 @@ Recall paragraph:
       // block in line now instead of at the next `think update`. Imported
       // lazily: block-refresh.ts imports this module.
       const { refreshRegisteredBlocks } = await import('../lib/block-refresh.js');
-      const others = refreshRegisteredBlocks().refreshed.length;
-      if (others > 0) {
-        console.log(chalk.dim(`  Updated ${others} other registered managed block${others === 1 ? '' : 's'} to match.`));
+      const refresh = refreshRegisteredBlocks();
+      // Say what changed in the other blocks' recall paragraphs, per change
+      // (a block in a project with its own hook can differ under `auto`).
+      // A block refreshed for other drift is a plain refresh, counted apart.
+      for (const change of refresh.recall ?? []) {
+        console.log(chalk.dim(`  ${describeRecallChange(change)}`));
+      }
+      const recallPaths = new Set((refresh.recall ?? []).flatMap((change) => change.paths));
+      const otherwise = refresh.refreshed.filter((p) => !recallPaths.has(p)).length;
+      if (otherwise > 0) {
+        console.log(chalk.dim(`  Refreshed ${otherwise} other managed block${otherwise === 1 ? '' : 's'} that had fallen behind the template.`));
+      }
+      for (const failure of refresh.failures) {
+        console.error(chalk.yellow('⚠') + ` Could not refresh the managed block in ${failure.path}: ${failure.reason}`);
       }
     }
 

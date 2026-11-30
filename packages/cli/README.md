@@ -198,6 +198,8 @@ The block opens with one paragraph on how context reaches the agent, and that pa
 | MCP server only | nothing is injected; call the `think_recall` tool before answering or starting work |
 | neither | nothing is injected; run `think recall "<topic>"` in a shell before answering or starting work |
 
+"Registered" is decided per block. A hook or MCP server counts for a block when it is in the global Claude Code files (`~/.claude/settings.json`, `~/.claude.json`) or in the project files beside that block: `.claude/settings.local.json` (what `think hook install --project` writes), `.claude/settings.json`, and `.mcp.json` (what `think mcp install --project` writes). So a repo with a project-scoped hook gets the hook paragraph while another repo on the same machine does not. A think entry counts even if it points at another build; `think doctor` reports that separately.
+
 To choose instead of following what is registered, pass `--recall hook`, `--recall mcp` or `--recall cli`. The choice is saved as `recall.mode` in `~/.config/think/config.json`, applies to every registered block, and wins over what is registered: `--recall cli` writes the shell paragraph even with a hook registered (that hook still injects until you run `think hook uninstall`, and `think doctor` says so). `--recall auto` clears the choice. In `cli` mode `think doctor` does not ask for the hook or the MCP server.
 
 `think update` keeps the mode. When a refresh changes the recall paragraph, for example because the hook was uninstalled since the block was written, it prints what the paragraph changed from and to, and why. It reports the block's text only: it cannot tell whether a registered hook is working.

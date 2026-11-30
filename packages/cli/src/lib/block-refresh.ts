@@ -70,10 +70,13 @@ export interface BlockRefreshResult {
    * Set when the refresh changed (or, under `dryRun`, would change) the
    * recall paragraph of at least one work-log block (think-cli#126). That
    * paragraph tells agents how context reaches them, so a change to it is
-   * reported by `think update` instead of passing as an ordinary refresh.
-   * Absent when no block's recall paragraph changed.
+   * reported by every caller that prints a refresh's outcome, instead of
+   * passing as an ordinary refresh. One entry per distinct change: blocks in
+   * different directories can change differently, since a project-scoped
+   * hook or MCP server counts only for a block in that project. Absent when
+   * no block's recall paragraph changed.
    */
-  recall?: RecallParagraphChange;
+  recall?: RecallParagraphChange[];
 }
 
 export interface RefreshBlocksOptions {
@@ -146,11 +149,7 @@ export function refreshRegisteredBlocks(options: RefreshBlocksOptions = {}): Blo
   const entries = listRegisteredBlocks();
   const refreshed: string[] = [];
   const failures: BlockRefreshFailure[] = [];
-  // Resolved once: every work-log block on this machine gets the same recall
-  // paragraph (`recall.mode`, else what is registered — think-cli#126).
-  const recall = currentRecall();
-  let recallFrom: RecallVariant | undefined;
-  const recallPaths: string[] = [];
+  const recallChanges: RecallParagraphChange[] = [];
 
   for (const entry of entries) {
     try {
@@ -165,13 +164,22 @@ export function refreshRegisteredBlocks(options: RefreshBlocksOptions = {}): Blo
         throw new Error('registered marker pair does not match the current template — skipped to avoid an ambiguous rewrite');
       }
 
+      // The recall paragraph is decided per block (think-cli#126):
+      // `recall.mode` if set, else what is registered globally or for the
+      // project the block's file sits in.
+      const recall = currentRecall(path.dirname(entry.path));
       const block = buildCurrentBlockFor(entry.kind, entry.path, opts.beginMarker, opts.endMarker, recall.variant);
       // Which recall paragraph the block carries now, read before the write.
       const before = entry.kind === 'work-log' ? recallVariantOnDisk(entry.path, opts.beginMarker, opts.endMarker) : null;
       const result = upsertBlock(entry.path, block, { ...opts, dryRun });
       if (before !== null && before !== recall.variant && result.kind !== 'unchanged') {
-        recallFrom ??= before;
-        recallPaths.push(entry.path);
+        const same = recallChanges.find(
+          (change) => change.from === before && change.to === recall.variant && change.reason === recall.reason,
+        );
+        if (same) same.paths.push(entry.path);
+        else {
+          recallChanges.push({ from: before, to: recall.variant, mode: recall.mode, reason: recall.reason, paths: [entry.path] });
+        }
       }
       // Re-registering is itself a write to the registry file, so it is
       // skipped under a dry run along with the block write it records.
@@ -188,12 +196,7 @@ export function refreshRegisteredBlocks(options: RefreshBlocksOptions = {}): Blo
     }
   }
 
-  if (recallFrom === undefined) return { refreshed, failures };
-  return {
-    refreshed,
-    failures,
-    recall: { from: recallFrom, to: recall.variant, mode: recall.mode, reason: recall.reason, paths: recallPaths },
-  };
+  return recallChanges.length === 0 ? { refreshed, failures } : { refreshed, failures, recall: recallChanges };
 }
 
 /**
@@ -215,20 +218,25 @@ function recallVariantOnDisk(filePath: string, beginMarker: string, endMarker: s
 }
 
 /** The `recall` field of the child's JSON, kept only when it has the expected shape. */
-function readRecallField(value: unknown): RecallParagraphChange | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { from, to, mode, reason, paths } = value as Record<string, unknown>;
-  const isVariant = (v: unknown): v is RecallVariant => v === 'both' || isMode(v);
+function readRecallField(value: unknown): RecallParagraphChange[] | undefined {
+  if (!Array.isArray(value)) return undefined;
   const isMode = (v: unknown): v is RecallMode => typeof v === 'string' && (RECALL_MODES as readonly string[]).includes(v);
-  if (!isVariant(from) || !isVariant(to) || typeof reason !== 'string' || !Array.isArray(paths)) return undefined;
-  return {
-    from,
-    to,
-    mode: isMode(mode) ? mode : null,
-    // The reason is shown on a terminal; keep it to one plain line.
-    reason: reason.replace(/[^\x20-\x7e]/g, '').slice(0, 200),
-    paths: paths.filter((p): p is string => typeof p === 'string'),
-  };
+  const isVariant = (v: unknown): v is RecallVariant => v === 'both' || isMode(v);
+  const changes: RecallParagraphChange[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) continue;
+    const { from, to, mode, reason, paths } = item as Record<string, unknown>;
+    if (!isVariant(from) || !isVariant(to) || typeof reason !== 'string' || !Array.isArray(paths)) continue;
+    changes.push({
+      from,
+      to,
+      mode: isMode(mode) ? mode : null,
+      // The reason is shown on a terminal; keep it to one plain line.
+      reason: reason.replace(/[^\x20-\x7e]/g, '').slice(0, 200),
+      paths: paths.filter((p): p is string => typeof p === 'string'),
+    });
+  }
+  return changes.length > 0 ? changes : undefined;
 }
 
 /** The `team` field of the child's JSON, kept only when it has the expected shape. */
@@ -255,7 +263,7 @@ export interface BlockRefreshViaBinResult {
    */
   team?: { notes: string[]; warnings: string[] };
   /** Set when the refresh changed a block's recall paragraph (think-cli#126). */
-  recall?: RecallParagraphChange;
+  recall?: RecallParagraphChange[];
 }
 
 /**

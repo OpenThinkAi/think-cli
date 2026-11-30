@@ -167,13 +167,15 @@ describe('think update — block refresh (AGT-1306)', () => {
       ok: true,
       refreshed: ['/a/CLAUDE.md'],
       failures: [],
-      recall: {
-        from: 'both',
-        to: 'cli',
-        mode: null,
-        reason: 'neither the think hook nor the MCP server is registered',
-        paths: ['/a/CLAUDE.md'],
-      },
+      recall: [
+        {
+          from: 'both',
+          to: 'cli',
+          mode: null,
+          reason: 'neither the think hook nor the MCP server is registered',
+          paths: ['/a/CLAUDE.md'],
+        },
+      ],
     });
 
     const { updateCommand } = await importUpdate();

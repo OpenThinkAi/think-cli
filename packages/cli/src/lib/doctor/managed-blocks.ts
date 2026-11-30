@@ -16,6 +16,7 @@ import {
   type BlockRefreshResult,
   type RefreshBlocksOptions,
 } from '../block-refresh.js';
+import { describeRecallVariant } from '../recall-mode.js';
 import { result, plural, type CheckResult } from './types.js';
 
 export const MANAGED_BLOCKS_CHECK_ID = 'managed-blocks';
@@ -27,7 +28,16 @@ export interface ManagedBlocksOptions {
 
 export function checkManagedBlocks(options: ManagedBlocksOptions = {}): CheckResult {
   const refresh = options.refresh ?? refreshRegisteredBlocks;
-  const { refreshed, failures } = refresh({ dryRun: true });
+  const { refreshed, failures, recall } = refresh({ dryRun: true });
+  // Refreshing would change what agents are told about how context reaches
+  // them (think-cli#126): say so before `--fix` does it.
+  const recallNote = (recall ?? [])
+    .map(
+      (change) =>
+        ` Refreshing changes the recall guidance in ${plural(change.paths.length, 'block')} from ` +
+        `${describeRecallVariant(change.from)} to ${describeRecallVariant(change.to)}, because ${change.reason}.`,
+    )
+    .join('');
 
   // A failure is not staleness — the entry could not be evaluated at all
   // (permissions, a vanished file, marker drift). `--fix` cannot clear it
@@ -61,7 +71,7 @@ export function checkManagedBlocks(options: ManagedBlocksOptions = {}): CheckRes
   return result(
     MANAGED_BLOCKS_CHECK_ID,
     'warn',
-    `${plural(refreshed.length, 'managed block')} out of date: ${refreshed.join(', ')}.`,
+    `${plural(refreshed.length, 'managed block')} out of date: ${refreshed.join(', ')}.${recallNote}`,
     true,
   );
 }

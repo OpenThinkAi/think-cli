@@ -117,8 +117,8 @@ export const updateCommand = new Command('update')
       // The recall paragraph tells agents how context reaches them, so a
       // refresh that changed it is said out loud, with the reason
       // (think-cli#126). Quiet when the paragraph did not change.
-      if (result.recall) {
-        console.log(chalk.yellow('!') + ` ${describeRecallChange(result.recall)}`);
+      for (const change of result.recall ?? []) {
+        console.log(chalk.yellow('!') + ` ${describeRecallChange(change)}`);
       }
       // Team settings (think-cli#123) are applied by the same child process.
       for (const note of result.team?.notes ?? []) {

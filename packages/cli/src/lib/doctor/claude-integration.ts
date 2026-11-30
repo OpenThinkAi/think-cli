@@ -30,6 +30,7 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   globalSettingsPath,
   globalMcpConfigPath,
@@ -55,6 +56,34 @@ export interface ClaudeIntegrationOptions {
    * from config. Tests inject it.
    */
   recallMode?: RecallMode | null;
+  /**
+   * A project directory whose own Claude Code files also count
+   * (think-cli#126). `think hook install --project` and `think mcp install
+   * --project` register for one project only, in files under that directory;
+   * the recall paragraph of a block in that directory has to see them, or it
+   * would say nothing is injected while the project hook injects every turn.
+   * The doctor check does not pass this: it reports on the machine.
+   */
+  projectDir?: string;
+}
+
+/**
+ * The project-scoped files consulted for `projectDir`.
+ *
+ * Hook: `.claude/settings.local.json` is what `think hook install --project`
+ * writes; `.claude/settings.json` is the project settings file Claude Code
+ * also loads hooks from (the committed, team-shared one), where a team may
+ * have placed the same hook by hand. MCP: `.mcp.json` is what `think mcp
+ * install --project` writes and where Claude Code reads project servers.
+ */
+export function projectIntegrationFiles(projectDir: string): { settings: string[]; mcp: string[] } {
+  return {
+    settings: [
+      path.join(projectDir, '.claude', 'settings.local.json'),
+      path.join(projectDir, '.claude', 'settings.json'),
+    ],
+    mcp: [path.join(projectDir, '.mcp.json')],
+  };
 }
 
 /** One registration: is a think entry there at all, and what is wrong with it. */
@@ -80,10 +109,27 @@ export function inspectClaudeIntegration(options: ClaudeIntegrationOptions = {})
   const mcpConfigPath = options.mcpConfigPath ?? globalMcpConfigPath();
   const hookScriptPath = options.hookScriptPath ?? safeResolve(resolveHookScriptPath);
   const mcpServerPath = options.mcpServerPath ?? safeResolve(resolveMcpServerPath);
+  const hook = inspectHook(settingsPath, hookScriptPath);
+  const mcp = inspectMcp(mcpConfigPath, mcpServerPath);
+  if (options.projectDir === undefined) return { hook, mcp };
+
+  const project = projectIntegrationFiles(options.projectDir);
   return {
-    hook: inspectHook(settingsPath, hookScriptPath),
-    mcp: inspectMcp(mcpConfigPath, mcpServerPath),
+    hook: firstUsable([hook, ...project.settings.map((file) => inspectHook(file, hookScriptPath))]),
+    mcp: firstUsable([mcp, ...project.mcp.map((file) => inspectMcp(file, mcpServerPath))]),
   };
+}
+
+/**
+ * One half across scopes, global first: a clean registration anywhere wins,
+ * then any registration; with none, the global scope's finding stands.
+ */
+function firstUsable(halves: IntegrationHalf[]): IntegrationHalf {
+  return (
+    halves.find((half) => half.registered && half.problems.length === 0) ??
+    halves.find((half) => half.registered) ??
+    halves[0]!
+  );
 }
 
 export function checkClaudeIntegration(options: ClaudeIntegrationOptions = {}): CheckResult {
@@ -136,10 +182,19 @@ export function checkClaudeIntegration(options: ClaudeIntegrationOptions = {}): 
     );
   }
 
+  // Name the mode that matches what IS registered, so the way out of the
+  // warning does not strand an integration the machine really uses.
+  const onPurpose = state.hook.registered && !state.mcp.registered
+    ? 'run `think init --recall hook` if this machine uses only the hook on purpose'
+    : state.mcp.registered && !state.hook.registered
+      ? 'run `think init --recall mcp` if this machine uses only the MCP server on purpose'
+      : state.hook.registered && state.mcp.registered
+        ? null
+        : 'run `think init --recall cli` if this machine uses neither on purpose';
   return result(
     CLAUDE_INTEGRATION_CHECK_ID,
     'warn',
-    `${problems.join('; ')}. Re-run \`think hook install\` / \`think mcp install\`, or run \`think init --recall cli\` if this machine uses neither on purpose.`,
+    `${problems.join('; ')}. Re-run \`think hook install\` / \`think mcp install\`${onPurpose ? `, or ${onPurpose}` : ''}.`,
     false,
   );
 }

@@ -8,12 +8,13 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   checkClaudeIntegration,
   inspectClaudeIntegration,
+  projectIntegrationFiles,
   CLAUDE_INTEGRATION_CHECK_ID,
 } from '../../../src/lib/doctor/claude-integration.js';
 import type { RecallMode } from '../../../src/lib/recall-mode.js';
@@ -171,7 +172,56 @@ describe('checkClaudeIntegration (AGT-1308)', () => {
     expect(result.detail).toContain('UserPromptSubmit');
     expect(result.detail).toContain('MCP');
     // Auto mode points at the way out for a machine that runs neither on purpose.
-    expect(result.detail).toContain('think init --recall cli');
+    expect(result.detail).toContain('run `think init --recall cli` if this machine uses neither on purpose');
+  });
+
+  it('auto mode names the mode that matches the one integration that is registered', () => {
+    writeSettings({
+      hooks: { UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }] },
+    });
+    const hookOnly = check();
+    expect(hookOnly.status).toBe('warn');
+    expect(hookOnly.detail).toContain('run `think init --recall hook` if this machine uses only the hook on purpose');
+    expect(hookOnly.detail).not.toContain('--recall cli');
+
+    writeSettings({});
+    writeMcp({ mcpServers: { think: { command: 'node', args: [MCP] } } });
+    const mcpOnly = check();
+    expect(mcpOnly.detail).toContain('run `think init --recall mcp` if this machine uses only the MCP server on purpose');
+    expect(mcpOnly.detail).not.toContain('--recall cli');
+  });
+
+  it('auto mode suggests no mode when both are registered but one points at another build', () => {
+    writeHealthy();
+    writeMcp({ mcpServers: { think: { command: 'node', args: ['/old/dist/mcp/server.js'] } } });
+    const result = check();
+    expect(result.status).toBe('warn');
+    expect(result.detail).not.toContain('think init --recall');
+  });
+
+  it('a project directory adds its own registrations; the machine check ignores them', () => {
+    const project = join(dir, 'repo');
+    mkdirSync(join(project, '.claude'), { recursive: true });
+    writeFileSync(
+      join(project, '.claude', 'settings.local.json'),
+      JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: `node "${HOOK}"` }] }] } }),
+      'utf-8',
+    );
+    writeFileSync(join(project, '.mcp.json'), JSON.stringify({ mcpServers: { think: { command: 'node', args: [MCP] } } }), 'utf-8');
+
+    const base = { settingsPath, mcpConfigPath, hookScriptPath: HOOK, mcpServerPath: MCP };
+    const machine = inspectClaudeIntegration(base);
+    expect(machine.hook.registered).toBe(false);
+    expect(machine.mcp.registered).toBe(false);
+
+    const scoped = inspectClaudeIntegration({ ...base, projectDir: project });
+    expect(scoped.hook).toEqual({ registered: true, problems: [] });
+    expect(scoped.mcp).toEqual({ registered: true, problems: [] });
+
+    expect(projectIntegrationFiles(project)).toEqual({
+      settings: [join(project, '.claude', 'settings.local.json'), join(project, '.claude', 'settings.json')],
+      mcp: [join(project, '.mcp.json')],
+    });
   });
 
   // think-cli#126: which halves are required depends on the recall mode.

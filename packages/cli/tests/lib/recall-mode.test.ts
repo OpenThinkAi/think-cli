@@ -15,8 +15,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { buildBlock, initCommand, upsertBlock, WORKLOG_UPSERT } from '../../src/commands/init.js';
 import { recordBlockWrite } from '../../src/lib/block-registry.js';
 import { refreshRegisteredBlocks, refreshBlocksViaBin } from '../../src/lib/block-refresh.js';
-import { getConfig } from '../../src/lib/config.js';
+import { getConfig, saveConfig } from '../../src/lib/config.js';
 import { findForeignGuidance } from '../../src/lib/doctor/foreign-guidance.js';
+import { MANAGED_BLOCKS_CHECK_ID } from '../../src/lib/doctor/managed-blocks.js';
+import { doctorChecks } from '../../src/lib/doctor/registry.js';
 import {
   configuredRecallMode,
   describeRecallChange,
@@ -178,12 +180,99 @@ describe('recall mode on a machine', () => {
   }
 
   it('detects registrations for the default variant', () => {
-    expect(currentRecall().variant).toBe('cli');
+    expect(currentRecall(projectDir).variant).toBe('cli');
     register({ hook: true });
-    expect(currentRecall().variant).toBe('hook');
+    expect(currentRecall(projectDir).variant).toBe('hook');
     register({ mcp: true });
-    expect(currentRecall()).toMatchObject({ variant: 'both', mode: null });
-    expect(buildBlock()).toBe(buildBlock(false, 'both'));
+    expect(currentRecall(projectDir)).toMatchObject({ variant: 'both', mode: null });
+  });
+
+  // `think hook install --project` writes <dir>/.claude/settings.local.json
+  // and `think mcp install --project` writes <dir>/.mcp.json: they count for
+  // a block in that directory and for no other.
+  function registerInProject(dir: string, what: { hook?: 'settings.local.json' | 'settings.json'; mcp?: boolean }): void {
+    if (what.hook) {
+      mkdirSync(path.join(dir, '.claude'), { recursive: true });
+      writeFileSync(
+        path.join(dir, '.claude', what.hook),
+        JSON.stringify({
+          hooks: {
+            UserPromptSubmit: [
+              { matcher: '', hooks: [{ type: 'command', command: 'node "/somewhere/dist/hooks/user-prompt-submit.js"' }] },
+            ],
+          },
+        }),
+        'utf-8',
+      );
+    }
+    if (what.mcp) {
+      writeFileSync(
+        path.join(dir, '.mcp.json'),
+        JSON.stringify({ mcpServers: { think: { command: 'node', args: ['/somewhere/dist/mcp/server.js'] } } }),
+        'utf-8',
+      );
+    }
+  }
+
+  it('counts a project-scoped hook or MCP server for a block in that project only', () => {
+    const other = mkdtempSync(path.join(tmpdir(), 'think-recall-mode-other-'));
+    try {
+      registerInProject(projectDir, { hook: 'settings.local.json' });
+      expect(currentRecall(projectDir).variant).toBe('hook');
+      expect(currentRecall(other).variant).toBe('cli');
+
+      registerInProject(projectDir, { mcp: true });
+      expect(currentRecall(projectDir).variant).toBe('both');
+
+      // The committed project settings file counts too.
+      registerInProject(other, { hook: 'settings.json' });
+      expect(currentRecall(other).variant).toBe('hook');
+
+      // A global MCP server combines with a project hook.
+      register({ mcp: true });
+      expect(currentRecall(other).variant).toBe('both');
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('a refresh gives a repo with a project-scoped hook the hook paragraph and another repo the cli one', () => {
+    const other = mkdtempSync(path.join(tmpdir(), 'think-recall-mode-other-'));
+    try {
+      // Two blocks written before think-cli#126, neither integration global.
+      const withHook = plantBlock('both');
+      const without = path.join(other, 'CLAUDE.md');
+      upsertBlock(without, buildBlock(false, 'both'), WORKLOG_UPSERT);
+      recordBlockWrite(without, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
+      registerInProject(projectDir, { hook: 'settings.local.json' });
+
+      const result = refreshRegisteredBlocks();
+
+      expect(readFileSync(withHook, 'utf-8')).toBe(buildBlock(false, 'hook'));
+      expect(readFileSync(without, 'utf-8')).toBe(buildBlock(false, 'cli'));
+      expect(result.recall).toHaveLength(2);
+      expect(result.recall).toContainEqual({
+        from: 'both',
+        to: 'hook',
+        mode: null,
+        reason: 'the think hook is registered and the MCP server is not',
+        paths: [withHook],
+      });
+      expect(result.recall).toContainEqual(expect.objectContaining({ to: 'cli', paths: [without] }));
+
+      // An explicit mode is machine-wide and wins in both.
+      saveRecallMode('cli');
+      refreshRegisteredBlocks();
+      expect(readFileSync(withHook, 'utf-8')).toBe(buildBlock(false, 'cli'));
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('think init in a repo with a project-scoped hook writes the hook paragraph', async () => {
+    registerInProject(projectDir, { hook: 'settings.local.json' });
+    await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
+    expect(readFileSync(path.join(projectDir, 'CLAUDE.md'), 'utf-8')).toBe(buildBlock(false, 'hook'));
   });
 
   it('stores, reads and clears recall.mode; an unknown stored value reads as auto', () => {
@@ -194,6 +283,12 @@ describe('recall mode on a machine', () => {
     saveRecallMode(null);
     expect(getConfig().recall?.mode).toBeUndefined();
     expect(configuredRecallMode()).toBeNull();
+
+    const config = getConfig();
+    saveConfig({ ...config, recall: { ...config.recall, mode: 'bogus' as never } });
+    expect(getConfig().recall?.mode).toBe('bogus');
+    expect(configuredRecallMode()).toBeNull();
+    expect(currentRecall(projectDir)).toMatchObject({ variant: 'cli', mode: null });
   });
 
   it('think init writes the paragraph for what is installed', async () => {
@@ -227,8 +322,35 @@ describe('recall mode on a machine', () => {
       await initCommand.parseAsync(['--dir', other, '--yes', '--recall', 'mcp'], { from: 'user' });
       await initCommand.parseAsync(['--dir', projectDir, '--yes', '--recall', 'cli'], { from: 'user' });
       expect(readFileSync(path.join(other, 'CLAUDE.md'), 'utf-8')).toBe(buildBlock(false, 'cli'));
+      // The other block's change is described; nothing is miscounted as a plain refresh.
+      expect(logs.some((l) => l.includes('Recall guidance in 1 managed block changed from MCP tool to `think recall` in a shell'))).toBe(true);
+      expect(logs.some((l) => l.includes('had fallen behind the template'))).toBe(false);
     } finally {
       rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('think init --recall reports a block it could not refresh, and counts unrelated drift apart', async () => {
+    const drifted = mkdtempSync(path.join(tmpdir(), 'think-recall-mode-drift-'));
+    const gone = mkdtempSync(path.join(tmpdir(), 'think-recall-mode-gone-'));
+    try {
+      // Already on the cli paragraph, but behind the template elsewhere.
+      const driftedPath = path.join(drifted, 'CLAUDE.md');
+      upsertBlock(driftedPath, buildBlock(false, 'cli').replace('Three verbs for writing:', 'Three verbs (old):'), WORKLOG_UPSERT);
+      recordBlockWrite(driftedPath, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
+      // Registered with a marker pair the current template no longer uses.
+      const gonePath = path.join(gone, 'CLAUDE.md');
+      writeFileSync(gonePath, '<!-- old:begin -->\nx\n<!-- old:end -->\n', 'utf-8');
+      recordBlockWrite(gonePath, 'work-log', '<!-- old:begin -->', '<!-- old:end -->');
+
+      await initCommand.parseAsync(['--dir', projectDir, '--yes', '--recall', 'cli'], { from: 'user' });
+
+      expect(logs.some((l) => l.includes('Refreshed 1 other managed block that had fallen behind the template'))).toBe(true);
+      expect(logs.some((l) => l.includes('Recall guidance in'))).toBe(false);
+      expect(errors.some((l) => l.includes(`Could not refresh the managed block in ${gonePath}`))).toBe(true);
+    } finally {
+      rmSync(drifted, { recursive: true, force: true });
+      rmSync(gone, { recursive: true, force: true });
     }
   });
 
@@ -264,13 +386,15 @@ describe('recall mode on a machine', () => {
 
     const first = refreshRegisteredBlocks();
     expect(first.refreshed).toEqual([claudePath]);
-    expect(first.recall).toEqual({
-      from: 'both',
-      to: 'cli',
-      mode: null,
-      reason: 'neither the think hook nor the MCP server is registered',
-      paths: [claudePath],
-    });
+    expect(first.recall).toEqual([
+      {
+        from: 'both',
+        to: 'cli',
+        mode: null,
+        reason: 'neither the think hook nor the MCP server is registered',
+        paths: [claudePath],
+      },
+    ]);
     expect(readFileSync(claudePath, 'utf-8')).toBe(buildBlock(false, 'cli'));
 
     const second = refreshRegisteredBlocks();
@@ -282,8 +406,20 @@ describe('recall mode on a machine', () => {
     const claudePath = plantBlock('both');
     const before = readFileSync(claudePath, 'utf-8');
     const result = refreshRegisteredBlocks({ dryRun: true });
-    expect(result.recall).toMatchObject({ from: 'both', to: 'cli' });
+    expect(result.recall).toMatchObject([{ from: 'both', to: 'cli' }]);
     expect(readFileSync(claudePath, 'utf-8')).toBe(before);
+  });
+
+  it('think doctor --fix says what the recall guidance changed to', async () => {
+    const claudePath = plantBlock('both');
+    const fix = doctorChecks().find((check) => check.id === MANAGED_BLOCKS_CHECK_ID)?.fix;
+    const outcome = await fix!();
+    expect(outcome.ok).toBe(true);
+    expect(outcome.detail).toContain('Refreshed 1 managed block.');
+    expect(outcome.detail).toContain(
+      'Recall guidance in 1 managed block changed from hook and MCP tool to `think recall` in a shell',
+    );
+    expect(readFileSync(claudePath, 'utf-8')).toBe(buildBlock(false, 'cli'));
   });
 
   it('a refresh that changes other wording but not the paragraph reports no recall change', () => {
@@ -339,14 +475,18 @@ describe('recall change reporting', () => {
 
   it('refreshBlocksViaBin forwards a well-formed recall field and drops a malformed one', () => {
     const change = { from: 'both', to: 'cli', mode: null, reason: 'because', paths: ['/a/CLAUDE.md'] };
-    const ok = refreshBlocksViaBin('/pkg', () => JSON.stringify({ refreshed: ['/a/CLAUDE.md'], failures: [], recall: change }));
-    expect(ok.recall).toEqual(change);
-
-    const bad = refreshBlocksViaBin('/pkg', () =>
-      JSON.stringify({ refreshed: [], failures: [], recall: { from: 'everything', to: 'cli', reason: 'x', paths: [] } }),
+    const malformed = { from: 'everything', to: 'cli', reason: 'x', paths: [] };
+    const ok = refreshBlocksViaBin('/pkg', () =>
+      JSON.stringify({ refreshed: ['/a/CLAUDE.md'], failures: [], recall: [change, malformed] }),
     );
+    expect(ok.recall).toEqual([change]);
+
+    const bad = refreshBlocksViaBin('/pkg', () => JSON.stringify({ refreshed: [], failures: [], recall: [malformed] }));
     expect(bad.ok).toBe(true);
     expect(bad.recall).toBeUndefined();
+
+    const notAList = refreshBlocksViaBin('/pkg', () => JSON.stringify({ refreshed: [], failures: [], recall: change }));
+    expect(notAList.recall).toBeUndefined();
 
     const none = refreshBlocksViaBin('/pkg', () => JSON.stringify({ refreshed: [], failures: [] }));
     expect(none.recall).toBeUndefined();

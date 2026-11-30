@@ -101,7 +101,7 @@ describe('think team (think-cli#123)', () => {
   it('publish, show, trust, addendum accept, untrust', async () => {
     const claude = path.join(workDir, 'CLAUDE.md');
     fs.writeFileSync(claude, '# Mine\n');
-    upsertBlock(claude, buildBlock(false), WORKLOG_UPSERT);
+    upsertBlock(claude, buildBlock(false, 'cli'), WORKLOG_UPSERT);
     recordBlockWrite(claude, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
     const original = fs.readFileSync(claude, 'utf-8');
 
@@ -207,7 +207,7 @@ describe('think team (think-cli#123)', () => {
 
   it('decline stops the document being applied and removes an accepted addendum', async () => {
     const claude = path.join(workDir, 'CLAUDE.md');
-    upsertBlock(claude, buildBlock(false), WORKLOG_UPSERT);
+    upsertBlock(claude, buildBlock(false, 'cli'), WORKLOG_UPSERT);
     recordBlockWrite(claude, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
     const original = fs.readFileSync(claude, 'utf-8');
     fs.mkdirSync(path.join(fsRoot, CORTEX), { recursive: true });
@@ -261,7 +261,7 @@ describe('think team (think-cli#123)', () => {
 
   it('addendum remove takes the text out of managed files', async () => {
     const claude = path.join(workDir, 'CLAUDE.md');
-    upsertBlock(claude, buildBlock(false), WORKLOG_UPSERT);
+    upsertBlock(claude, buildBlock(false, 'cli'), WORKLOG_UPSERT);
     recordBlockWrite(claude, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
     const original = fs.readFileSync(claude, 'utf-8');
     fs.mkdirSync(path.join(fsRoot, CORTEX), { recursive: true });
