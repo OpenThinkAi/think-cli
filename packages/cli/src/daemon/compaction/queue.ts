@@ -33,7 +33,11 @@ import { getCortexDb } from '../../db/engrams.js';
 import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
 import { scanUncompacted, isOwnEntry, ownIdentityFromConfig, type OwnIdentity } from '../../lib/compaction-scan.js';
-import { resolveBackfillConfig, type StartupBackfillMode } from '../../lib/compaction-config.js';
+import {
+  DEFAULT_STARTUP_BACKFILL_CAP,
+  resolveBackfillConfig,
+  type StartupBackfillMode,
+} from '../../lib/compaction-config.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { searchVectors } from '../../lib/search-vectors.js';
 import { gateSupersedes } from '../../lib/supersession-guard.js';
@@ -847,8 +851,8 @@ export function scanAndEnqueueUncompacted(
  * `deferred` — are returned so the caller can put them straight back in the
  * queue instead of leaving them to the cap.
  *
- * Returns the counts cleared per status and the interrupted ids. Never
- * throws: an unavailable DB yields zeros.
+ * Returns the counts cleared per status and the interrupted ids, newest
+ * first. Never throws: an unavailable DB yields zeros.
  */
 export function resetInterruptedCompactions(cortexName: string): {
   running: number;
@@ -860,7 +864,7 @@ export function resetInterruptedCompactions(cortexName: string): {
   try {
     const db = getCortexDb(cortexName);
     const rows = db.prepare(
-      "SELECT id, compaction_status AS status FROM memories WHERE compaction_status IN ('queued', 'running', 'deferred')",
+      "SELECT id, compaction_status AS status FROM memories WHERE compaction_status IN ('queued', 'running', 'deferred') ORDER BY ts DESC",
     ).all() as { id: string; status: string }[];
     if (rows.length === 0) return none;
 
@@ -890,12 +894,20 @@ export function resetInterruptedCompactions(cortexName: string): {
  * automatic pickup: `off` re-queues nothing (the statuses are still cleared,
  * so the entries are pending, not stuck), and `own` re-queues only this
  * machine's own entries.
+ *
+ * It is also held to `cap`, newest first. One daemon leaves at most a few
+ * rows in progress, but versions through 3.5.0 left a row `running` every
+ * time a compaction was refused for lack of consent, so an index can hold
+ * thousands of them. Re-queueing all of those would start that many LLM calls
+ * on the first start after an upgrade. The rest are cleared to pending and
+ * reached by later starts or `think compaction backfill`.
  */
 export function recoverInterruptedCompactions(
   queue: CompactionQueue,
   cortexName: string,
-  options: Pick<BackfillPassOptions, 'mode' | 'own'> = backfillPassFromConfig(),
+  options: Pick<BackfillPassOptions, 'mode' | 'own'> & { cap?: number } = backfillPassFromConfig(),
 ): void {
+  const cap = options.cap ?? DEFAULT_STARTUP_BACKFILL_CAP;
   const reset = resetInterruptedCompactions(cortexName);
   const total = reset.running + reset.deferred + reset.queued;
   if (total === 0) return;
@@ -904,6 +916,7 @@ export function recoverInterruptedCompactions(
   if (options.mode !== 'off') {
     const authorOf = makeAuthorLookup(cortexName);
     for (const id of reset.interruptedIds) {
+      if (requeued >= cap) break;
       if (options.mode === 'own') {
         const entry = authorOf(id);
         if (entry === null || !isOwnEntry(entry, options.own)) continue;
@@ -913,7 +926,10 @@ export function recoverInterruptedCompactions(
   }
   log(
     `startup: cleared stale compaction status on ${total} entries in cortex '${sanitizeForLog(cortexName)}' ` +
-    `(running=${reset.running}, deferred=${reset.deferred}, queued=${reset.queued}); re-queued ${requeued} interrupted`,
+    `(running=${reset.running}, deferred=${reset.deferred}, queued=${reset.queued}); re-queued ${requeued} interrupted` +
+    (reset.interruptedIds.length > requeued && options.mode !== 'off'
+      ? ` (cap ${cap}; the rest are pending — later starts or 'think compaction backfill' work them off)`
+      : ''),
   );
 }
 

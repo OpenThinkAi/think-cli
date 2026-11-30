@@ -106,7 +106,7 @@ describe('checkCompactionBacklog', () => {
     const res = run({ good: {}, broken: new Error('database is locked') });
     expect(res.status).toBe('warn');
     expect(res.detail).toContain('broken: could not read (database is locked)');
-    expect(res.detail).toContain('good: 0 permanently skipped');
+    expect(res.detail).toContain('1 cortex with nothing skipped, stuck, deferred or uncompacted');
   });
 
   it('passes when there is no cortex index', () => {
