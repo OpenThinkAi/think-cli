@@ -79,7 +79,7 @@ THINK_POLL_INTERVAL_SECONDS=600 \
   npx @openthink/think serve
 ```
 
-`THINK_TOKEN` is required; `THINK_VAULT_KEY` is required when `NODE_ENV=production` (see Credentials); `PORT` defaults to `4823` (was `3000` pre-AGT-030; pass `PORT=3000` to keep the old binding); `THINK_DB_PATH` defaults to `./open-think.sqlite` relative to the working directory; `THINK_POLL_INTERVAL_SECONDS` defaults to `600` (10 minutes). All `THINK_*` knobs share the `THINK_` prefix; `NODE_ENV` follows the standard Node convention.
+`THINK_TOKEN` is required; `THINK_VAULT_KEY` is required when `NODE_ENV=production` (see Credentials); `PORT` defaults to `4823` (was `3000` pre-AGT-030; pass `PORT=3000` to keep the old binding); `THINK_DB_PATH` defaults to `./open-think.sqlite` relative to the working directory; `THINK_POLL_INTERVAL_SECONDS` defaults to `600` (10 minutes); `THINK_CURATION_GLOSSARY` optionally points at a file of acronym expansions for the curator (see [Acronyms and the curation glossary](#acronyms-and-the-curation-glossary)). All `THINK_*` knobs share the `THINK_` prefix; `NODE_ENV` follows the standard Node convention.
 
 Or via `docker-compose` at the repo root (set `THINK_TOKEN` in the environment first):
 
@@ -167,6 +167,32 @@ Use `set` to change a live subscription. Removing and re-adding it would delete 
 **What the kind filter does.** The GitHub connector drops unwanted items at the source, before it fetches their comments and reviews, so a filtered subscription also makes fewer GitHub API calls. A skipped item is skipped for good: the poll position still moves past it, so widening the filter later starts from that point and does not bring back what was filtered out. An unknown kind name is rejected with the list of valid kinds, by the CLI and by the proxy.
 
 **What brief mode does.** The curator is asked for exactly one memory: one line saying what changed, who merged, closed or published it, and any ticket reference in the title or body (for example `PR 536 merged by alice: fixes the OAuth refresh race (AGT-123)`). The proxy then enforces that in code, whatever the model returned: it keeps the first memory only, joins it onto one line, and cuts it at the word cap (a cut memory ends in `…`). In brief mode the `comments` and `reviews` fields are removed from the event payload before it is sent to the LLM, so review discussion is neither narrated nor sent to the provider.
+
+### Acronyms and the curation glossary
+
+The curator is told, in both modes, to keep identifiers, product names, acronyms and abbreviations exactly as written, never to expand an acronym unless the event itself spells out the expansion, and not to invent facts. Memories curated before this rule existed are not rewritten: an invented expansion already in the team cortex stays there.
+
+To give the curator the real expansions, point `THINK_CURATION_GLOSSARY` at a small text file on the proxy host:
+
+```text
+# One TERM = expansion per line. Blank lines and lines starting with # are ignored.
+ECP = Edge Control Plane
+SLO = Service level objective
+```
+
+| | |
+|---|---|
+| Variable | `THINK_CURATION_GLOSSARY` (path to the file). Unset means no glossary. |
+| Format | `TERM = expansion`, split on the first `=`. Both sides are trimmed and must be non-empty. |
+| Limits | File at most 64 KB; at most 500 entries; lines at most 200 characters. |
+| Malformed lines | Skipped: no `=`, an empty side, a duplicate term (the first definition wins), control characters, an over-long line, or entries past 500. Skipped lines are listed once in the boot log. |
+| Matching | Only the entries whose TERM appears in the event's title or payload are sent, as a whole word and case-sensitively (`ECP` matches `ECP-12` but not `ECPS` or `ecp`), so the prompt does not grow with the file. |
+| Unreadable file | A set path that is missing, unreadable, not a regular file, or over 64 KB stops `think serve` at boot with the variable named. |
+| Reloading | Read once at boot. Restart `think serve` after editing the file. |
+
+The matching entries go to the curator in a delimited `<data source="glossary">` block, with the instruction that these are the only expansions it may use for those terms. The glossary is escaped the same way event content is, so a line in it cannot close the block.
+
+The daemon's write-time compaction uses the same file format: set `compaction.glossaryPath` in `config.json`, or leave it unset to use `THINK_CURATION_GLOSSARY` from the daemon's environment. Compaction applies the same limits and matching (against the new entry and the entries it is compared with) and re-reads the file when it changes. An unreadable file there does not stop anything: the daemon logs one warning and compacts without a glossary.
 
 ### Notion connector and the canonical-page convention (AGT-395)
 

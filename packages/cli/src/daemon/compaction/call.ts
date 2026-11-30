@@ -18,6 +18,9 @@ import {
   buildCompactionMessages,
 } from './prompt.js';
 import type { NewEntry, CandidateEntry } from './prompt.js';
+import { getConfig } from '../../lib/config.js';
+import { getCompactionGlossaryEntries, type GlossaryEntry } from '../../lib/curation-glossary.js';
+import { daemonLog } from '../log.js';
 
 
 // ---------------------------------------------------------------------------
@@ -140,8 +143,9 @@ async function attemptCompaction(
   client: LlmClient,
   newEntry: NewEntry,
   candidates: CandidateEntry[],
+  glossary: readonly GlossaryEntry[],
 ): Promise<CompactionSuccess | null> {
-  const { messages } = buildCompactionMessages(newEntry, candidates);
+  const { messages } = buildCompactionMessages(newEntry, candidates, glossary);
 
   // strictSchema: this worker treats a malformed response as a bug, not a
   // retry-and-hope — an earlier freeform-JSON iteration failed 100% of shape
@@ -193,6 +197,22 @@ function safeParse(text: string): unknown {
 // ---------------------------------------------------------------------------
 
 /**
+ * Operator glossary for compaction (think-cli#122): `compaction.glossaryPath`,
+ * else `THINK_CURATION_GLOSSARY`. Never throws — a missing or unreadable file
+ * is logged once and compaction runs without it, since the daemon is
+ * unattended. Re-read when the file's mtime or size changes.
+ */
+function resolveCompactionGlossary(): readonly GlossaryEntry[] {
+  let configPath: string | undefined;
+  try {
+    configPath = getConfig().compaction?.glossaryPath;
+  } catch {
+    configPath = undefined;
+  }
+  return getCompactionGlossaryEntries(configPath, (msg) => daemonLog('compaction', msg));
+}
+
+/**
  * Run the compaction call against the Anthropic API.
  *
  * - Enforces LLM consent gate before any network call.
@@ -209,11 +229,12 @@ export async function runCompaction(
   candidates: CandidateEntry[],
 ): Promise<CompactionResult> {
   const client = getDefaultLlmClient(OP_COMPACTION);
+  const glossary = resolveCompactionGlossary();
 
-  const first = await attemptCompaction(client, newEntry, candidates);
+  const first = await attemptCompaction(client, newEntry, candidates, glossary);
   if (first !== null) return first;
 
-  const second = await attemptCompaction(client, newEntry, candidates);
+  const second = await attemptCompaction(client, newEntry, candidates, glossary);
   if (second !== null) return second;
 
   return { status: 'response_invalid' };

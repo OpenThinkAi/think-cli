@@ -50,6 +50,7 @@ import {
   type TerminalEventInput,
 } from '../lib/curator.js';
 import { readGitHubEnvDefaults, resolveCuration } from '../lib/subscription-settings.js';
+import { getServeGlossaryEntries, type GlossaryEntry } from '../lib/curation-glossary.js';
 import {
   writeMemoriesForEvent,
   type WriteMemoriesForEventOptions,
@@ -135,6 +136,12 @@ export interface ProcessTerminalEventOptions {
    * Production callers leave this unset and get `new Date().toISOString()`.
    */
   now?: () => string;
+  /**
+   * Operator glossary entries (think-cli#122). Defaults to the
+   * `THINK_CURATION_GLOSSARY` file, read once at boot and cached. The
+   * curator includes only the entries whose term appears in the event.
+   */
+  glossary?: readonly GlossaryEntry[];
 }
 
 export type ProcessTerminalEventOutcome =
@@ -350,6 +357,7 @@ export async function processTerminalEvent(
     opts.sourceTags ?? (subscription ? [subscription.kind] : undefined);
 
   // Curate.
+  const glossary = opts.glossary ?? getServeGlossaryEntries();
   const curate = opts.curate ?? runTerminalEventCuration;
   const result = await curate({
     event: terminalInput,
@@ -357,6 +365,8 @@ export async function processTerminalEvent(
     sourceTags,
     // Passed only in brief mode so a full-mode call is exactly what it was.
     ...(brief ? { curation } : {}),
+    // Passed only when the operator set a glossary (think-cli#122).
+    ...(glossary.length > 0 ? { glossary } : {}),
   });
 
   // Write to cortex JSONL + notify push-debouncer.

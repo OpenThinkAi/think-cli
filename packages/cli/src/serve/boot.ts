@@ -1,4 +1,5 @@
 import { VAULT_KEY_ENV } from './vault/key.js';
+import { GlossaryError, loadServeGlossary, type ParsedGlossary } from '../lib/curation-glossary.js';
 
 /**
  * Boot-time env validation, extracted from `index.ts` so it can be unit-tested.
@@ -32,6 +33,12 @@ export interface BootConfig {
    * persisted value or auto-generates. AGT-385.
    */
   peerIdOverride: string | undefined;
+  /**
+   * The `THINK_CURATION_GLOSSARY` file, parsed (think-cli#122). `null` when
+   * the variable is unset. Read once here and cached for the curator; a set
+   * path that cannot be read fails the boot.
+   */
+  curationGlossary: ParsedGlossary | null;
 }
 
 export interface BootGuardOptions {
@@ -72,8 +79,21 @@ export function runBootGuards(
   const pollIntervalSeconds = parsePollInterval(env.THINK_POLL_INTERVAL_SECONDS);
   const pollTimeoutMs = parsePollTimeoutMs(env.THINK_POLL_TIMEOUT_SECONDS);
   const peerIdOverride = parsePeerIdOverride(opts.peerIdOverride);
+  const curationGlossary = parseCurationGlossary(env);
 
-  return { port, pollIntervalSeconds, pollTimeoutMs, peerIdOverride };
+  return { port, pollIntervalSeconds, pollTimeoutMs, peerIdOverride, curationGlossary };
+}
+
+// think-cli#122: a set THINK_CURATION_GLOSSARY must be readable. Failing
+// here, with the variable named, beats curating every event without the
+// glossary the operator meant to supply.
+function parseCurationGlossary(env: NodeJS.ProcessEnv): ParsedGlossary | null {
+  try {
+    return loadServeGlossary(env);
+  } catch (err) {
+    if (err instanceof GlossaryError) throw new BootGuardError(err.message);
+    throw err;
+  }
 }
 
 // AGT-385: validate the `--peer-id` flag value at boot rather than at the
