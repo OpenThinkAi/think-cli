@@ -34,6 +34,7 @@ import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
 import { scanUncompacted, isOwnEntry, ownIdentityFromConfig, type OwnIdentity } from '../../lib/compaction-scan.js';
 import { resolveBackfillConfig, type StartupBackfillMode } from '../../lib/compaction-config.js';
+import { appliedTeamSettings } from '../../lib/team-settings.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { searchVectors } from '../../lib/search-vectors.js';
 import { gateSupersedes } from '../../lib/supersession-guard.js';
@@ -741,7 +742,10 @@ export interface BackfillPassOptions {
 /** The pass settings from config: `compaction.startupBackfill` and its cap. */
 export function backfillPassFromConfig(): BackfillPassOptions {
   const config = getConfig();
-  const resolved = resolveBackfillConfig(config.compaction);
+  const resolved = resolveBackfillConfig(
+    config.compaction,
+    appliedTeamSettings()?.settings.compaction?.startupBackfill,
+  );
   return {
     mode: resolved.mode,
     cap: resolved.cap,

@@ -19,6 +19,7 @@
 
 import { fetch as undiciFetch } from 'undici';
 import { getConfig } from '../config.js';
+import { effectiveLlmConfig } from '../team-settings.js';
 import { resolveLocalConfig, resolveRegistry, type ResolvedProvider } from '../llm/router.js';
 import { DEFAULT_TIMEOUT_MS } from '../llm/openai-compatible.js';
 import { result, plural, type CheckResult } from './types.js';
@@ -153,7 +154,7 @@ function configuredProviders(): ResolvedProvider[] {
 /** True when `cortex.llm.fallback` names a provider (not `'skip'`). */
 function configuredFallback(): boolean {
   try {
-    const fallback = getConfig().cortex?.llm?.fallback?.trim();
+    const fallback = effectiveLlmConfig(getConfig().cortex?.llm)?.fallback?.trim();
     return fallback !== undefined && fallback.length > 0 && fallback !== 'skip';
   } catch {
     return false;

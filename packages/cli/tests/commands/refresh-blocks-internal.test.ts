@@ -77,6 +77,12 @@ describe('refresh-blocks-internal', () => {
 
   it('prints an empty result when nothing is registered', async () => {
     await refreshBlocksInternalCommand.parseAsync([], { from: 'user' });
-    expect(JSON.parse(stdoutWrites[0])).toEqual({ refreshed: [], failures: [] });
+    // `team` is what applying the active cortex's team settings did
+    // (think-cli#123): nothing, on a machine with no cortex.
+    expect(JSON.parse(stdoutWrites[0])).toEqual({
+      refreshed: [],
+      failures: [],
+      team: { notes: [], warnings: [] },
+    });
   });
 });

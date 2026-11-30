@@ -150,6 +150,16 @@ describe('resolveBackfillConfig (#121)', () => {
     expect(resolveBackfillConfig({ enabled: true })).toMatchObject({ mode: 'all', cap: 100, problems: [] });
   });
 
+  it('takes a team default only when the local key is absent (#123)', async () => {
+    const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
+    expect(resolveBackfillConfig(undefined, 'own')).toMatchObject({ mode: 'own', problems: [] });
+    expect(resolveBackfillConfig({ startupBackfill: 'all' }, 'off')).toMatchObject({ mode: 'all' });
+    // An invalid local value still fails safe; the team default does not paper over it.
+    const bad = resolveBackfillConfig({ startupBackfill: 'everyone' as never }, 'all');
+    expect(bad.mode).toBe('off');
+    expect(bad.problems).toHaveLength(1);
+  });
+
   it('accepts each valid value', async () => {
     const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
     for (const mode of ['own', 'all', 'off'] as const) {

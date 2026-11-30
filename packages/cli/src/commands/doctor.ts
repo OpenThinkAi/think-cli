@@ -32,6 +32,7 @@ import {
   type DoctorCheckDefinition,
 } from '../lib/doctor/registry.js';
 import type { CheckResult, CheckStatus } from '../lib/doctor/types.js';
+import { acknowledgeForeignGuidance, FOREIGN_GUIDANCE_CHECK_ID } from '../lib/doctor/foreign-guidance.js';
 
 /** Glyph + colour per status, matching the house style used elsewhere. */
 function marker(status: CheckStatus): string {
@@ -70,7 +71,27 @@ export const doctorCommand = new Command('doctor')
   .description('Report this machine\'s think install health, and repair what is safe')
   .option('--json', 'Emit the checks as JSON on stdout (nothing else is printed there)')
   .option('--fix', 'Apply the repairs for fixable checks, then run the checks again')
-  .action(async (options: { json?: boolean; fix?: boolean }) => {
+  .option('--ack <check>', 'Accept what a check reports as intentional. Supported: foreign-guidance')
+  .action(async (options: { json?: boolean; fix?: boolean; ack?: string }) => {
+    if (options.ack !== undefined) {
+      // Only the guidance check has findings that can be right as they are:
+      // text the user wrote on purpose. Everything else is a state to repair.
+      if (options.ack !== FOREIGN_GUIDANCE_CHECK_ID) {
+        console.error(chalk.red(`doctor: --ack supports only ${FOREIGN_GUIDANCE_CHECK_ID}.`));
+        process.exitCode = 1;
+        return;
+      }
+      const acked = acknowledgeForeignGuidance();
+      // stderr, so `--json --ack` still leaves stdout as one JSON document.
+      console.error(
+        chalk.dim(
+          acked.findings === 0
+            ? 'No think guidance outside the managed markers to acknowledge.'
+            : `Acknowledged ${acked.findings} piece${acked.findings === 1 ? '' : 's'} of guidance in ${acked.files} file${acked.files === 1 ? '' : 's'}. The check reports again if that text changes.`,
+        ),
+      );
+    }
+
     const checks: DoctorCheckDefinition[] = doctorChecks();
     let results = await runDoctorChecks(checks);
 

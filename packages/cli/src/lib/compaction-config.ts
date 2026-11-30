@@ -38,11 +38,17 @@ export interface ResolvedBackfillConfig {
   problems: string[];
 }
 
-export function resolveBackfillConfig(compaction: CompactionConfig | undefined): ResolvedBackfillConfig {
+export function resolveBackfillConfig(
+  compaction: CompactionConfig | undefined,
+  teamMode?: StartupBackfillMode,
+): ResolvedBackfillConfig {
   const problems: string[] = [];
   const raw = (compaction ?? {}) as Record<string, unknown>;
 
-  let mode: StartupBackfillMode = DEFAULT_STARTUP_BACKFILL_MODE;
+  // Local config wins; a trusted team document (think-cli#123) supplies the
+  // default only when the local key is absent. An invalid local value still
+  // means off: it is not papered over by the team default.
+  let mode: StartupBackfillMode = teamMode ?? DEFAULT_STARTUP_BACKFILL_MODE;
   const rawMode = raw['startupBackfill'];
   if (rawMode !== undefined) {
     if (typeof rawMode === 'string' && (STARTUP_BACKFILL_MODES as readonly string[]).includes(rawMode)) {

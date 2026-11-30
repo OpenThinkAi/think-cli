@@ -57,6 +57,7 @@ import { pushDebouncer } from './push-debouncer.js';
 import { indexPendingOutboxEntries } from './outbox-index.js';
 import { migrateStrandedEngrams } from '../lib/engram-migration.js';
 import { recordHealAction } from '../lib/heal-summary.js';
+import { runTeamApply } from '../lib/team-apply.js';
 import { sanitizeForLog } from '../lib/sanitize.js';
 import { getCortexDb, listKnownCortexes } from '../db/engrams.js';
 import { backfillActivitySeqIfNeeded } from '../db/activity-seq.js';
@@ -397,6 +398,22 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   } catch (reapErr: unknown) {
     const msg = reapErr instanceof Error ? reapErr.message : String(reapErr);
     writeLine(`launch-agent reap: unexpected error (continuing): ${msg}`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Team settings (think-cli#123) — refresh the applied snapshot from the
+  // active cortex's team document, if this machine trusted it. Reads local
+  // state only (the remote-tracking ref as last fetched; no network), and is
+  // never fatal. Done before the compaction scan below so the startup-backfill
+  // mode it reads is the current one.
+  // ---------------------------------------------------------------------------
+  try {
+    const team = runTeamApply({ channel: 'daemon' });
+    for (const note of team.notes) writeLine(`team-settings: ${note}`);
+    for (const warning of team.warnings) writeLine(`team-settings: ${warning}`);
+  } catch (teamErr: unknown) {
+    const msg = teamErr instanceof Error ? teamErr.message : String(teamErr);
+    writeLine(`team-settings: unexpected error (continuing): ${msg}`);
   }
 
   writeLine(`embed-model: loading ${EMBEDDING_MODEL_NAME}…`);

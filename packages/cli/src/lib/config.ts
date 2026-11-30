@@ -209,6 +209,17 @@ export interface CortexConfig {
    * supersedes `llmProvider` + `local`. See `LlmConfig`.
    */
   llm?: LlmConfig;
+
+  /**
+   * Team settings (think-cli#123). `trusted` lists the cortexes whose team
+   * settings document this machine's user has agreed to apply, via
+   * `think team trust`. `declined` lists the cortexes whose document the user
+   * has dismissed with `think team decline`: not applied, and not mentioned
+   * again until it changes. A cortex in neither list has its document
+   * mentioned once by `think update` and reported by `think doctor`. See
+   * `lib/team-settings.ts`.
+   */
+  team?: { trusted?: string[]; declined?: string[] };
   /**
    * Per-source trust tier policy (AGT-466). Declares a priority-ordered list
    * of `selector → tier` rules that classify every recall entry as one of
@@ -720,6 +731,10 @@ export interface CompactionConfig {
    *          `think compaction backfill`.
    *
    * An unrecognised value is treated as "off" and reported in the daemon log.
+   *
+   * A team settings document can supply a default for this key
+   * (think-cli#123); `resolveBackfillConfig()` in `lib/compaction-config.ts`
+   * takes it as its second argument and applies local-over-team precedence.
    *
    * Default: "all"
    */

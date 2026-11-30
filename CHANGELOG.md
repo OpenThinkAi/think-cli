@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Team settings carried in the cortex (think-cli#123).** A cortex can carry one settings document, `<cortex>/team.json`, so a team no longer needs a per-machine script to keep machines alike. It can set which of each machine's own LLM providers runs which operation (`llm.default`, `llm.operations`, `llm.fallback`, each as a provider kind and model), `compaction.startupBackfill`, a minimum think version, and an optional addendum of agent guidance. `think team init`, `validate` and `publish` write and store it; `think team show` shows it and where each setting on this machine comes from. Carried by the git and fs backends; the hub backend does not carry it. Reference: [`docs/team-settings.md`](docs/team-settings.md).
+- **Applying is opt-in per machine.** Nothing from a team document is applied until that machine runs `think team trust`. `think team decline` records the opposite: not applied, and not mentioned again until the document changes. After that, changes are applied on `think update`, on daemon start and by `think team apply`. Local config overrides the document key for key. The document can only select among providers the machine already defines: it cannot carry a credential, an endpoint, a command, a path or LLM consent, and a document that tries is refused whole. A default that would send an operation off the machine is not applied on a machine that has not granted LLM consent. The minimum version only warns.
+- **Team addendum for the managed block, pinned by hash.** `think team addendum show` prints the guidance text and its full SHA-256, and `think team addendum accept --hash <sha256>` accepts exactly that text: the whole 64-character hash is required and compared against the document as it is at that moment. It is then written, in its own marker pair naming the cortex, into the files that carry think's work-log block, and refreshed by `think update`. A changed addendum is not applied until it is accepted again. `think team addendum remove`, `think team untrust`, `think team decline`, or removing it from the document takes it out and leaves the file as it was.
+- **`think doctor` check `team-settings`.** States, without a warning, that a team document exists and is not applied on this machine, or that it was declined. On a machine that trusted it, names the source of each setting (`from team settings` / `local override`) and warns when a team default is not in force, with the reason, when think is older than the team's minimum, or when an addendum is waiting for acceptance. `--fix` re-runs the apply step; it never trusts a document or accepts an addendum.
+- **`think doctor` check `foreign-guidance`.** Reports think guidance in `CLAUDE.md` / `AGENTS.md` that sits outside think's managed markers and can contradict the managed block: a heading that names think or one of its commands, a "Work Logging" / "Team Context" / "Context Recall" section that mentions a think command, or an instruction to run `think recall`. It reports `file:line` and never edits. Guidance that is there on purpose can be accepted with `think doctor --ack foreign-guidance`; the check then stays quiet about that file until its flagged lines change.
+
+### Security
+
+- `SECURITY.md` gains "Team settings carried in the cortex": who can write the document (anyone with write access to the cortex; there is no owner role), what bounds it, and what the bounds do not cover.
+
+### Not changed
+
+- **Nothing is applied on a machine that does not run `think team trust`.** A cortex with no team document is unaffected. When a cortex does carry a document the machine has not trusted, `think update` and the daemon log mention it once per version of the document, and `think doctor` states it without a warning. `think team decline` silences both until the document changes.
+
 ## [3.6.0] — 2026-11-30
 
 Compaction no longer strands entries when the LLM provider is down or misconfigured

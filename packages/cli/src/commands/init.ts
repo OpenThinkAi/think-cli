@@ -537,5 +537,13 @@ Examples:
       recordBlockWrite(agentsPath, kind, WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
     }
 
+    // A team addendum this machine already accepted (think-cli#123) follows
+    // the work-log block into the files just written. Imported lazily:
+    // team-addendum.ts imports this module's marker constants.
+    const { runTeamApply } = await import('../lib/team-apply.js');
+    if (runTeamApply().addendum.written.length > 0) {
+      console.log(chalk.dim('  Added the accepted team addendum beside it.'));
+    }
+
     console.log(chalk.dim('  Claude Code sessions under this directory will now auto-log with think sync.'));
   });
