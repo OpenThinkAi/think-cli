@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [3.6.0] — 2026-11-30
+
+Compaction no longer strands entries when the LLM provider is down or misconfigured
+(think-cli#120), and a backlog can be worked off deliberately with `think compaction
+backfill` (think-cli#121). Read the behaviour changes below before upgrading a machine
+on a shared cortex.
+
 ### Upgrading — behaviour changes
 
 - **An unreachable compaction provider no longer marks entries permanently skipped (think-cli#120).** While the provider is down (connection refused, DNS failure, 5xx, 429), entries wait with `compaction_status = 'deferred'` and the daemon asks again after 30 seconds, doubling to 15 minutes. Before, every entry written during an outage used up its four retries in about 90 seconds and was skipped for good. **Do:** nothing. Entries skipped by an earlier outage do not come back on their own; run `think compaction retry --dry-run`, then `think compaction retry`.
