@@ -48,15 +48,25 @@ import type { CompactionSuccess, NewEntry } from './call.js';
  *    c. Mark each id in `llmResult.supersedes` with superseded_at / superseded_by
  *       (idempotent — only rows where superseded_at IS NULL are updated).
  *
+ * With `applySupersedes: false` (think-cli#121 review mode) step (c) is
+ * replaced: nothing is hidden. Each proposed id is recorded in
+ * `supersession_proposals` for `think supersession list --proposed`, and the
+ * compacted L1 line is written with an empty `supersedes`, since none has
+ * been applied.
+ *
  * @param rawEntry  The original raw entry that was compacted. Must include `id`.
  * @param llmResult The successful compaction result from `runCompaction`.
  * @param safeCortex Cortex name. Must already be sanitized by the caller.
+ * @returns The compacted entry's id, the ids actually marked superseded, and
+ *          the ids recorded as proposals.
  */
 export async function applyCompaction(
   rawEntry: NewEntry & { id: string },
   llmResult: CompactionSuccess,
   safeCortex: string,
-): Promise<void> {
+  options: { applySupersedes?: boolean } = {},
+): Promise<AppliedCompaction> {
+  const applySupersedes = options.applySupersedes !== false;
   const compactedId = uuidv7();
   const ts = new Date().toISOString();
   const config = getConfig();
@@ -84,7 +94,7 @@ export async function applyCompaction(
     kind: 'memory',
     content: llmResult.compacted_text,
     topics,
-    supersedes: llmResult.supersedes,
+    supersedes: applySupersedes ? llmResult.supersedes : [],
     compacted_from: [rawEntry.id],
     decisions: [],
     source_ids: [],
@@ -103,6 +113,8 @@ export async function applyCompaction(
   // ── Step 3: atomic L2 writes ──────────────────────────────────────────────
   const activitySeq = assignNextSeq(safeCortex);
   const db = getCortexDb(safeCortex);
+  const applied: string[] = [];
+  const proposed: string[] = [];
 
   db.exec('BEGIN');
   try {
@@ -137,14 +149,23 @@ export async function applyCompaction(
     // 3c. Mark superseded entries (prompt-injection guard: only IDs that are
     // in the `supersedes` list returned by the LLM; caller already filtered
     // these against the actual candidate set before passing llmResult in).
-    if (llmResult.supersedes.length > 0) {
+    if (llmResult.supersedes.length > 0 && applySupersedes) {
       const supersededStmt = db.prepare(
         `UPDATE memories
          SET superseded_at = ?, superseded_by = ?
          WHERE id = ? AND superseded_at IS NULL`,
       );
       for (const id of llmResult.supersedes) {
-        supersededStmt.run(ts, compactedId, id);
+        if (Number(supersededStmt.run(ts, compactedId, id).changes) > 0) applied.push(id);
+      }
+    } else if (llmResult.supersedes.length > 0) {
+      const proposeStmt = db.prepare(
+        `INSERT OR IGNORE INTO supersession_proposals (target_id, superseded_by, raw_id, proposed_at)
+         VALUES (?, ?, ?, ?)`,
+      );
+      for (const id of llmResult.supersedes) {
+        proposeStmt.run(id, compactedId, rawEntry.id, ts);
+        proposed.push(id);
       }
     }
 
@@ -164,8 +185,20 @@ export async function applyCompaction(
 
   log(
     `compaction applied (raw=${rawEntry.id}, compacted=${compactedId}, cortex=${safeCortex}): ` +
-    `supersedes=[${llmResult.supersedes.join(', ')}] topics=[${topics.join(', ')}]`,
+    `supersedes=[${applied.join(', ')}]` +
+    (applySupersedes ? '' : ` proposed=[${proposed.join(', ')}] (not applied)`) +
+    ` topics=[${topics.join(', ')}]`,
   );
+
+  return { compactedId, applied, proposed };
+}
+
+export interface AppliedCompaction {
+  compactedId: string;
+  /** Ids this compaction marked superseded (hidden from recall on this machine). */
+  applied: string[];
+  /** Ids recorded as proposals instead, when `applySupersedes` was false. */
+  proposed: string[];
 }
 
 // ---------------------------------------------------------------------------

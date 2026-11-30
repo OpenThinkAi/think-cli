@@ -118,7 +118,7 @@ function getCortexStatus(cortexName: string): CortexStatusEntry {
     const noun = compaction_permanently_skipped === 1 ? 'entry' : 'entries';
     warnings.push(
       `${compaction_permanently_skipped} ${noun} permanently skipped for compaction in cortex ${safeCortex}` +
-      ` — no automatic recovery path is currently available`,
+      ` — re-queue with \`think compaction retry\``,
     );
   }
 

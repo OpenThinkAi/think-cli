@@ -244,8 +244,11 @@ export class OpenAiCompatibleLlmClient implements LlmClient {
             `(HTTP ${res.status}): ${errText.slice(0, 200)}`,
         );
       }
-      throw new Error(
-        `LLM endpoint ${this.baseURL} returned HTTP ${res.status}: ${errText.slice(0, 200)}`,
+      // `status` rides on the error so a caller can tell a server-side failure
+      // (5xx, 429) from a request the server understood and refused.
+      throw Object.assign(
+        new Error(`LLM endpoint ${this.baseURL} returned HTTP ${res.status}: ${errText.slice(0, 200)}`),
+        { status: res.status },
       );
     }
 

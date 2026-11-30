@@ -129,11 +129,23 @@ export class LlmContextOverflowError extends Error {
  * hard or shipping content without consent.
  */
 export class LlmSkippedError extends Error {
-  constructor(message: string) {
+  /**
+   * Why the task was skipped, when the router knows. Callers that keep work
+   * pending use it to tell an outage (`unavailable`: the provider could not be
+   * reached, which says nothing about the task) from a slow provider
+   * (`timeout`), a missing consent or config (`consent`, `config`), and a task
+   * no allowed provider can fit (`too-large`). Absent on skips raised before
+   * this field existed in a code path.
+   */
+  readonly reason?: LlmSkipReason;
+  constructor(message: string, reason?: LlmSkipReason) {
     super(message);
     this.name = 'LlmSkippedError';
+    this.reason = reason;
   }
 }
+
+export type LlmSkipReason = 'unavailable' | 'timeout' | 'consent' | 'config' | 'too-large';
 
 /**
  * Thrown by a local client when its server can't be reached (process down, DNS,

@@ -168,6 +168,16 @@ Default recall output: top-8 entries, **headlines-by-default** (200-char truncat
 
 Default recall surfaces compacted entries; raw entries surface only when no compaction exists for them (in-flight window) or via `--full`.
 
+**What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two things recall uses to hide entries are local L2 state on the peer that compacted: `compaction_links` (hides the raw entry behind its compaction) and `superseded_at` / `superseded_by` (hides the entries the compaction replaced). No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones. The one place a peer does read a pulled `compacted_from` is the backfill scan, which will not compact a raw entry that some peer's compaction already covers.
+
+**Backfill.** Entries that were never compacted (written on a machine with no LLM, or during an outage) are picked up three ways, all through one scan (`lib/compaction-scan.ts`):
+
+- at daemon start, the newest `compaction.startupBackfillCap` (default 100) per cortex. `compaction.startupBackfill` picks whose: `all` (default), `own`, or `off`. An unrecognised value means `off`.
+- on a designated compactor (`compaction.designated: true`), the same pass for every author every `compaction.designatedIntervalMinutes`, skipped while the queue still holds work.
+- by hand with `think compaction backfill`, oldest first, with filters, a limit, a dry run that estimates tokens, and `--no-apply-supersedes`, which records proposed supersessions in the local `supersession_proposals` table instead of applying them.
+
+An entry can only supersede entries with an earlier timestamp. At write time that is always true; the rule exists for backfill, where an old entry is compared against the whole index.
+
 ## Write path (kind=retro and kind=event)
 
 Synchronous: same as memory but `compacted_from: null` permanently. Text never gets rewritten.
@@ -221,6 +231,7 @@ shutdown                             → graceful stop
 - **Pull (polling)**: per cortex; active mode every 5-10s (recent CLI traffic), idle mode every 60-120s
 - **Pull (subscribe)**: WebSocket connection to think-serve proxy for near-realtime notifications; on notify, fetch immediately. Falls back to polling if disconnected.
 - **Compaction**: pulls from in-memory queue, runs prompts, writes results to L1, indexes into L2
+- **Designated compactor** (only with `compaction.designated: true`): every `compaction.designatedIntervalMinutes`, enqueues uncompacted entries by any author, up to the cap
 
 ## Embeddings + vector search
 
@@ -262,9 +273,11 @@ think's current write path is additive, not a hard break from what the pre-daemo
 
 | Failure | Behavior |
 |---|---|
-| Compaction LLM fails | Raw entry remains in L1 as current; queue retries with backoff. After N failures, mark compaction-skipped permanently, log loudly. |
+| Compaction LLM fails on the entry | Raw entry remains in L1 as current. An unusable response (twice) marks the entry `permanently_skipped` with reason `content-fault`. Any other error, including a request timeout, is retried with backoff (1s, 4s, 16s, 64s) and then marked `permanently_skipped` with reason `retries-exhausted`. Both are logged loudly, counted by `think doctor`, and re-queued with `think compaction retry`. |
+| Compaction provider unreachable | Connection refused, DNS failure, 5xx or 429: an outage, not a fault of the entry. The job goes back to the head of the queue with `compaction_status = 'deferred'` and no retry budget is spent. The worker waits 30s, doubling to 15 minutes, and resumes when the provider answers. Nothing is marked skipped. |
+| LLM consent or provider config missing | The entry stays pending (`compaction_status` NULL). Fixing the setting and restarting the daemon picks it up. |
 | Supersession LLM fails | Entry stored; supersession queue retries. After N failures, accept no supersession was computed. |
-| Daemon crashes mid-compaction | Raw is durable; on restart, daemon scans L1 for memory entries with no corresponding compaction — re-queues. |
+| Daemon crashes mid-compaction | Raw is durable. On restart the daemon clears every `queued`, `running` and `deferred` status the old process left (none can belong to a live run), re-queues the entries that were `running` or `deferred`, then scans L1 for raw memory entries that still need compaction and re-queues the newest 100. |
 | Daemon crashes mid-write (after L1, before L2) | L1 durable; daemon catches up L2 by walking entries past last-indexed activity_seq. |
 | Stale socket from prior crash | Connect health-check; if dead, unlink and rebind. |
 | Multiple simultaneous CLI processes | Second connects to existing daemon. No contention. |

@@ -347,6 +347,7 @@ function timeoutSkip(e: LlmTimeoutError): LlmSkippedError {
       '  The server was reachable — this was think giving up waiting, not the server failing.\n' +
       '  Raise "timeoutMs" for this provider (or THINK_LOCAL_TIMEOUT_MS) if the model is simply slow,\n' +
       '  or lower "cortex.curatorPromptCharCap" so each pass has less to chew through.',
+    'timeout',
   );
 }
 
@@ -359,6 +360,7 @@ function unavailableSkip(e: LlmUnavailableError): LlmSkippedError {
     `can't reach your LLM server at ${e.endpoint} — is it running? (e.g. \`localqwen up\`)\n` +
       `  If you don't intend to use it, set "llmProvider": "anthropic" in ${configFilePath()}\n` +
       '  (or remove the cortex.local / cortex.llm block) to curate with Claude instead.',
+    'unavailable',
   );
 }
 
@@ -380,6 +382,7 @@ function egressSkip(p: { name: string; endpoint: string; kind: string }): LlmSki
       `  Grant consent with THINK_LLM_CONSENT=1 (or "cortex.llmConsent": true in ${configFilePath()}),\n` +
       '  or point this operation at an on-device provider. If this endpoint IS on your machine,\n' +
       `  set "cortex.llm.providers.${p.name}.offMachine": false.`,
+    'consent',
   );
 }
 
@@ -418,6 +421,7 @@ export class RegistryLlmClient implements LlmClient {
         `no LLM provider selected for operation "${operation}". Set cortex.llm.default, or ` +
           `cortex.llm.operations["${operation}"], to one of: ` +
           `${[...registry.keys()].join(', ') || '(none configured)'}.`,
+        'config',
       );
     }
 
@@ -428,6 +432,7 @@ export class RegistryLlmClient implements LlmClient {
       throw new LlmSkippedError(
         `provider "${chosen.name}" is missing ${!chosen.endpoint ? 'an endpoint' : 'a model'}. ` +
           'Set both on the provider in cortex.llm.providers.',
+        'config',
       );
     }
 
@@ -478,6 +483,7 @@ export class RegistryLlmClient implements LlmClient {
       throw new LlmSkippedError(
         `${reason}. Fallback "${fb.name}" sends content off this machine and LLM consent has not ` +
           'been granted. Skipping — nothing was sent.',
+        'consent',
       );
     }
     (this.opts.warn ?? defaultWarn)(`[think] ${reason}; falling back to provider "${fb.name}".`);
@@ -533,6 +539,7 @@ export class RouterLlmClient implements LlmClient {
         throw new LlmSkippedError(
           'llmProvider is "local" but no local endpoint/model is configured ' +
             '(set cortex.local.endpoint + cortex.local.model, or THINK_LOCAL_ENDPOINT/MODEL).',
+          'config',
         );
       }
       const est = estimateTokens(req);
@@ -540,6 +547,7 @@ export class RouterLlmClient implements LlmClient {
         throw new LlmSkippedError(
           `task ~${est} tokens exceeds local context budget ${local.ctxBudget} and ` +
             'llmProvider is pinned to "local" (no cloud fallback). Skipping.',
+          'too-large',
         );
       }
       // Pinned local: a runtime overflow is also a skip, not a reroute.
@@ -552,6 +560,7 @@ export class RouterLlmClient implements LlmClient {
           throw new LlmSkippedError(
             'local model rejected the task as too large and llmProvider is pinned ' +
               `to "local" (no cloud fallback). Skipping. (${e.message})`,
+            'too-large',
           );
         }
         throw e;
@@ -607,6 +616,7 @@ export class RouterLlmClient implements LlmClient {
     throw new LlmSkippedError(
       `${reason}, and Anthropic fallback is not available (LLM consent not granted). ` +
         'Skipping — set THINK_LLM_CONSENT=1 (or cortex.llmConsent) to allow the cloud fallback.',
+      'consent',
     );
   }
 }
