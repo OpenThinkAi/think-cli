@@ -48,6 +48,15 @@ export interface MessagesCreateFn {
 }
 
 export interface AnthropicLlmOptions {
+  /**
+   * The model the provider entry names (`cortex.llm.providers.<name>.model`).
+   * When set it is the model every request through this client is sent to: a
+   * request's own `model` is that operation's built-in default and applies
+   * only to a provider that names none. Through 3.8.0 the provider's model
+   * was never passed in, so it was accepted by config and then ignored
+   * (think-cli#127).
+   */
+  model?: string;
   /** Defaults to the gated SDK `query`; tests inject a fake. */
   queryFn?: QueryFn;
   /** Defaults to a real `Anthropic` client bound to the resolved think key. */
@@ -64,6 +73,7 @@ export class AnthropicLlmClient implements LlmClient {
    * one, which is what keeps the Agent SDK path usable with no key at all.
    */
   private messagesCreateCached?: MessagesCreateFn;
+  private readonly providerModel?: string;
 
   /**
    * Back-compat: the original constructor took `queryFn` positionally. Both
@@ -73,6 +83,17 @@ export class AnthropicLlmClient implements LlmClient {
     const o: AnthropicLlmOptions = typeof opts === 'function' ? { queryFn: opts } : opts;
     this.queryFn = o.queryFn ?? query;
     this.messagesCreateOverride = o.messagesCreate;
+    const model = o.model?.trim();
+    this.providerModel = model !== undefined && model.length > 0 ? model : undefined;
+  }
+
+  /**
+   * A model the user set for this one operation, else the provider's model,
+   * else the request's (the operation's built-in default), else ours.
+   */
+  private modelFor(req: LlmRequest): string {
+    if (req.modelPinned && req.model) return req.model;
+    return this.providerModel ?? req.model ?? DEFAULT_MODEL;
   }
 
   async complete(req: LlmRequest): Promise<LlmResponse> {
@@ -93,7 +114,7 @@ export class AnthropicLlmClient implements LlmClient {
       options: {
         systemPrompt: req.system,
         tools: [],
-        model: req.model ?? DEFAULT_MODEL,
+        model: this.modelFor(req),
         persistSession: false,
       },
     })) {
@@ -137,7 +158,7 @@ export class AnthropicLlmClient implements LlmClient {
       this.messagesCreateOverride ??
       (this.messagesCreateCached ??= defaultMessagesCreate());
     const response = await create({
-      model: req.model ?? DEFAULT_MODEL,
+      model: this.modelFor(req),
       max_tokens: req.maxTokens,
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
       system: [systemBlock],

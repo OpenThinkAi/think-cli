@@ -95,6 +95,59 @@ export const ALL_OPERATIONS = [
 ] as const;
 
 /**
+ * The model each operation asks for when its provider names none: on an
+ * `anthropic` provider with no `model`, and in legacy mode. A provider entry
+ * with a `model` overrides it (think-cli#127). One table, so the call sites
+ * and what `think doctor` reports cannot disagree.
+ */
+export const OPERATION_DEFAULT_MODELS = {
+  [OP_TERMINAL_EVENT]: 'claude-sonnet-4-6',
+  [OP_RETRO_DEDUPE]: 'claude-haiku-4-5',
+  [OP_SUMMARY]: 'claude-haiku-4-5',
+  [OP_DASHBOARD]: 'claude-haiku-4-5',
+  [OP_LONG_TERM]: 'claude-sonnet-4-6',
+  [OP_COMPACTION]: 'claude-haiku-4-5',
+  [OP_SUPERSESSION]: 'claude-haiku-4-5',
+} as const;
+
+export type ModelledOperation = keyof typeof OPERATION_DEFAULT_MODELS;
+
+/** What one operation will call, as configured now. */
+export interface OperationTarget {
+  operation: ModelledOperation;
+  /** Registry name, or `anthropic` when no registry is configured. Null when nothing is selected. */
+  provider: string | null;
+  kind: 'openai' | 'anthropic' | null;
+  /** The model id that will be sent; empty when an openai provider names none. */
+  model: string;
+  /** Whether `model` comes from the provider entry or is the operation's built-in default. */
+  modelSource: 'provider' | 'built-in';
+}
+
+/**
+ * Resolve the provider and model one operation will call. Pass the effective
+ * `cortex.llm` (team defaults already applied). Display only: it selects the
+ * same way `getDefaultLlmClient` does but builds no client and sends nothing.
+ */
+export function describeOperationTarget(
+  operation: ModelledOperation,
+  llm: LlmConfig | undefined,
+): OperationTarget {
+  const builtIn = OPERATION_DEFAULT_MODELS[operation];
+  const registry = resolveRegistry(llm);
+  if (registry.size === 0) {
+    return { operation, provider: 'anthropic', kind: 'anthropic', model: builtIn, modelSource: 'built-in' };
+  }
+  const name = selectProviderName(operation, llm, registry, () => {});
+  const chosen = name ? registry.get(name) : undefined;
+  if (!chosen) return { operation, provider: null, kind: null, model: '', modelSource: 'built-in' };
+  if (chosen.model.length > 0 || chosen.kind === 'openai') {
+    return { operation, provider: chosen.name, kind: chosen.kind, model: chosen.model, modelSource: 'provider' };
+  }
+  return { operation, provider: chosen.name, kind: chosen.kind, model: builtIn, modelSource: 'built-in' };
+}
+
+/**
  * The operations the pre-registry config (`cortex.local` / `llmProvider`) is
  * allowed to route. Exactly what it routed before per-operation selection
  * existed: the curation pass and its tier-B sibling, which is part of the same
@@ -262,7 +315,7 @@ export function resetOperationKeyWarnings(): void {
 
 /** Instantiate the transport for a resolved provider. */
 export function buildClient(p: ResolvedProvider): LlmClient {
-  if (p.kind === 'anthropic') return new AnthropicLlmClient();
+  if (p.kind === 'anthropic') return new AnthropicLlmClient({ model: p.model });
   return new OpenAiCompatibleLlmClient({
     endpoint: p.endpoint,
     model: p.model,

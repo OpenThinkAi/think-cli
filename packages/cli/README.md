@@ -230,6 +230,13 @@ With no configuration, everything runs on Anthropic.
 }
 ```
 
+An `anthropic` provider's `model` is the model every operation routed to it calls,
+whether it is routed there by name, by `default` or as the `fallback`. Leave `model`
+out and each operation uses its own built-in model: `claude-haiku-4-5` for
+`compaction`, `supersession`, `retro-dedupe`, `summary` and `dashboard`,
+`claude-sonnet-4-6` for `terminal-event` and `long-term`. `think doctor` prints the
+model each operation will call.
+
 Operations you can assign: `compaction`, `supersession`, `terminal-event`,
 `retro-dedupe`, `summary`, `dashboard`, `long-term`. Anything unassigned uses
 `default`. The names `curation`, `event-detection` and `episode` are still

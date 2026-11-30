@@ -47,11 +47,20 @@ export interface LlmRequest {
   /** Structured-output hint — see `LlmJsonSchema`. */
   schema?: LlmJsonSchema;
   /**
-   * Preferred model id. The Anthropic client uses it; the OpenAI-compatible
-   * client ignores it in favour of its configured model (the endpoint serves
-   * one id).
+   * The operation's built-in model id, used when the provider names none. A
+   * provider entry with a `model` wins on both transports: the Anthropic
+   * client sends the provider's model when it has one, and the
+   * OpenAI-compatible client always sends its configured model (the endpoint
+   * serves one id).
    */
   model?: string;
+  /**
+   * True when `model` is the user's own setting for this operation (for
+   * example `dashboard.digest.model`) and not the built-in default. The
+   * Anthropic client then sends it even to a provider that names a model:
+   * the per-operation setting is the more specific of the two.
+   */
+  modelPinned?: boolean;
   /**
    * Demand SERVER-SIDE enforcement of `schema`, not just a prompt instruction.
    *

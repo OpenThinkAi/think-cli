@@ -23,7 +23,13 @@ import {
   RETRY_MAX_LIMIT,
 } from '../../lib/compaction-filters.js';
 import { isOwnEntry, ownIdentityFromConfig, scanUncompacted } from '../../lib/compaction-scan.js';
-import { resolveRegistry, selectProviderName, type CortexConfigSlice } from '../../lib/llm/router.js';
+import {
+  OP_COMPACTION,
+  describeOperationTarget,
+  resolveRegistry,
+  type CortexConfigSlice,
+} from '../../lib/llm/router.js';
+import { effectiveLlmConfig } from '../../lib/team-settings.js';
 import { getIndexDbPath, sanitizeName } from '../../lib/paths.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { daemonLog } from '../log.js';
@@ -211,14 +217,13 @@ export interface CompactionBackfillPlan {
 /** The provider the compaction operation resolves to, for display only. */
 function describeCompactionProvider(): string {
   const cfg = getConfig().cortex as CortexConfigSlice | undefined;
-  const registry = resolveRegistry(cfg?.llm);
-  if (registry.size === 0) return 'anthropic (claude-haiku-4-5)';
-  const name = selectProviderName('compaction', cfg?.llm, registry, () => {});
-  const chosen = name ? registry.get(name) : undefined;
-  if (!chosen) return 'none selected (set cortex.llm.default or cortex.llm.operations.compaction)';
-  // On an Anthropic provider compaction pins its own model.
-  const model = chosen.kind === 'anthropic' ? 'claude-haiku-4-5' : chosen.model || 'no model set';
-  return `${chosen.name} (${chosen.kind}, ${model})`;
+  // The same effective config the call resolves through, team defaults included.
+  const target = describeOperationTarget(OP_COMPACTION, effectiveLlmConfig(cfg?.llm));
+  if (target.provider === null) return 'none selected (set cortex.llm.default or cortex.llm.operations.compaction)';
+  if (target.provider === 'anthropic' && target.modelSource === 'built-in' && resolveRegistry(cfg?.llm).size === 0) {
+    return `anthropic (${target.model})`;
+  }
+  return `${target.provider} (${target.kind}, ${target.model || 'no model set'})`;
 }
 
 /**

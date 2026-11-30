@@ -17,7 +17,7 @@ import {
   type LlmClient,
   type LlmJsonSchema,
 } from '../../lib/llm/client.js';
-import { getDefaultLlmClient, OP_COMPACTION } from '../../lib/llm/router.js';
+import { getDefaultLlmClient, OPERATION_DEFAULT_MODELS, OP_COMPACTION } from '../../lib/llm/router.js';
 import {
   COMPACTION_SYSTEM_PROMPT,
   buildCompactionMessages,
@@ -67,7 +67,7 @@ export type CompactionResult = CompactionSuccess | CompactionResponseInvalid;
 // forced tool_use with a server-validated input_schema so structural conformance
 // is no longer the model's job. validateShape() remains as a belt-and-braces
 // check for business rules (non-empty compacted_text, non-empty topics).
-const MODEL = 'claude-haiku-4-5';
+const MODEL = OPERATION_DEFAULT_MODELS[OP_COMPACTION];
 /** The most output tokens one compaction call may produce. */
 export const COMPACTION_MAX_OUTPUT_TOKENS = 600;
 const TEMPERATURE = 0.2;

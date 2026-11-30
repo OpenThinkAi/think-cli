@@ -5,7 +5,7 @@ import { wrapData } from './sanitize.js';
 import { formatGlossaryBlock, matchGlossary, type GlossaryEntry } from './curation-glossary.js';
 import { clampToSingleLine } from './subscription-settings.js';
 import type { LlmClient, LlmJsonSchema } from './llm/client.js';
-import { getDefaultLlmClient, OP_TERMINAL_EVENT } from './llm/router.js';
+import { getDefaultLlmClient, OPERATION_DEFAULT_MODELS, OP_TERMINAL_EVENT } from './llm/router.js';
 
 // L1 entry kind discriminator (think-v3). v2 entries omit `kind` on the wire;
 // the parser defaults missing values to 'memory' so legacy JSONL keeps loading.
@@ -387,7 +387,7 @@ function validateTerminalEventResult(raw: unknown): TerminalEventCurationResult 
   return { memories };
 }
 
-const TERMINAL_EVENT_MODEL = 'claude-sonnet-4-6';
+const TERMINAL_EVENT_MODEL = OPERATION_DEFAULT_MODELS[OP_TERMINAL_EVENT];
 
 /**
  * Output shape for terminal-event curation, mirroring

@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { getDefaultLlmClient, OP_LONG_TERM } from '../lib/llm/router.js';
+import { getDefaultLlmClient, OPERATION_DEFAULT_MODELS, OP_LONG_TERM } from '../lib/llm/router.js';
 import { getConfig } from '../lib/config.js';
 import { getMemories } from '../db/memory-queries.js';
 import {
@@ -127,7 +127,7 @@ async function runBackfillBatch(
     system: BACKFILL_SYSTEM_PROMPT,
     messages: [{ role: 'user', content: userMessage }],
     maxTokens: 8192,
-    model: 'claude-sonnet-4-6',
+    model: OPERATION_DEFAULT_MODELS[OP_LONG_TERM],
   });
   const result = response.text;
 

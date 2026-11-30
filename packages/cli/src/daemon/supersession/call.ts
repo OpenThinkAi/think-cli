@@ -18,7 +18,7 @@ import {
   type LlmJsonSchema,
   type LlmResponse,
 } from '../../lib/llm/client.js';
-import { getDefaultLlmClient, OP_SUPERSESSION } from '../../lib/llm/router.js';
+import { getDefaultLlmClient, OPERATION_DEFAULT_MODELS, OP_SUPERSESSION } from '../../lib/llm/router.js';
 import {
   SUPERSESSION_SYSTEM_PROMPT,
   buildSupersessionMessages,
@@ -57,7 +57,7 @@ export interface SupersessionResult {
 // Constants
 // ---------------------------------------------------------------------------
 
-const MODEL = 'claude-haiku-4-5';
+const MODEL = OPERATION_DEFAULT_MODELS[OP_SUPERSESSION];
 const MAX_TOKENS = 300;
 const TEMPERATURE = 0.1;
 
