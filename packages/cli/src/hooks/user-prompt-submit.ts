@@ -9,8 +9,13 @@
  *
  * Protocol ref: Claude Code hook protocol (UserPromptSubmit shape).
  *
- * Input (stdin, JSON):
- *   { user_prompt: string; cwd: string; session_id: string }
+ * Input (stdin, JSON), as Claude Code sends it:
+ *   { hook_event_name: "UserPromptSubmit"; prompt: string; session_id: string;
+ *     transcript_path: string; cwd: string }
+ *
+ * The prompt is read from `prompt`. `user_prompt` is accepted as a fallback
+ * only because this hook read that name through 3.3.0 — Claude Code has never
+ * sent it, so the hook returned `{}` on every real prompt (think-cli#118).
  *
  * Output (stdout, JSON):
  *   { hookSpecificOutput: { hookEventName: "UserPromptSubmit"; additionalContext: string } }
@@ -121,17 +126,25 @@ export function writeEmpty(out?: NodeJS.WritableStream): void {
 // Context builder
 // ---------------------------------------------------------------------------
 
+/** An ISO-8601 timestamp's leading `YYYY-MM-DD`. */
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
+
 /**
  * Format recall entries into a compact markdown block suitable for injection
- * into the agent's context window.
+ * into the agent's context window. Each line is `- <date> [<cortex>] <content>`;
+ * the date is the entry's own timestamp (UTC day) and is left out when the
+ * entry has no parseable one.
  */
 export function buildAdditionalContext(entries: RecallEntry[]): string {
   if (entries.length === 0) return '';
 
   const lines = entries.map((e) => {
+    // The entry's date lets the agent weigh an old entry against a newer one
+    // on the same topic; without it every injected line looks equally current.
+    const date = typeof e.ts === 'string' && ISO_DATE_PREFIX.test(e.ts) ? `${e.ts.slice(0, 10)} ` : '';
     const cortexTag = e.cortex ? `[${e.cortex}] ` : '';
     const body = (e.content ?? '').slice(0, MAX_ENTRY_CHARS);
-    return `- ${cortexTag}${body}`;
+    return `- ${date}${cortexTag}${body}`;
   });
 
   return `Relevant context from think (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}):\n${lines.join('\n')}`;
@@ -156,7 +169,7 @@ export async function main(
   try {
     const raw = await readStdin(stdin);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const prompt = parsed['user_prompt'];
+    const prompt = typeof parsed['prompt'] === 'string' ? parsed['prompt'] : parsed['user_prompt'];
     if (typeof prompt !== 'string' || prompt.trim().length === 0) {
       writeEmpty(stdout);
       return;

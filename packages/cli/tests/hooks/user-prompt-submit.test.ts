@@ -62,10 +62,10 @@ import type { RecallEntry } from '../../src/daemon/recall.js';
 // ---------------------------------------------------------------------------
 
 /** Build a minimal RecallEntry for tests. */
-function makeEntry(content: string, cortex: string): RecallEntry {
+function makeEntry(content: string, cortex: string, ts = '2026-11-19T12:00:00.000Z'): RecallEntry {
   return {
     id: 'test-id',
-    ts: new Date().toISOString(),
+    ts,
     kind: null,
     content,
     topics: [],
@@ -134,7 +134,7 @@ describe('buildAdditionalContext', () => {
   it('formats a single entry with plural-aware label', () => {
     const entries = [makeEntry('apple orchards in the mountains', 'personal')];
     expect(buildAdditionalContext(entries)).toBe(
-      'Relevant context from think (1 entry):\n- [personal] apple orchards in the mountains',
+      'Relevant context from think (1 entry):\n- 2026-11-19 [personal] apple orchards in the mountains',
     );
   });
 
@@ -146,15 +146,29 @@ describe('buildAdditionalContext', () => {
     ];
     const ctx = buildAdditionalContext(entries);
     expect(ctx).toMatch(/^Relevant context from think \(3 entries\):/);
-    expect(ctx).toContain('- [personal] apple orchards in the mountains');
-    expect(ctx).toContain('- [work] blue ocean waves at sunset');
-    expect(ctx).toContain('- [personal] cherry blossoms in spring');
+    expect(ctx).toContain('- 2026-11-19 [personal] apple orchards in the mountains');
+    expect(ctx).toContain('- 2026-11-19 [work] blue ocean waves at sunset');
+    expect(ctx).toContain('- 2026-11-19 [personal] cherry blossoms in spring');
   });
 
   it('omits cortex tag when cortex is empty string', () => {
     const ctx = buildAdditionalContext([makeEntry('some content', '')]);
-    expect(ctx).toContain('- some content');
+    expect(ctx).toContain('- 2026-11-19 some content');
     expect(ctx).not.toContain('[');
+  });
+
+  it('puts each entry\'s own date on its line', () => {
+    const ctx = buildAdditionalContext([
+      makeEntry('the old decision', 'work', '2026-03-02T08:15:00.000Z'),
+      makeEntry('the newer decision', 'work', '2026-11-28T23:59:59.000Z'),
+    ]);
+    expect(ctx).toContain('- 2026-03-02 [work] the old decision');
+    expect(ctx).toContain('- 2026-11-28 [work] the newer decision');
+  });
+
+  it('omits the date when the entry has no parseable timestamp', () => {
+    const ctx = buildAdditionalContext([makeEntry('undated content', 'work', '')]);
+    expect(ctx).toContain('- [work] undated content');
   });
 
   it('handles RECALL_LIMIT entries (5)', () => {
@@ -220,7 +234,11 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockConnect.mockReset();
   });
 
-  it('happy path: emits hookSpecificOutput.additionalContext for valid prompt + recall entries', async () => {
+  // The payload here is the shape Claude Code documents for UserPromptSubmit
+  // (hook_event_name, prompt, session_id, transcript_path, cwd). Through 3.3.0
+  // these tests fed `user_prompt`, the same wrong name the hook read, so they
+  // passed while the hook returned {} on every real prompt (think-cli#118).
+  it('happy path: emits hookSpecificOutput.additionalContext for a Claude Code payload + recall entries', async () => {
     const entries: RecallEntry[] = [
       makeEntry('apple orchards in the mountains', 'personal'),
       makeEntry('blue ocean waves at sunset', 'work'),
@@ -229,9 +247,11 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
 
     const parsed = await runHook({
-      user_prompt: 'what project should I work on today?',
-      cwd: '/home/user',
+      hook_event_name: 'UserPromptSubmit',
+      prompt: 'what project should I work on today?',
       session_id: 'sess-abc',
+      transcript_path: '/home/user/.claude/projects/x/sess-abc.jsonl',
+      cwd: '/home/user',
     }) as Record<string, unknown>;
 
     const hookOutput = (parsed as { hookSpecificOutput: { hookEventName: string; additionalContext: string } }).hookSpecificOutput;
@@ -240,10 +260,10 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
       /^Relevant context from think \(2 entries\):/,
     );
     expect(hookOutput.additionalContext).toContain(
-      '- [personal] apple orchards in the mountains',
+      '- 2026-11-19 [personal] apple orchards in the mountains',
     );
     expect(hookOutput.additionalContext).toContain(
-      '- [work] blue ocean waves at sunset',
+      '- 2026-11-19 [work] blue ocean waves at sunset',
     );
   });
 
@@ -251,7 +271,7 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockCall.mockResolvedValue([]);
     mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
 
-    const parsed = await runHook({ user_prompt: 'what is the status of the project?', cwd: '/', session_id: 's1' });
+    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'what is the status of the project?', cwd: '/', session_id: 's1' });
     expect(parsed).toEqual({});
   });
 
@@ -259,7 +279,7 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     const { DaemonUnavailableError } = await import('../../src/lib/daemon-client.js');
     mockConnect.mockRejectedValue(new DaemonUnavailableError('daemon not running', '/tmp/daemon.log'));
 
-    const parsed = await runHook({ user_prompt: 'show me all recent memories please', cwd: '/', session_id: 's2' });
+    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'show me all recent memories please', cwd: '/', session_id: 's2' });
     expect(parsed).toEqual({});
     expect(mockCall).not.toHaveBeenCalled();
   });
@@ -268,7 +288,7 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockCall.mockRejectedValue(new Error('timeout'));
     mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
 
-    const parsed = await runHook({ user_prompt: 'what was decided in the last meeting?', cwd: '/', session_id: 's3' });
+    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'what was decided in the last meeting?', cwd: '/', session_id: 's3' });
     expect(parsed).toEqual({});
     // close must still be called even on RPC error
     expect(mockClose).toHaveBeenCalled();
@@ -280,7 +300,25 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     expect(mockConnect).not.toHaveBeenCalled();
   });
 
-  it('emits empty object when user_prompt is missing', async () => {
+  it('still reads the legacy user_prompt field when prompt is absent', async () => {
+    mockCall.mockResolvedValue([makeEntry('cherry blossoms in spring', 'personal')]);
+    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+
+    const parsed = await runHook({ user_prompt: 'anything worth recalling today?', session_id: 's8' }) as {
+      hookSpecificOutput: { additionalContext: string };
+    };
+    expect(parsed.hookSpecificOutput.additionalContext).toContain('cherry blossoms in spring');
+  });
+
+  it('prefers prompt over user_prompt when both are present', async () => {
+    mockCall.mockResolvedValue([]);
+    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+
+    await runHook({ prompt: 'the real prompt from Claude Code', user_prompt: 'a stale legacy value', session_id: 's9' });
+    expect(mockCall.mock.calls[0][1]).toMatchObject({ query: 'the real prompt from Claude Code' });
+  });
+
+  it('emits empty object when the prompt is missing', async () => {
     const parsed = await runHook({ cwd: '/', session_id: 's4' });
     expect(parsed).toEqual({});
     expect(mockConnect).not.toHaveBeenCalled();
@@ -288,7 +326,7 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
 
   it('emits empty object for short prompts below MIN_PROMPT_LENGTH', async () => {
     // 'ok' is only 2 chars — below the 10-char threshold
-    const parsed = await runHook({ user_prompt: 'ok', cwd: '/', session_id: 's5' });
+    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'ok', cwd: '/', session_id: 's5' });
     expect(parsed).toEqual({});
     expect(mockConnect).not.toHaveBeenCalled();
   });
@@ -299,7 +337,7 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockCall.mockResolvedValue([]);
     mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
 
-    const parsed = await runHook({ user_prompt: prompt, cwd: '/', session_id: 's6' });
+    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: prompt, cwd: '/', session_id: 's6' });
     expect(parsed).toEqual({});
     // connectDaemon was called — prompt was long enough to trigger RPC
     expect(mockConnect).toHaveBeenCalled();
@@ -310,7 +348,7 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockCall.mockResolvedValue(entries);
     mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
 
-    await runHook({ user_prompt: 'anything worth recalling today?', cwd: '/', session_id: 's7' });
+    await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'anything worth recalling today?', cwd: '/', session_id: 's7' });
 
     expect(mockCall).toHaveBeenCalledWith(
       'recall',
