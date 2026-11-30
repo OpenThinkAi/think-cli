@@ -27,6 +27,8 @@ import { COMPACTION_BACKLOG_CHECK_ID } from '../../../src/lib/doctor/compaction-
 import { THINK_HOMES_CHECK_ID } from '../../../src/lib/doctor/think-homes.js';
 import { SALVAGE_COMMIT_CHECK_ID } from '../../../src/lib/doctor/salvage-commit.js';
 import { RETIRED_VOCABULARY_CHECK_ID } from '../../../src/lib/doctor/retired-vocabulary.js';
+import { TEAM_SETTINGS_CHECK_ID } from '../../../src/lib/doctor/team-settings.js';
+import { FOREIGN_GUIDANCE_CHECK_ID } from '../../../src/lib/doctor/foreign-guidance.js';
 
 function fakeCheck(
   id: string,
@@ -54,6 +56,8 @@ describe('doctorChecks (AGT-1308 AC1)', () => {
       THINK_HOMES_CHECK_ID,
       SALVAGE_COMMIT_CHECK_ID,
       RETIRED_VOCABULARY_CHECK_ID,
+      TEAM_SETTINGS_CHECK_ID,
+      FOREIGN_GUIDANCE_CHECK_ID,
     ]);
   });
 
@@ -69,6 +73,9 @@ describe('doctorChecks (AGT-1308 AC1)', () => {
       // AGT-1310. The only repair self-heal does not also run — resetting a
       // branch to origin is not something to do unprompted on daemon start.
       SALVAGE_COMMIT_CHECK_ID,
+      // think-cli#123. Re-runs the apply step `think update` and daemon start
+      // run; it never trusts a document or accepts an addendum.
+      TEAM_SETTINGS_CHECK_ID,
     ]);
   });
 });

@@ -34,6 +34,7 @@ import { mcpCommand } from './commands/mcp.js';
 import { usageCommand } from './commands/usage.js';
 import { dashboardCommand } from './commands/dashboard.js';
 import { doctorCommand } from './commands/doctor.js';
+import { teamCommand } from './commands/team.js';
 import { refreshBlocksInternalCommand } from './commands/refresh-blocks-internal.js';
 import { curateCommand, monitorCommand, curatorCommand, migrateDataCommand, logCommand } from './commands/removed-commands.js';
 import { reportPendingHeal } from './lib/heal-summary.js';
@@ -90,6 +91,7 @@ export function buildProgram(): Command {
   program.addCommand(usageCommand);
   program.addCommand(dashboardCommand);
   program.addCommand(doctorCommand);
+  program.addCommand(teamCommand);
   // Plumbing for `think update` (AGT-1306) — never user-facing, so hidden from
   // --help. See commands/refresh-blocks-internal.ts.
   program.addCommand(refreshBlocksInternalCommand, { hidden: true });

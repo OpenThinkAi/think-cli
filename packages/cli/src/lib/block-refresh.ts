@@ -158,6 +158,15 @@ export function refreshRegisteredBlocks(options: RefreshBlocksOptions = {}): Blo
   return { refreshed, failures };
 }
 
+/** The `team` field of the child's JSON, kept only when it has the expected shape. */
+function readTeamField(value: unknown): { notes: string[]; warnings: string[] } | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { notes, warnings } = value as { notes?: unknown; warnings?: unknown };
+  const strings = (list: unknown): string[] =>
+    Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
+  return { notes: strings(notes), warnings: strings(warnings) };
+}
+
 /** Exec seam for tests; production default is execFileSync. Returns stdout. */
 export type SpawnFn = (file: string, args: string[]) => string;
 
@@ -167,6 +176,11 @@ export interface BlockRefreshViaBinResult {
   failures: BlockRefreshFailure[];
   /** Set when ok=false — spawn failed, or its stdout wasn't parseable JSON. */
   error?: string;
+  /**
+   * What applying the active cortex's team settings did (think-cli#123).
+   * Absent when the installed build predates team settings.
+   */
+  team?: { notes: string[]; warnings: string[] };
 }
 
 /**
@@ -186,8 +200,8 @@ export function refreshBlocksViaBin(pkgRoot: string, spawn?: SpawnFn): BlockRefr
   }));
   try {
     const stdout = run(process.execPath, [bin, 'refresh-blocks-internal']);
-    const parsed = JSON.parse(stdout) as BlockRefreshResult;
-    return { ok: true, refreshed: parsed.refreshed, failures: parsed.failures };
+    const parsed = JSON.parse(stdout) as BlockRefreshResult & { team?: unknown };
+    return { ok: true, refreshed: parsed.refreshed, failures: parsed.failures, team: readTeamField(parsed.team) };
   } catch (err) {
     return {
       ok: false,

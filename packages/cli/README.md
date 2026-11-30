@@ -145,6 +145,18 @@ think supersession apply --all                         # or: apply <id>, discard
 
 `think compaction retry` re-queues entries compaction gave up on, and `think doctor` shows how many of each there are.
 
+#### Team settings
+
+A shared cortex can carry one settings document, so a team does not need its own install script to keep machines alike. It can set which of each machine's own LLM providers runs which operation, the startup-backfill mode, a minimum think version, and an optional addendum of agent guidance.
+
+```bash
+think team init team.json && think team publish team.json   # whoever maintains it
+think team show                                             # on each machine: read it
+think team trust                                            # then apply it there
+```
+
+Nothing is applied on a machine until it runs `think team trust`. After that, changes arrive on `think update` and daemon start. Local config overrides the document key for key, and the document can never carry a credential, an endpoint or LLM consent. The addendum has a second gate: `think team addendum accept` pins its exact text, and a changed addendum waits for a new acceptance. Anyone who can write to the cortex can publish the document; there is no separate owner role. Carried by the git and fs backends, not by the hub backend. Reference: [docs/team-settings.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/team-settings.md).
+
 > **A note on terminology.** Some CLI output (`Created cortex: foo (local + remote)`, `think cortex list`) uses "remote" as a generic label for whichever backend you configured. With `--fs` the "remote" is your folder; with a git URL it's the git remote.
 
 ### Privacy
@@ -175,6 +187,8 @@ think init --list                          # every file that currently has a man
 ```
 
 There is one template. think records every file it wrote a block into, so `think update` can refresh all of them and `think doctor` can enumerate them.
+
+A team can add its own guidance beside the block without a wrapper script: see [Team settings](#team-settings). `think doctor` reports think guidance that sits outside the managed markers, which is usually what a wrapper script left behind.
 
 ## Choosing which model runs what
 
@@ -351,9 +365,9 @@ think doctor --fix     # apply the safe repairs, then re-run the checks
 think doctor --json    # one JSON document on stdout, each check with a stable id
 ```
 
-Checks: stale LaunchAgents · managed blocks out of date · rows still waiting to be migrated · `~/.think/repo` index stale against HEAD · daemon running a different build than the one installed · configured LLM providers reachable · compaction backlog per cortex (entries permanently skipped, stuck running, deferred, never compacted) · Claude Code hook and MCP server registered and pointing at the installed build · more than one `THINK_HOME` present · a cortex branch carrying a bad salvage commit · retired vocabulary in instruction files think does not manage.
+Checks: stale LaunchAgents · managed blocks out of date · rows still waiting to be migrated · `~/.think/repo` index stale against HEAD · daemon running a different build than the one installed · configured LLM providers reachable · compaction backlog per cortex (entries permanently skipped, stuck running, deferred, never compacted) · Claude Code hook and MCP server registered and pointing at the installed build · more than one `THINK_HOME` present · a cortex branch carrying a bad salvage commit · retired vocabulary in instruction files think does not manage · the cortex's [team settings](https://github.com/OpenThinkAi/think-cli/blob/main/docs/team-settings.md): whether this machine applies them, and where each setting comes from · think guidance in `CLAUDE.md` / `AGENTS.md` outside the managed markers.
 
-Every repair `--fix` applies is a function self-heal already calls, and none of them edits outside a managed marker pair. The vocabulary check never edits anything — it reports file:line and leaves the wording to you. Exit code is 0 when nothing failed; a warning does not fail the exit code, so a setup script can gate on it.
+Every repair `--fix` applies is a function self-heal already calls, and none of them edits outside a managed marker pair. The vocabulary and guidance checks never edit anything — they report file:line and leave the wording to you. `--fix` never trusts a team settings document or accepts a team addendum; those stay explicit commands. Exit code is 0 when nothing failed; a warning does not fail the exit code, so a setup script can gate on it.
 
 ## All commands
 
@@ -446,6 +460,18 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think retro-usage` |  | Open a report of how your retros surface in recall/brief |
 | `think dashboard` |  | Open a status dashboard (today's work) with an AI prompt box |
 | `think doctor` |  | Report this machine's think install health, and repair what is safe |
+| `think team` |  | Team settings carried in the cortex, applied per machine on opt-in |
+| `think team init` | `[file]` | Write a starter team settings document to a local file |
+| `think team validate` | `<file>` | Check a team settings document before publishing it |
+| `think team publish` | `<file>` | Store a team settings document in the active cortex |
+| `think team show` |  | Show the cortex team settings and what applies on this machine |
+| `think team trust` |  | Apply the active cortex team settings on this machine |
+| `think team untrust` |  | Stop applying the active cortex team settings on this machine |
+| `think team apply` |  | Re-read the cortex team settings and apply them now |
+| `think team addendum` |  | Team-supplied agent guidance: view it, accept it or remove it |
+| `think team addendum show` |  | Show the team addendum and whether this machine accepted it |
+| `think team addendum accept` |  | Accept the team addendum shown by `think team addendum show` |
+| `think team addendum remove` |  | Remove the team addendum from this machine |
 <!-- commands:end -->
 
 ## `think serve` — proxy for external event sources

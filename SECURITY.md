@@ -116,6 +116,24 @@ We defend against this with two layers:
 
 Neither layer defends against an attacker who has full write access to your home directory — at that point they could install a trojaned `think` binary directly. The layered validation exists to make less-privileged compromises (a tutorial with a malicious "paste this command" step, a stale onboarding link) unexploitable.
 
+### Team settings carried in the cortex
+
+A cortex can carry a team settings document (`<cortex>/team.json`; see [`docs/team-settings.md`](docs/team-settings.md)). It is written by whoever can write to the cortex's storage: the git remote, or the shared folder of an fs-backed cortex. think has no owner role and enforces none, and a compromised peer has the same write access as everyone else. The document is therefore untrusted input that asks to change how other machines behave, and it is bounded as follows.
+
+- **Opt-in per machine.** Nothing from the document is applied until that machine's user runs `think team trust` for that cortex (`cortex.team.trusted` in local config). Until then `think doctor` reports that a document exists and is not applied. Trust is not pinned to the document's content: later changes within the limits below apply without asking again, which is the point of the feature.
+- **Allow-list schema.** Only these are read: a minimum think version, LLM routing defaults (`default`, `operations`, `fallback`), `compaction.startupBackfill`, and an addendum. Unknown keys are ignored and reported. A key that names a credential, an endpoint, a command, a path or consent, anywhere in the document, refuses the whole document, as does any invalid value. The document is capped at 32 KiB.
+- **It selects providers; it cannot define one.** A routing default is a `{ kind, model }` pair that resolves to a provider the machine already defines in its own `cortex.llm.providers`. The endpoint, the key and the `offMachine` flag always come from local config. A document-chosen endpoint would let its writer receive every memory an operation sends, so there is no way to express one.
+- **Consent stays local.** The document cannot grant LLM consent. A default that would route an operation to an off-machine provider is not applied on a machine that has not consented, and `think doctor` says so.
+- **Local wins.** A team value is a default; the same key in local config overrides it.
+- **The minimum version only warns.** Nothing is installed or blocked.
+- **The addendum is pinned by hash.** Addendum text is written into `CLAUDE.md` / `AGENTS.md`, where agents treat it as instructions, so it needs a second, separate acceptance: `think team addendum accept --hash <sha256>` accepts exactly the text shown by `think team addendum show`. A changed addendum is not applied until it is accepted again; the earlier accepted text stays. It is limited to 4,000 characters, may not contain HTML comments or invisible direction characters, sits in its own labelled marker pair that names the cortex, and is written only to files that already carry think's work-log block.
+
+What this does not defend against:
+
+- **A trusted document can still make things worse within its limits.** Its writer can move an operation between the providers a machine has defined (for example from an on-device model to a hosted one the machine has already consented to), set startup backfill to `all` or `off`, or point everything at `skip`. Pin a key locally to rule that out for one machine.
+- **An accepted addendum is as trusted as the person who accepted it.** The hash pin guarantees the text does not change afterwards. It does not judge the text. Read it before accepting; it was written by whoever can write to the cortex.
+- **Write access to the cortex is the only gate on publishing.** Protect the remote or the folder accordingly.
+
 ## Agent topology
 
 Where LLM calls live in this codebase, what they can and can't do, and why the architecture bounds the blast radius of a malicious model output. Every LLM-backed operation routes through the provider registry (`lib/llm/router.ts`), which resolves to one of two transports on the Anthropic client (`lib/llm/anthropic.ts`) — an equivalent no-tools posture on any configured OpenAI-compatible provider — plus exactly one operation that deliberately runs an agentic loop.

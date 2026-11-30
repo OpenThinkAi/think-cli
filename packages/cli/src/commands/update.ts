@@ -113,6 +113,13 @@ export const updateCommand = new Command('update')
       for (const failure of result.failures) {
         console.error(chalk.yellow('⚠') + ` Could not refresh the managed block in ${failure.path}: ${failure.reason}`);
       }
+      // Team settings (think-cli#123) are applied by the same child process.
+      for (const note of result.team?.notes ?? []) {
+        console.log(chalk.green('✓') + ` ${note[0]?.toUpperCase() ?? ''}${note.slice(1)}`);
+      }
+      for (const warning of result.team?.warnings ?? []) {
+        console.error(chalk.yellow('⚠') + ` ${warning[0]?.toUpperCase() ?? ''}${warning.slice(1)}`);
+      }
     };
 
     if (before && latest && before === latest) {

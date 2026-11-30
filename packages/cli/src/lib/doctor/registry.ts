@@ -49,6 +49,9 @@ import { checkCompactionBacklog, COMPACTION_BACKLOG_CHECK_ID } from './compactio
 import { checkThinkHomes, THINK_HOMES_CHECK_ID } from './think-homes.js';
 import { checkSalvageCommits, SALVAGE_COMMIT_CHECK_ID } from './salvage-commit.js';
 import { checkRetiredVocabulary, RETIRED_VOCABULARY_CHECK_ID } from './retired-vocabulary.js';
+import { checkTeamSettings, TEAM_SETTINGS_CHECK_ID } from './team-settings.js';
+import { checkForeignGuidance, FOREIGN_GUIDANCE_CHECK_ID } from './foreign-guidance.js';
+import { runTeamApply } from '../team-apply.js';
 
 /** What a repair did, for the line `--fix` prints before re-running. */
 export interface FixOutcome {
@@ -190,6 +193,25 @@ export function doctorChecks(): DoctorCheckDefinition[] {
     {
       id: RETIRED_VOCABULARY_CHECK_ID,
       run: async () => checkRetiredVocabulary(),
+    },
+    {
+      id: TEAM_SETTINGS_CHECK_ID,
+      run: async () => checkTeamSettings(),
+      // The same apply step `think update` and daemon start run. It refreshes
+      // the snapshot and the accepted addendum's files; it never trusts a
+      // document or accepts an addendum.
+      fix: async () => {
+        const applied = runTeamApply();
+        const detail = [...applied.notes, ...applied.warnings].map((line) => line.replace(/\.$/, '')).join('. ');
+        return {
+          ok: applied.addendum.failures.length === 0,
+          detail: detail.length > 0 ? `${detail[0].toUpperCase()}${detail.slice(1)}.` : 'Team settings were already up to date.',
+        };
+      },
+    },
+    {
+      id: FOREIGN_GUIDANCE_CHECK_ID,
+      run: async () => checkForeignGuidance(),
     },
   ];
 }

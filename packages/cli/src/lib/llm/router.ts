@@ -34,6 +34,7 @@ import { getConfig, type LocalLlmConfig, type LlmConfig, type LlmProviderConfig 
 import { getThinkConfigDir } from '../paths.js';
 import path from 'node:path';
 import { hasLlmConsent } from '../llm-consent.js';
+import { effectiveLlmConfig } from '../team-settings.js';
 import {
   type LlmClient,
   type LlmRequest,
@@ -634,7 +635,11 @@ export function getDefaultLlmClient(operation: string = OP_CURATION): LlmClient 
   const cfg = getConfig().cortex as CortexConfigSlice | undefined;
   const registry = resolveRegistry(cfg?.llm);
   if (registry.size > 0) {
-    return new RegistryLlmClient({ operation, registry, llm: cfg?.llm });
+    // Team settings (think-cli#123) sit UNDER local config: they can select
+    // among the providers in this machine's registry for keys local config
+    // leaves unset, and nothing else. The registry itself is always local, so
+    // endpoints, keys and `offMachine` are never the team document's to set.
+    return new RegistryLlmClient({ operation, registry, llm: effectiveLlmConfig(cfg?.llm) });
   }
 
   // LEGACY MODE. `cortex.local` + `llmProvider` predate per-operation routing:
