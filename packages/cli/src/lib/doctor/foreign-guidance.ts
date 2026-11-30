@@ -38,6 +38,7 @@ import path from 'node:path';
 import { listRegisteredBlocks } from '../block-registry.js';
 import { getThinkDir } from '../paths.js';
 import { ADDENDUM_BEGIN_MARKER, ADDENDUM_END_MARKER } from '../team-addendum.js';
+import { safeLabel } from '../team-settings.js';
 import { RETRO_UPSERT, WORKLOG_UPSERT } from '../../commands/init.js';
 import { plural, result, type CheckResult } from './types.js';
 
@@ -202,12 +203,12 @@ export function findForeignGuidance(filePath: string, content: string): ForeignG
       if (!hit && TEMPLATE_HEADING.test(text)) {
         hit = THINK_COMMAND.test(sectionProse(lines, i + 1));
       }
-      if (hit) findings.push({ path: filePath, line: i + 1, text: line.trim().slice(0, 80) });
+      if (hit) findings.push({ path: filePath, line: i + 1, text: safeLabel(line.trim(), 80) });
       continue;
     }
 
     if (/\bthink\s+recall\b/i.test(line) && IMPERATIVE.test(line) && !NEGATION.test(line)) {
-      findings.push({ path: filePath, line: i + 1, text: line.trim().slice(0, 80) });
+      findings.push({ path: filePath, line: i + 1, text: safeLabel(line.trim(), 80) });
     }
   }
   return findings;

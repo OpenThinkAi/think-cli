@@ -86,6 +86,13 @@ describe('checkForeignGuidance (think-cli#123)', () => {
     expect(findForeignGuidance(claude, content)).toEqual([]);
   });
 
+  it('strips control characters from a flagged line before showing it', () => {
+    // A cloned repo's CLAUDE.md is untrusted; its text must not drive the terminal.
+    const result = check({ '/repo/CLAUDE.md': '# think sync \u001b[2J\u001b]0;owned\u0007 notes\n\nRun `think recall` first.\n' });
+    expect(result.status).toBe('warn');
+    expect(result.detail).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+  });
+
   it('reports a wrapper-written section that names think or its commands', () => {
     const content = [
       '# Project',
