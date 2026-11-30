@@ -64,6 +64,7 @@ export function checkCompactionBacklog(options: CompactionBacklogOptions = {}): 
   const lines: string[] = [];
   const advice = new Set<string>();
   let warn = false;
+  let clear = 0;
 
   for (const cortex of cortexes) {
     let backlog: CompactionBacklog;
@@ -81,6 +82,11 @@ export function checkCompactionBacklog(options: CompactionBacklogOptions = {}): 
       ? ` (${reasons['retries-exhausted']} retries-exhausted, ${reasons['content-fault']} content-fault, ${reasons.unrecorded} unrecorded)`
       : '';
     const staleRunning = Math.max(0, backlog.running - 1);
+    // A machine can hold dozens of cortexes; name only the ones with something to report.
+    if (backlog.permanentlySkipped + staleRunning + backlog.deferred + backlog.uncompacted === 0) {
+      clear += 1;
+      continue;
+    }
     lines.push(
       `${cortex}: ${backlog.permanentlySkipped} permanently skipped${reasonNote}, ` +
       `${staleRunning} stuck running, ${backlog.deferred} deferred, ` +
@@ -105,7 +111,8 @@ export function checkCompactionBacklog(options: CompactionBacklogOptions = {}): 
     }
   }
 
-  const summary = `Compaction backlog across ${plural(cortexes.length, 'cortex', 'cortexes')}: ${lines.join('; ')}.`;
+  const clearNote = clear > 0 ? `${plural(clear, 'cortex', 'cortexes')} with nothing skipped, stuck, deferred or uncompacted` : '';
+  const summary = `Compaction backlog across ${plural(cortexes.length, 'cortex', 'cortexes')}: ${[...lines, clearNote].filter((l) => l.length > 0).join('; ')}.`;
   if (!warn) return result(COMPACTION_BACKLOG_CHECK_ID, 'pass', summary);
   const advised = advice.size > 0 ? ` ${[...advice].join('; ')}.` : '';
   return result(COMPACTION_BACKLOG_CHECK_ID, 'warn', `${summary}${advised}`, false);

@@ -347,6 +347,25 @@ describe('recoverInterruptedCompactions (#120)', () => {
     expect(queue.getDepth(cortex)).toBe(2);
   });
 
+  it('re-queues at most the cap and leaves the rest pending, not stuck', async () => {
+    const { CompactionQueue, recoverInterruptedCompactions } = await import('../../../src/daemon/compaction/queue.js');
+    const cortex = 'recover-cap-test';
+    // What an index looks like after months of compactions refused for lack
+    // of consent, each of which used to leave its row `running`.
+    const ids = ['r1', 'r2', 'r3', 'r4', 'r5'];
+    for (const [i, id] of ids.entries()) {
+      await insertMemory(cortex, id, { status: 'running', ts: `2026-11-0${i + 1}T00:00:00.000Z` });
+    }
+
+    const queue = new CompactionQueue();
+    recoverInterruptedCompactions(queue, cortex, { mode: 'all', own: { author: null, peerId: null }, cap: 2 });
+
+    expect(queue.getDepth(cortex)).toBe(2);
+    const statuses = await Promise.all(ids.map(async (id) => (await statusOf(cortex, id)).status));
+    // Newest first: r5 and r4 are re-queued, the older three are pending.
+    expect(statuses).toEqual([null, null, null, 'queued', 'queued']);
+  });
+
   it('does nothing when no row is stale', async () => {
     const { CompactionQueue, recoverInterruptedCompactions, resetInterruptedCompactions } =
       await import('../../../src/daemon/compaction/queue.js');

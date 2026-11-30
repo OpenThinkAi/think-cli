@@ -288,7 +288,7 @@ describe('startup backfill modes (#121)', () => {
 
     await seed('recover-own', interrupted);
     const ownQueue = new CompactionQueue();
-    recoverInterruptedCompactions(ownQueue, 'recover-own', { mode: 'own', own });
+    recoverInterruptedCompactions(ownQueue, 'recover-own', { mode: 'own', own, cap: 100 });
     expect(ownQueue.isPending('mine-r', 'recover-own')).toBe(true);
     expect(ownQueue.isPending('alice-r', 'recover-own')).toBe(false);
     // Not re-queued, but no longer stuck `running` either.
@@ -296,7 +296,7 @@ describe('startup backfill modes (#121)', () => {
 
     await seed('recover-off', interrupted);
     const offQueue = new CompactionQueue();
-    recoverInterruptedCompactions(offQueue, 'recover-off', { mode: 'off', own });
+    recoverInterruptedCompactions(offQueue, 'recover-off', { mode: 'off', own, cap: 100 });
     expect(offQueue.getDepth('recover-off')).toBe(0);
     expect((await rowOf('recover-off', 'mine-r'))['compaction_status']).toBeNull();
   });
