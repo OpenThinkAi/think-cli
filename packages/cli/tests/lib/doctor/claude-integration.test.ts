@@ -13,8 +13,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   checkClaudeIntegration,
+  inspectClaudeIntegration,
   CLAUDE_INTEGRATION_CHECK_ID,
 } from '../../../src/lib/doctor/claude-integration.js';
+import type { RecallMode } from '../../../src/lib/recall-mode.js';
 
 const HOOK = '/opt/npm/lib/node_modules/@openthink/think/dist/hooks/user-prompt-submit.js';
 const MCP = '/opt/npm/lib/node_modules/@openthink/think/dist/mcp/server.js';
@@ -42,12 +44,13 @@ describe('checkClaudeIntegration (AGT-1308)', () => {
     writeFileSync(mcpConfigPath, JSON.stringify(value), 'utf-8');
   }
 
-  function check() {
+  function check(recallMode: RecallMode | null = null) {
     return checkClaudeIntegration({
       settingsPath,
       mcpConfigPath,
       hookScriptPath: HOOK,
       mcpServerPath: MCP,
+      recallMode,
     });
   }
 
@@ -167,6 +170,82 @@ describe('checkClaudeIntegration (AGT-1308)', () => {
     expect(result.status).toBe('warn');
     expect(result.detail).toContain('UserPromptSubmit');
     expect(result.detail).toContain('MCP');
+    // Auto mode points at the way out for a machine that runs neither on purpose.
+    expect(result.detail).toContain('think init --recall cli');
   });
 
+  // think-cli#126: which halves are required depends on the recall mode.
+  describe('recall mode', () => {
+    it('cli: passes with neither registered, and says the mode', () => {
+      const result = check('cli');
+      expect(result.status).toBe('pass');
+      expect(result.detail).toContain('Recall mode is cli');
+      expect(result.detail).not.toContain('Note:');
+    });
+
+    it('cli: passes with both registered, noting that the hook still injects', () => {
+      writeHealthy();
+      const result = check('cli');
+      expect(result.status).toBe('pass');
+      expect(result.detail).toContain('a think UserPromptSubmit hook is registered and still injects context');
+      expect(result.detail).toContain('MCP server is registered');
+    });
+
+    it('hook: asks only for the hook', () => {
+      writeSettings({
+        hooks: { UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }] },
+      });
+      const ok = check('hook');
+      expect(ok.status).toBe('pass');
+      expect(ok.detail).toContain('Recall mode is hook');
+
+      writeSettings({});
+      const missing = check('hook');
+      expect(missing.status).toBe('warn');
+      expect(missing.fixable).toBe(false);
+      expect(missing.detail).toContain('Recall mode is hook, but no UserPromptSubmit hook registered');
+      expect(missing.detail).toContain('think hook install');
+      expect(missing.detail).not.toContain('MCP');
+    });
+
+    it('mcp: asks only for the MCP entry', () => {
+      writeMcp({ mcpServers: { think: { command: 'node', args: [MCP] } } });
+      const ok = check('mcp');
+      expect(ok.status).toBe('pass');
+      expect(ok.detail).toContain('Recall mode is mcp');
+
+      writeMcp({});
+      const missing = check('mcp');
+      expect(missing.status).toBe('warn');
+      expect(missing.detail).toContain('Recall mode is mcp, but no `think` MCP server registered');
+      expect(missing.detail).toContain('think mcp install');
+      expect(missing.detail).not.toContain('UserPromptSubmit');
+    });
+  });
+
+  describe('inspectClaudeIntegration', () => {
+    it('reports an entry under another prefix as registered, with a problem', () => {
+      writeSettings({
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "/old/dist/hooks/user-prompt-submit.js"' }] }] },
+      });
+      writeMcp({ mcpServers: { think: { command: 'node', args: ['/old/dist/mcp/server.js'] } } });
+      const state = inspectClaudeIntegration({ settingsPath, mcpConfigPath, hookScriptPath: HOOK, mcpServerPath: MCP });
+      expect(state.hook.registered).toBe(true);
+      expect(state.hook.problems).toHaveLength(1);
+      expect(state.mcp.registered).toBe(true);
+      expect(state.mcp.problems).toHaveLength(1);
+    });
+
+    it('reports nothing registered when the files are absent or carry no think entry', () => {
+      const absent = inspectClaudeIntegration({ settingsPath, mcpConfigPath, hookScriptPath: HOOK, mcpServerPath: MCP });
+      expect(absent.hook.registered).toBe(false);
+      expect(absent.mcp.registered).toBe(false);
+
+      writeSettings({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node other.js' }] }] } });
+      writeMcp({ mcpServers: { other: { command: 'x', args: [] } } });
+      const foreign = inspectClaudeIntegration({ settingsPath, mcpConfigPath, hookScriptPath: HOOK, mcpServerPath: MCP });
+      expect(foreign.hook.registered).toBe(false);
+      expect(foreign.mcp.registered).toBe(false);
+    });
+  });
 });

@@ -72,6 +72,7 @@ export const updateCommand = new Command('update')
     // `refreshBlocksViaBin` shells out to the freshly installed entry point
     // instead, exactly like `restartDaemonViaBin` above.
     const { refreshBlocksViaBin } = await import('../lib/block-refresh.js');
+    const { describeRecallChange } = await import('../lib/recall-mode.js');
     const daemon = await inspectDaemon();
 
     // Bring the resident daemon onto `target` (the version now on disk) if it
@@ -112,6 +113,12 @@ export const updateCommand = new Command('update')
       }
       for (const failure of result.failures) {
         console.error(chalk.yellow('⚠') + ` Could not refresh the managed block in ${failure.path}: ${failure.reason}`);
+      }
+      // The recall paragraph tells agents how context reaches them, so a
+      // refresh that changed it is said out loud, with the reason
+      // (think-cli#126). Quiet when the paragraph did not change.
+      if (result.recall) {
+        console.log(chalk.yellow('!') + ` ${describeRecallChange(result.recall)}`);
       }
       // Team settings (think-cli#123) are applied by the same child process.
       for (const note of result.team?.notes ?? []) {
