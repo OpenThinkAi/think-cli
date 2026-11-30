@@ -25,11 +25,16 @@ import {
   resolveCuration,
   resolveGitHubEventKinds,
 } from '../../src/lib/subscription-settings.js';
+import { _resetGlossaryCachesForTests } from '../../src/lib/curation-glossary.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const ENV_NAMES = [
   'THINK_GITHUB_EVENT_KINDS',
   'THINK_GITHUB_CURATION',
   'THINK_GITHUB_CURATION_MAX_WORDS',
+  'THINK_CURATION_GLOSSARY',
 ] as const;
 
 let savedEnv: Record<string, string | undefined>;
@@ -580,6 +585,35 @@ async function curateOnce(
   expect(seen).toBeDefined();
   return seen!;
 }
+
+describe('event curator: curation glossary (think-cli#122)', () => {
+  beforeEach(() => _resetGlossaryCachesForTests());
+  afterEach(() => _resetGlossaryCachesForTests());
+
+  it('passes THINK_CURATION_GLOSSARY entries to the curator in both modes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'think-glossary-serve-'));
+    try {
+      const file = path.join(dir, 'glossary.txt');
+      fs.writeFileSync(file, '# terms\nAGT = Agent ticket\nOAuth = Open Authorization\n');
+      process.env.THINK_CURATION_GLOSSARY = file;
+      const expected = [
+        { term: 'AGT', expansion: 'Agent ticket' },
+        { term: 'OAuth', expansion: 'Open Authorization' },
+      ];
+      const full = await curateOnce({ kind: 'github', pattern: 'org/repo' });
+      expect(full.glossary).toEqual(expected);
+      const brief = await curateOnce({ kind: 'github', pattern: 'org/repo', curation: 'brief' });
+      expect(brief.glossary).toEqual(expected);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes no glossary when the variable is unset', async () => {
+    const params = await curateOnce({ kind: 'github', pattern: 'org/repo' });
+    expect('glossary' in params).toBe(false);
+  });
+});
 
 describe('event curator: curation mode', () => {
   it('default (full): no curation mode is passed; the payload is decoded, redacted and keeps its discussion', async () => {

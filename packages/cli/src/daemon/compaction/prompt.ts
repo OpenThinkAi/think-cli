@@ -5,6 +5,8 @@
  * ready for the Anthropic SDK call.
  */
 
+import { formatGlossaryBlock, matchGlossary, type GlossaryEntry } from '../../lib/curation-glossary.js';
+
 // ---------------------------------------------------------------------------
 // System prompt — verbatim from projects/think-v3/compaction-prompt.md
 // ---------------------------------------------------------------------------
@@ -60,6 +62,7 @@ When in doubt, do not supersede. Empty list is fine.
 ## topics
 
 1–4 short lowercase strings. Free-form but reuse topics already present on context entries when they fit. Prefer concrete nouns (\`sqlite\`, \`auth\`, \`ci\`, \`virgil\`) over vague ones (\`backend\`, \`stuff\`). No spaces — use hyphens (\`auth-gateway\`).`;
+
 
 // ---------------------------------------------------------------------------
 // Types
@@ -125,13 +128,20 @@ function sanitizeContent(content: string): string {
  * ...
  * ```
  *
+ * When `glossary` has entries whose term appears in the new entry or a
+ * candidate (whole-word, case-sensitive), a GLOSSARY section follows the
+ * context lines (think-cli#122). It sits in the user message, not the system
+ * prompt, so the cached system prompt is unchanged.
+ *
  * @param newEntry   The new memory entry to compact.
  * @param candidates Top-K similar candidate entries (order preserved).
+ * @param glossary   Operator glossary entries; only matching ones are sent.
  * @returns          `{ system, messages }` ready for `client.messages.create`.
  */
 export function buildCompactionMessages(
   newEntry: NewEntry,
   candidates: CandidateEntry[],
+  glossary: readonly GlossaryEntry[] = [],
 ): CompactionMessages {
   const contextLines = candidates.map((c) => {
     const safeContent = sanitizeContent(c.content);
@@ -147,13 +157,25 @@ export function buildCompactionMessages(
     return `[id=${safeId}] ${date} — ${safeContent}${terminal} topics: [${topicsList}]`;
   });
 
-  const userMsg = [
+  const userLines = [
     `NEW ENTRY (${newEntry.ts}):`,
     sanitizeContent(newEntry.content),
     '',
     `CONTEXT (top-${candidates.length} by similarity):`,
     ...contextLines,
-  ].join('\n');
+  ];
+
+  const matched = matchGlossary(glossary, [newEntry.content, ...candidates.map((c) => c.content)]);
+  if (matched.length > 0) {
+    // Entries are single-line by construction (parseGlossary), and
+    // formatGlossaryBlock escapes `<data` so the block cannot be closed early.
+    userLines.push(
+      '',
+      'GLOSSARY (reference supplied by the user: these are the only expansions you may use for these terms; do not expand any other acronym unless the entries above spell it out):',
+      formatGlossaryBlock(matched),
+    );
+  }
+  const userMsg = userLines.join('\n');
 
   return {
     system: COMPACTION_SYSTEM_PROMPT,

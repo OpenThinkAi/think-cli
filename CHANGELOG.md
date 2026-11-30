@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Terminal-event curation no longer expands acronyms the source does not expand (think-cli#122).** `think serve` curated merged PRs and releases with a prompt that asked for "names, technical details, ..." and had no rule against guessing, so the curator made up expansions for team acronyms (one acronym picked up five different invented names). Both curation modes, full and brief, now tell the model to keep identifiers, product names, acronyms and abbreviations exactly as written, to expand one only when the event data or the glossary below gives the expansion, and not to invent facts; the full-mode request for specifics now reads "using only what the data states". Memories curated before this change are not rewritten, so invented expansions already in a cortex stay there.
+
+### Added
+
+- **`THINK_CURATION_GLOSSARY`: real expansions for the curator (think-cli#122).** Point it at a text file of `TERM = expansion` lines (`#` comments and blank lines ignored) on the proxy host. For each event, the entries whose term appears in the title or payload (whole word, case-sensitive) are given to the curator in a delimited block as the only expansions it may use for those terms. The file is read once at boot; limits are 64 KB, 500 entries and 200 characters per line, and malformed lines are skipped and listed once in the boot log. A set path that cannot be read stops `think serve` at boot with the variable named. Reference: [`packages/cli/docs/serve.md`](packages/cli/docs/serve.md#acronyms-and-the-curation-glossary).
+- **`compaction.glossaryPath`: the same glossary for write-time compaction (think-cli#122).** The daemon's compaction call gets the matching entries from the file named by this config key, or from `THINK_CURATION_GLOSSARY` when the key is unset, with the same format, limits and matching. The file is re-read when it changes. An unreadable file logs one warning and compaction carries on without it.
+
 ## [3.4.0] — 2026-11-30
 
 Lets a `think serve` GitHub subscription choose which event kinds it ingests and adds a

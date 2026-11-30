@@ -10,6 +10,7 @@ import { createVault } from './vault/index.js';
 import { loadVaultKey } from './vault/key.js';
 import { VERSION } from './version.js';
 import { getConfig } from '../lib/config.js';
+import { describeSkippedLines, ENV_CURATION_GLOSSARY } from '../lib/curation-glossary.js';
 
 export interface RunServeOptions {
   /**
@@ -62,6 +63,14 @@ export async function runServe(opts: RunServeOptions = {}): Promise<void> {
   console.log(`open-think serve v${VERSION} listening on :${cfg.port}`);
   console.log(`[open-think serve] sqlite at ${DB_PATH}`);
   console.log(`[open-think serve] proxy peer-id: ${peerId}`);
+  if (cfg.curationGlossary) {
+    console.log(
+      `[open-think serve] curation glossary: ${cfg.curationGlossary.entries.length} entries from ${ENV_CURATION_GLOSSARY}`,
+    );
+    if (cfg.curationGlossary.skipped.length > 0) {
+      console.warn(`[open-think serve] ${describeSkippedLines(cfg.curationGlossary.skipped)}`);
+    }
+  }
 
   const scheduler = createScheduler({
     db,

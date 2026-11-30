@@ -693,6 +693,18 @@ export interface CompactionConfig {
    * Default: 0.4
    */
   supersedeMinCosine?: number;
+
+  /**
+   * Path to a curation glossary file of `TERM = expansion` lines
+   * (think-cli#122). Entries whose term appears in the entry being compacted
+   * (or its candidates) are given to the compaction model as the only
+   * expansions it may use for those terms. Falls back to the
+   * `THINK_CURATION_GLOSSARY` env var when absent. An unreadable file logs
+   * one warning and compaction continues without a glossary.
+   *
+   * Default: unset (no glossary)
+   */
+  glossaryPath?: string;
 }
 
 export interface ProxyConfig {
