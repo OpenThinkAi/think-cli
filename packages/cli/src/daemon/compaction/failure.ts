@@ -86,7 +86,11 @@ export function classifyCompactionError(err: unknown): CompactionFailureKind {
 
   // HTTP status carried by the Anthropic SDK's APIError and by the
   // OpenAI-compatible client: a 5xx or a 429 is the provider's problem.
+  // A 401/403 (key missing, revoked or not allowed) or a 404 (unknown model or
+  // wrong endpoint) is this machine's configuration, not the entry: every
+  // entry would fail the same way, so none of them may be skipped for it.
   if (typeof e.status === 'number') {
+    if (e.status === 401 || e.status === 403 || e.status === 404) return 'config';
     return e.status >= 500 || e.status === 429 ? 'outage' : 'transient';
   }
 

@@ -91,13 +91,18 @@ describe('classifyCompactionError', () => {
     expect(classifyCompactionError(Object.assign(new Error('x'), { name: 'APIConnectionError' }))).toBe('outage');
   });
 
-  it('treats 5xx and 429 as an outage and other HTTP statuses as transient', async () => {
+  it('treats 5xx and 429 as an outage, 401/403/404 as a config gap, and other statuses as transient', async () => {
     const { classifyCompactionError } = await import('../../../src/daemon/compaction/failure.js');
     for (const status of [500, 502, 503, 529, 429]) {
       expect(classifyCompactionError(Object.assign(new Error('http'), { status }))).toBe('outage');
     }
-    for (const status of [400, 401, 404]) {
+    for (const status of [400, 408, 422]) {
       expect(classifyCompactionError(Object.assign(new Error('http'), { status }))).toBe('transient');
+    }
+    // A rejected key or an unknown model fails every entry alike: a config
+    // gap, so the entry stays pending and is never skipped for it.
+    for (const status of [401, 403, 404]) {
+      expect(classifyCompactionError(Object.assign(new Error('http'), { status }))).toBe('config');
     }
   });
 
