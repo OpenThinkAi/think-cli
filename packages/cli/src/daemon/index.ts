@@ -41,7 +41,12 @@ import { handleSync } from './sync-handler.js';
 import { handleDelete, handleForget } from './delete-handler.js';
 import { handleRetroMigrate } from './retro-migrate-handler.js';
 import { handleStatus } from './status.js';
-import { compactionQueue, scanAndEnqueueUncompacted } from './compaction/queue.js';
+import {
+  compactionQueue,
+  recoverInterruptedCompactions,
+  scanAndEnqueueUncompacted,
+} from './compaction/queue.js';
+import { handleCompactionRetry } from './compaction/handlers.js';
 import { pushDebouncer } from './push-debouncer.js';
 import { indexPendingOutboxEntries } from './outbox-index.js';
 import { migrateStrandedEngrams } from '../lib/engram-migration.js';
@@ -564,6 +569,9 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       const msg = backfillErr instanceof Error ? backfillErr.message : String(backfillErr);
       writeLine(`activity_seq backfill for cortex '${activeCortex}' failed (continuing without backfill): ${msg}`);
     }
+    // Clear the statuses the previous daemon left behind and re-queue what it
+    // was in the middle of (think-cli#120), then scan for the rest.
+    recoverInterruptedCompactions(compactionQueue, activeCortex);
     scanAndEnqueueUncompacted(compactionQueue, [activeCortex]);
   }
 
@@ -743,6 +751,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     ['sync', handleSync],
     ['delete', handleDelete],
     ['forget', handleForget],
+    ['compaction_retry', handleCompactionRetry],
     ['retro_migrate', handleRetroMigrate],
     ['status', handleStatus],
   ]);

@@ -45,6 +45,7 @@ import { checkRepoIndex, REPO_INDEX_CHECK_ID } from './repo-index.js';
 import { checkDaemonVersion, DAEMON_CHECK_ID } from './daemon.js';
 import { checkLlmProviders, LLM_PROVIDERS_CHECK_ID } from './llm-providers.js';
 import { checkClaudeIntegration, CLAUDE_INTEGRATION_CHECK_ID } from './claude-integration.js';
+import { checkCompactionBacklog, COMPACTION_BACKLOG_CHECK_ID } from './compaction-backlog.js';
 import { checkThinkHomes, THINK_HOMES_CHECK_ID } from './think-homes.js';
 import { checkSalvageCommits, SALVAGE_COMMIT_CHECK_ID } from './salvage-commit.js';
 import { checkRetiredVocabulary, RETIRED_VOCABULARY_CHECK_ID } from './retired-vocabulary.js';
@@ -154,6 +155,10 @@ export function doctorChecks(): DoctorCheckDefinition[] {
     {
       id: LLM_PROVIDERS_CHECK_ID,
       run: () => checkLlmProviders(),
+    },
+    {
+      id: COMPACTION_BACKLOG_CHECK_ID,
+      run: async () => checkCompactionBacklog(),
     },
     {
       id: CLAUDE_INTEGRATION_CHECK_ID,

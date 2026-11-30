@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Upgrading — behaviour changes
+
+- **An unreachable compaction provider no longer marks entries permanently skipped (think-cli#120).** While the provider is down (connection refused, DNS failure, 5xx, 429), entries wait with `compaction_status = 'deferred'` and the daemon asks again after 30 seconds, doubling to 15 minutes. Before, every entry written during an outage used up its four retries in about 90 seconds and was skipped for good. **Do:** nothing. Entries skipped by an earlier outage do not come back on their own; run `think compaction retry --dry-run`, then `think compaction retry`.
+- **The first daemon start after upgrading re-queues rows left `running`.** Every `queued`, `running` or `deferred` status is cleared at startup, and the entries that were `running` or `deferred` go straight back in the queue. On a cortex with many stale `running` rows this means that many compaction calls on the first start. **Do:** nothing, unless you want to avoid the calls; then set `compaction.enabled` to `false` first.
+- **The startup backfill no longer revisits entries it has finished with.** It used to re-check the newest 100 raw entries on every start, including ones already found to need no compaction, so it never reached older entries. It now skips entries marked `completed` and entries another peer's compaction already covers (an L1 line naming them in `compacted_from`), and spends its cap of 100 on entries that still need work. A machine with a backlog will therefore make up to 100 compaction calls per daemon start until the backlog is gone. **Do:** nothing; `think doctor` shows the backlog.
+- **Missing LLM consent or provider configuration leaves entries pending.** A compaction that could not run because consent was not granted, no provider was selected, or a provider lacked an endpoint or model used to leave the row `running` (consent) or burn its retries and skip it. The status is now cleared, so the entry is picked up once the setting is fixed. The same applies while `compaction.enabled` is `false`: drained entries are no longer marked `completed`.
+
+### Added
+
+- **`think compaction retry` (think-cli#120).** Re-queues entries compaction permanently skipped. `--dry-run` counts them by reason and changes nothing; `--since <date>`, `--author <name>` and `--reason retries-exhausted|content-fault|unrecorded` narrow the set; `--limit <n>` caps how many are re-queued, oldest first. `unrecorded` selects entries skipped by a version before this one, which did not store the reason. Needs the daemon, and refuses to run while `compaction.enabled` is `false`.
+- **`think doctor` reports the compaction backlog (think-cli#120).** A new `compaction-backlog` check counts, for each cortex, entries permanently skipped (by reason), rows stuck `running`, rows `deferred`, and raw entries not yet compacted, with how many of those are yours. It warns at 25 skipped, any stuck `running` row, 25 deferred, or 500 of your own entries uncompacted. It opens each index read-only and has no `--fix`.
+- **Skip reasons are stored.** A permanently skipped entry now records `retries-exhausted` or `content-fault` in a new `compaction_skip_reason` column (index migration 22, automatic). `think status` points at `think compaction retry` when it reports skipped entries.
+
+### Fixed
+
+- **Rows stuck `running` are cleared.** A row left `running` by a daemon that stopped mid-run, or by a compaction refused for lack of LLM consent, stayed `running` for good. Startup now clears it (think-cli#120).
+- **The same entry is never queued twice.** `enqueue` ignores an entry that is already queued, deferred or being processed, and the pipeline skips an entry that already has a compaction, so a retry or a restart cannot write a duplicate compacted entry.
+
 ## [3.5.0] — 2026-11-30
 
 Two fixes to what `think serve` writes from GitHub events: the curator stops inventing

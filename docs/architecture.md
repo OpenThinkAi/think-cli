@@ -262,9 +262,11 @@ think's current write path is additive, not a hard break from what the pre-daemo
 
 | Failure | Behavior |
 |---|---|
-| Compaction LLM fails | Raw entry remains in L1 as current; queue retries with backoff. After N failures, mark compaction-skipped permanently, log loudly. |
+| Compaction LLM fails on the entry | Raw entry remains in L1 as current. An unusable response (twice) marks the entry `permanently_skipped` with reason `content-fault`. Any other error, including a request timeout, is retried with backoff (1s, 4s, 16s, 64s) and then marked `permanently_skipped` with reason `retries-exhausted`. Both are logged loudly, counted by `think doctor`, and re-queued with `think compaction retry`. |
+| Compaction provider unreachable | Connection refused, DNS failure, 5xx or 429: an outage, not a fault of the entry. The job goes back to the head of the queue with `compaction_status = 'deferred'` and no retry budget is spent. The worker waits 30s, doubling to 15 minutes, and resumes when the provider answers. Nothing is marked skipped. |
+| LLM consent or provider config missing | The entry stays pending (`compaction_status` NULL). Fixing the setting and restarting the daemon picks it up. |
 | Supersession LLM fails | Entry stored; supersession queue retries. After N failures, accept no supersession was computed. |
-| Daemon crashes mid-compaction | Raw is durable; on restart, daemon scans L1 for memory entries with no corresponding compaction — re-queues. |
+| Daemon crashes mid-compaction | Raw is durable. On restart the daemon clears every `queued`, `running` and `deferred` status the old process left (none can belong to a live run), re-queues the entries that were `running` or `deferred`, then scans L1 for raw memory entries that still need compaction and re-queues the newest 100. |
 | Daemon crashes mid-write (after L1, before L2) | L1 durable; daemon catches up L2 by walking entries past last-indexed activity_seq. |
 | Stale socket from prior crash | Connect health-check; if dead, unlink and rebind. |
 | Multiple simultaneous CLI processes | Second connects to existing daemon. No contention. |

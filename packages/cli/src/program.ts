@@ -6,6 +6,7 @@ import { summaryCommand } from './commands/summary.js';
 import { deleteCommand } from './commands/delete.js';
 import { forgetCommand } from './commands/forget.js';
 import { supersessionCommand } from './commands/supersession.js';
+import { compactionCommand } from './commands/compaction.js';
 import { exportCommand } from './commands/export.js';
 import { importCommand } from './commands/import.js';
 import { initCommand } from './commands/init.js';
@@ -60,6 +61,7 @@ export function buildProgram(): Command {
   program.addCommand(deleteCommand);
   program.addCommand(forgetCommand);
   program.addCommand(supersessionCommand);
+  program.addCommand(compactionCommand);
   program.addCommand(exportCommand);
   program.addCommand(importCommand);
   program.addCommand(initCommand);

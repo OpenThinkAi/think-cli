@@ -536,6 +536,41 @@ export const migrations: Migration[] = [
       );
     },
   },
+  {
+    version: 22,
+    up: (db) => {
+      // think-cli#120: why a memory's compaction was given up on.
+      //   compaction_skip_reason  'retries-exhausted' | 'content-fault', set
+      //                           together with compaction_status =
+      //                           'permanently_skipped'. NULL on rows skipped
+      //                           before this migration (reason not recorded).
+      // `think compaction retry --reason` filters on it. The status column
+      // also gains the value 'deferred' (provider unreachable; the entry is
+      // waiting, not failed) — it is plain TEXT, so no DDL is needed for that.
+      const cols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];
+      if (!cols.some(c => c.name === 'compaction_skip_reason')) {
+        db.exec('ALTER TABLE memories ADD COLUMN compaction_skip_reason TEXT;');
+      }
+
+      // think-cli#121: supersessions a compaction proposed but did not apply
+      // (`think compaction backfill --no-apply-supersedes`). Local review
+      // state, like `superseded_at` itself: never synced, never in L1.
+      //   target_id      the entry that would be hidden from recall
+      //   superseded_by  the compacted entry that would replace it
+      //   raw_id         the raw entry whose compaction proposed it
+      //   proposed_at    ISO-8601
+      // A row is deleted when the proposal is applied or discarded.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS supersession_proposals (
+          target_id TEXT NOT NULL,
+          superseded_by TEXT NOT NULL,
+          raw_id TEXT NOT NULL,
+          proposed_at TEXT NOT NULL,
+          PRIMARY KEY (target_id, superseded_by)
+        ) STRICT;
+      `);
+    },
+  },
 ];
 
 /** Returns the per-cortex SQLite connection (holds engrams, memories, and sync_cursors tables) */

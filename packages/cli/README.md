@@ -246,10 +246,11 @@ returns whatever the model felt like. LM Studio and vLLM do honour it.
 
 On a server that ignores it, only the prompt holds the shape. For the prose tier
 that is fine. For the strict tier it is not: `compaction` marks entries
-`compaction-skipped` and `supersession` retries once then fails. Those failures
-are loud and skip-safe — they leave work pending rather than writing corrupted
-memories — but the operations will not do useful work. Either keep those two on
-a provider that enforces schemas, or verify yours does:
+permanently skipped (reason `content-fault`) and `supersession` retries once then
+fails. Those failures are loud and skip-safe — they write no corrupted memories,
+`think doctor` counts them and `think compaction retry` re-queues them — but the
+operations will not do useful work. Either keep those two on a provider that
+enforces schemas, or verify yours does:
 
 ```bash
 curl -s $ENDPOINT/chat/completions -H 'content-type: application/json' -d '{
@@ -318,7 +319,7 @@ think doctor --fix     # apply the safe repairs, then re-run the checks
 think doctor --json    # one JSON document on stdout, each check with a stable id
 ```
 
-Checks: stale LaunchAgents · managed blocks out of date · rows still waiting to be migrated · `~/.think/repo` index stale against HEAD · daemon running a different build than the one installed · configured LLM providers reachable · Claude Code hook and MCP server registered and pointing at the installed build · more than one `THINK_HOME` present · a cortex branch carrying a bad salvage commit · retired vocabulary in instruction files think does not manage.
+Checks: stale LaunchAgents · managed blocks out of date · rows still waiting to be migrated · `~/.think/repo` index stale against HEAD · daemon running a different build than the one installed · configured LLM providers reachable · compaction backlog per cortex (entries permanently skipped, stuck running, deferred, never compacted) · Claude Code hook and MCP server registered and pointing at the installed build · more than one `THINK_HOME` present · a cortex branch carrying a bad salvage commit · retired vocabulary in instruction files think does not manage.
 
 Every repair `--fix` applies is a function self-heal already calls, and none of them edits outside a managed marker pair. The vocabulary check never edits anything — it reports file:line and leaves the wording to you. Exit code is 0 when nothing failed; a warning does not fail the exit code, so a setup script can gate on it.
 
@@ -336,6 +337,8 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think supersession list` |  | List superseded (hidden) entries in the active cortex, most recent first |
 | `think supersession show` | `<id>` | Show the supersession state of an entry: what hid it, and what it hid |
 | `think supersession revert` | `<id>` | Clear a supersession link, restoring the entry to active recall on this machine |
+| `think compaction` |  | Retry and backfill write-time compaction |
+| `think compaction retry` |  | Re-queue entries that compaction permanently skipped |
 | `think export` |  | Export entries as a sync bundle (file-based sync) |
 | `think import` | `<file>` | Import a sync bundle from another device |
 | `think init` |  | Set up CLAUDE.md (and AGENTS.md) for auto-logging and retros |

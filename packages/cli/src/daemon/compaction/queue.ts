@@ -7,29 +7,40 @@
  * exponential backoff on failure.
  *
  * Queue state is NOT persisted across daemon restarts. On daemon startup,
- * `scanAndEnqueueUncompacted` scans L1 for raw `kind=memory` entries that have
- * no corresponding row in `compaction_links` and re-enqueues them (cap: 100
- * per cortex), excluding entries with `compaction_status = 'permanently_skipped'`
- * (AGT-302).
+ * `resetInterruptedCompactions` clears the statuses a stopped daemon left
+ * behind, and `scanAndEnqueueUncompacted` scans L1 for raw `kind=memory`
+ * entries that still need compaction and re-enqueues them (cap: 100 per
+ * cortex), excluding entries this machine has finished with (`completed`) or
+ * given up on (`permanently_skipped`, AGT-302).
  *
  * AGT-301 wired the live apply path. AGT-302 added per-entry `compaction_status`
  * tracking and routes both retries-exhausted and content-fault failures to
  * `permanently_skipped` so they don't re-enter the queue on every daemon restart.
+ *
+ * think-cli#120 changed what counts as a failure of the ENTRY. A provider
+ * that cannot be reached is not one: the job is put back at the head of the
+ * queue with `compaction_status = 'deferred'`, the worker waits with a growing
+ * backoff, and no retry budget is spent. See `failure.ts` for the taxonomy.
+ * `permanently_skipped` rows now record why (`compaction_skip_reason`) and can
+ * be re-queued with `think compaction retry`.
+ *
+ * `compaction_status` values: NULL (pending, not in the queue), `queued`,
+ * `running`, `deferred`, `completed`, `permanently_skipped`.
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { getCortexDb } from '../../db/engrams.js';
-import { getRepoPath, sanitizeName } from '../../lib/paths.js';
+import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
-import { LlmConsentError } from '../../lib/llm-consent.js';
+import { scanUncompacted } from '../../lib/compaction-scan.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { searchVectors } from '../../lib/search-vectors.js';
 import { gateSupersedes } from '../../lib/supersession-guard.js';
 import { parseTopicsJson } from '../../lib/topics.js';
 import { daemonLog } from '../log.js';
-import { isForgotten } from '../../lib/memory-tombstones.js';
 import type { NewEntry, CandidateEntry } from './call.js';
+import { PermanentCompactionFailure, classifyCompactionError } from './failure.js';
+
+export { PermanentCompactionFailure };
 
 /**
  * When true, the worker logs what would be compacted but does NOT call the LLM
@@ -47,6 +58,22 @@ const BACKOFF_BASE_MS = 1000;
 const MAX_RETRIES = 4;
 /** Maximum number of entries re-enqueued per cortex on daemon startup. */
 const BACKFILL_CAP = 100;
+/**
+ * Wait before re-trying the head job after a provider outage. Doubles on each
+ * consecutive outage up to the cap, and resets as soon as a job gets through,
+ * so a provider that is down for hours is asked every 15 minutes, not every
+ * few seconds.
+ */
+const OUTAGE_BACKOFF_BASE_MS = 30_000;
+const OUTAGE_BACKOFF_MAX_MS = 15 * 60_000;
+
+/** Why an entry was marked `permanently_skipped` (`compaction_skip_reason`). */
+export type CompactionSkipReason = 'retries-exhausted' | 'content-fault';
+
+type CompactionStatus = 'queued' | 'running' | 'deferred' | 'completed' | 'permanently_skipped';
+
+/** What `processJobWithRetry` did with a job. */
+type JobDisposition = 'finished' | 'deferred';
 /** Top-K candidates to retrieve for the triage gate similarity check. */
 const TRIAGE_TOP_K = 10;
 /** Default cosine similarity threshold below which LLM call is skipped. */
@@ -67,25 +94,6 @@ const SUPERSEDE_MIN_COSINE_DEFAULT = 0.4;
 export interface CompactionJob {
   entry_id: string;
   cortex: string;
-}
-
-/**
- * Thrown by `runCompactionPipeline` to signal a content-level permanent failure
- * (e.g., `response_invalid`). Unlike regular errors — which cause `processJobWithRetry`
- * to retry with backoff — this class is caught at the call site and mapped directly to
- * `permanently_skipped` without consuming retry budget.
- *
- * The distinction matters: transient/network errors should retry; a well-formed LLM
- * response with unparseable content is a content fault that won't improve with retries.
- *
- * Exported so callers (and tests) can construct it when a content fault is
- * detectable upstream of the LLM call.
- */
-export class PermanentCompactionFailure extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'PermanentCompactionFailure';
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -143,6 +151,20 @@ export class CompactionQueue {
    */
   private _pipelineOverride?: (job: CompactionJob) => Promise<void>;
 
+  /**
+   * Entries that are queued, deferred or being processed, keyed by
+   * `jobKey`. Makes `enqueue` idempotent, so the startup scan, the
+   * interrupted-row re-queue and `think compaction retry` cannot put the same
+   * entry in the queue twice (which would compact it twice).
+   */
+  private readonly pending = new Set<string>();
+
+  /** Consecutive provider outages seen by the worker; drives the backoff. */
+  private consecutiveOutages = 0;
+
+  /** Sleep used for backoff waits. Replaced in tests. */
+  private sleepFn: (ms: number) => Promise<void> = sleep;
+
   // ---------------------------------------------------------------------------
   // Public API
   // ---------------------------------------------------------------------------
@@ -150,10 +172,13 @@ export class CompactionQueue {
   /**
    * Push a new compaction job onto the FIFO queue, set the entry's
    * `compaction_status` to `'queued'` in L2, and wake any sleeping worker.
-   * Safe to call multiple times for the same entry_id — deduplication is NOT
-   * performed here; callers are responsible for avoiding double-enqueue.
+   * Idempotent: an entry that is already queued, deferred or being processed
+   * is left alone and `false` is returned.
    */
-  enqueue(entry_id: string, cortex: string): void {
+  enqueue(entry_id: string, cortex: string): boolean {
+    const key = jobKey(entry_id, cortex);
+    if (this.pending.has(key)) return false;
+    this.pending.add(key);
     setCompactionStatus(entry_id, cortex, 'queued');
     this.queue.push({ entry_id, cortex });
     this.depthByCortex.set(cortex, (this.depthByCortex.get(cortex) ?? 0) + 1);
@@ -165,6 +190,12 @@ export class CompactionQueue {
       this.wakeWorker();
       this.wakeWorker = undefined;
     }
+    return true;
+  }
+
+  /** True while the entry is queued, deferred or being processed. */
+  isPending(entry_id: string, cortex: string): boolean {
+    return this.pending.has(jobKey(entry_id, cortex));
   }
 
   /**
@@ -219,6 +250,14 @@ export class CompactionQueue {
     this._pipelineOverride = fn;
   }
 
+  /**
+   * @internal Test-only. Replace the backoff sleep (retry and outage waits) so
+   * tests do not wait real seconds. Call with `undefined` to restore.
+   */
+  _setSleepForTest(fn: ((ms: number) => Promise<void>) | undefined): void {
+    this.sleepFn = fn ?? sleep;
+  }
+
   // ---------------------------------------------------------------------------
   // Worker loop
   // ---------------------------------------------------------------------------
@@ -247,16 +286,41 @@ export class CompactionQueue {
       // Mark the entry as actively being processed.
       setCompactionStatus(job.entry_id, job.cortex, 'running');
 
+      let disposition: JobDisposition = 'finished';
       try {
-        await this.processJobWithRetry(job);
+        disposition = await this.processJobWithRetry(job);
       } finally {
-        // Decrement depth after job completes (success or permanent failure).
-        const prev = this.depthByCortex.get(job.cortex) ?? 0;
-        if (prev <= 1) {
-          this.depthByCortex.delete(job.cortex);
-        } else {
-          this.depthByCortex.set(job.cortex, prev - 1);
+        if (disposition === 'finished') {
+          // Decrement depth after job completes (success or permanent failure).
+          this.pending.delete(jobKey(job.entry_id, job.cortex));
+          const prev = this.depthByCortex.get(job.cortex) ?? 0;
+          if (prev <= 1) {
+            this.depthByCortex.delete(job.cortex);
+          } else {
+            this.depthByCortex.set(job.cortex, prev - 1);
+          }
         }
+      }
+
+      if (disposition === 'deferred') {
+        // Provider outage. The job goes back to the head of the queue, still
+        // counted in the depth, and the worker waits before asking again.
+        // Every other job needs the same provider, so holding the whole queue
+        // is the point: nothing behind this job burns its retries either.
+        this.queue.unshift(job);
+        const delayMs = Math.min(
+          OUTAGE_BACKOFF_BASE_MS * Math.pow(2, this.consecutiveOutages),
+          OUTAGE_BACKOFF_MAX_MS,
+        );
+        this.consecutiveOutages += 1;
+        log(
+          `compaction provider unreachable: ${this.queue.length} job(s) waiting, ` +
+          `none marked failed — next attempt in ${Math.round(delayMs / 1000)}s`,
+        );
+        await this.sleepFn(delayMs);
+      } else if (this.consecutiveOutages > 0) {
+        log('compaction provider reachable again — resuming the queue');
+        this.consecutiveOutages = 0;
       }
     }
   }
@@ -266,66 +330,85 @@ export class CompactionQueue {
   // ---------------------------------------------------------------------------
 
   /**
-   * Attempt to run the compaction pipeline for one job. On network/transient
-   * errors, retries up to MAX_RETRIES times with exponential backoff
-   * (1s → 4s → 16s → 64s). On exhausting retries OR on a content-level
-   * `PermanentCompactionFailure`, sets `compaction_status` to
-   * `'permanently_skipped'` and logs loudly (AGT-302).
+   * Attempt to run the compaction pipeline for one job. What happens on an
+   * error depends on its kind (see `failure.ts`):
    *
-   * `LlmConsentError` is a user-recoverable condition (config flip): logs and
-   * returns without updating `compaction_status` so the entry stays eligible
-   * for re-enqueue on the next daemon-startup backfill.
+   *   - `outage`: the provider could not be reached. Status becomes
+   *     `deferred` and `'deferred'` is returned; the worker re-queues the job
+   *     and waits. No retry budget is spent (think-cli#120).
+   *   - `config`: consent or provider configuration is missing on this
+   *     machine. The status is cleared so the entry stays pending and is
+   *     picked up after the setting is fixed.
+   *   - `content`: `permanently_skipped`, reason `content-fault`, no retries.
+   *   - `transient`: retried up to MAX_RETRIES times with exponential backoff
+   *     (1s → 4s → 16s → 64s), then `permanently_skipped`, reason
+   *     `retries-exhausted` (AGT-302).
    */
-  private async processJobWithRetry(job: CompactionJob): Promise<void> {
+  private async processJobWithRetry(job: CompactionJob): Promise<JobDisposition> {
     // Hoist loop-invariant sanitized values — these don't change between retries.
     const safeId = sanitizeForLog(job.entry_id);
     const safeCortex = sanitizeForLog(job.cortex);
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        await this.runCompactionPipeline(job);
-        // Any clean return from pipeline — success, triage-skip, no-candidates,
-        // or L2 miss — is logically "done with this entry". Mark completed so
-        // backfill won't re-enqueue.
+        const outcome = await this.runCompactionPipeline(job);
+        if (outcome === 'disabled') {
+          // Kill-switch drain: nothing was decided about this entry, so it
+          // must not look finished. Cleared status = pending again once
+          // compaction is re-enabled.
+          setCompactionStatus(job.entry_id, job.cortex, null);
+          return 'finished';
+        }
+        // Any other clean return from pipeline — success, triage-skip,
+        // no-candidates, or L2 miss — is logically "done with this entry".
+        // Mark completed so backfill won't re-enqueue.
         setCompactionStatus(job.entry_id, job.cortex, 'completed');
         log(`compaction completed: entry=${safeId} cortex=${safeCortex}`);
-        return;
+        return 'finished';
       } catch (err: unknown) {
-        // PermanentCompactionFailure signals a content-level fault (e.g.,
-        // response_invalid) that won't improve with retries. Map directly to
-        // permanently_skipped without consuming retry budget.
-        if (err instanceof PermanentCompactionFailure) {
-          setCompactionStatus(job.entry_id, job.cortex, 'permanently_skipped');
-          const safeMsg = sanitizeForLog(err.message);
-          log(`[ERROR] compaction permanently skipped for entry ${safeId} (reason=content-fault): ${safeMsg} (cortex=${safeCortex})`);
-          return;
-        }
-
-        // LLM consent errors are not transient — retrying won't help. Drop
-        // immediately without updating compaction_status so a future consent
-        // grant + daemon restart re-picks up the entry via backfill.
-        if (err instanceof LlmConsentError) {
-          log(`compaction skipped: LLM consent not granted (entry=${safeId}, cortex=${safeCortex})`);
-          return;
-        }
-
+        const kind = classifyCompactionError(err);
         const safeMsg = sanitizeForLog(err instanceof Error ? err.message : String(err));
 
+        if (kind === 'content') {
+          // A content-level fault (e.g. response_invalid) won't improve with
+          // retries. Map directly to permanently_skipped without consuming
+          // retry budget.
+          setCompactionStatus(job.entry_id, job.cortex, 'permanently_skipped', 'content-fault');
+          log(`[ERROR] compaction permanently skipped for entry ${safeId} (reason=content-fault): ${safeMsg} (cortex=${safeCortex})`);
+          return 'finished';
+        }
+
+        if (kind === 'config') {
+          // Consent or provider configuration is missing — retrying won't
+          // help and the entry is not at fault. Clear the status so a config
+          // fix + daemon restart re-picks up the entry via backfill.
+          setCompactionStatus(job.entry_id, job.cortex, null);
+          log(`compaction skipped: LLM not usable on this machine (entry=${safeId}, cortex=${safeCortex}): ${safeMsg}`);
+          return 'finished';
+        }
+
+        if (kind === 'outage') {
+          setCompactionStatus(job.entry_id, job.cortex, 'deferred');
+          log(`compaction deferred: provider unreachable (entry=${safeId}, cortex=${safeCortex}): ${safeMsg}`);
+          return 'deferred';
+        }
+
         if (attempt === MAX_RETRIES) {
-          // Exhausted all retries for a transient/network error. Mark
+          // Exhausted all retries for a transient error. Mark
           // permanently_skipped so the entry doesn't re-enter on next restart
-          // until explicitly re-queued via a future `think compaction retry`.
-          setCompactionStatus(job.entry_id, job.cortex, 'permanently_skipped');
+          // until explicitly re-queued via `think compaction retry`.
+          setCompactionStatus(job.entry_id, job.cortex, 'permanently_skipped', 'retries-exhausted');
           log(`[ERROR] compaction permanently skipped for entry ${safeId} (reason=retries-exhausted): ${safeMsg} (cortex=${safeCortex})`);
-          return;
+          return 'finished';
         }
 
         // Exponential backoff: attempt 0→1s, 1→4s, 2→16s, 3→64s
         const delayMs = BACKOFF_BASE_MS * Math.pow(4, attempt);
         log(`compaction attempt ${attempt + 1} failed (entry=${safeId}, cortex=${safeCortex}): ${safeMsg} — retrying in ${delayMs}ms`);
-        await sleep(delayMs);
+        await this.sleepFn(delayMs);
       }
     }
+    return 'finished';
   }
 
   /**
@@ -347,9 +430,10 @@ export class CompactionQueue {
    *
    * Delegates to `_pipelineOverride` when set (test-only injection).
    */
-  private async runCompactionPipeline(job: CompactionJob): Promise<void> {
+  private async runCompactionPipeline(job: CompactionJob): Promise<PipelineOutcome> {
     if (this._pipelineOverride !== undefined) {
-      return this._pipelineOverride(job);
+      await this._pipelineOverride(job);
+      return 'done';
     }
 
     // Sanitize all externally-sourced values used in log lines once, up-front.
@@ -362,7 +446,14 @@ export class CompactionQueue {
     // without revoking general LLM consent. Jobs drain as no-op skips.
     if (getConfig().compaction?.enabled === false) {
       log(`compaction disabled by config (entry=${safeId}, cortex=${safeCortex})`);
-      return;
+      return 'disabled';
+    }
+
+    // Already compacted (a retry or backfill raced a queued job, or the entry
+    // was re-queued by hand): compacting it again would write a duplicate.
+    if (hasCompactionLink(job.entry_id, job.cortex)) {
+      log(`compaction skipped: entry ${safeId} is already compacted (cortex=${safeCortex})`);
+      return 'done';
     }
 
     // Read the entry content + embedding from L2 (inserted by the sync handler).
@@ -371,7 +462,7 @@ export class CompactionQueue {
       // Entry not found in L2 — skip (may have been deleted or L2 insert
       // failed; backfill on next startup handles the reconciliation case).
       log(`compaction skipped: entry ${safeId} not found in L2 (cortex=${safeCortex})`);
-      return;
+      return 'done';
     }
 
     const { newEntry, embedding } = entryWithEmbedding;
@@ -403,7 +494,7 @@ export class CompactionQueue {
           `compaction triage: skipped LLM (entry=${safeId}, cortex=${safeCortex}, ` +
           `max_cosine=${maxSimilarity.toFixed(4)}, threshold=${threshold}) — no_compaction_needed`,
         );
-        return;
+        return 'done';
       }
     }
     // ── End triage gate ───────────────────────────────────────────────────────
@@ -417,7 +508,7 @@ export class CompactionQueue {
         `[dry-run] would compact entry=${safeId} cortex=${safeCortex} ` +
         `content="${newEntry.content.slice(0, 60)}${newEntry.content.length > 60 ? '…' : ''}"`,
       );
-      return;
+      return 'done';
     }
 
     // --- live path (AGT-301) ---
@@ -447,7 +538,7 @@ export class CompactionQueue {
     if (candidates.length === 0) {
       // No usable candidates — skip LLM call. Raw entry remains as current state.
       log(`compaction skipped: no candidates for entry=${safeId} cortex=${safeCortex}`);
-      return;
+      return 'done';
     }
 
     const { runCompaction } = await import('./call.js');
@@ -511,7 +602,15 @@ export class CompactionQueue {
       safeResult,
       job.cortex,
     );
+    return 'done';
   }
+}
+
+/** `disabled`: the kill-switch drained the job without deciding anything. */
+type PipelineOutcome = 'done' | 'disabled';
+
+function jobKey(entryId: string, cortex: string): string {
+  return `${cortex}\u0000${entryId}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -520,16 +619,15 @@ export class CompactionQueue {
 
 /**
  * On daemon startup, scan each cortex for raw `kind=memory` L1 entries that
- * have no corresponding row in `compaction_links` (i.e., have not been
- * compacted yet), and enqueue them. Capped at BACKFILL_CAP (100) per cortex
- * — full backfill is `think reindex`.
+ * still need compaction and enqueue them, newest first, capped at
+ * BACKFILL_CAP (100) per cortex. Older entries are reached by later restarts
+ * or by `think compaction backfill`.
  *
- * Reads L1 JSONL files directly (same directory layout as sync-handler.ts).
- * Skips entries whose `compacted_from` is non-null (they are compactions, not
- * raw entries). Skips entries already present in `compaction_links.raw_id`.
- * Skips entries whose L2 `compaction_status = 'permanently_skipped'` (AGT-302) —
- * these stay raw forever unless explicitly re-queued via a future `think
- * compaction retry` command.
+ * What counts as "still needs compaction" is defined once, in
+ * `lib/compaction-scan.ts`: a raw entry with no compaction (local link or an
+ * L1 compaction line from any peer) that this machine has not finished with
+ * (`completed`) or given up on (`permanently_skipped` — those come back only
+ * through `think compaction retry`).
  *
  * @param queue     The CompactionQueue to enqueue jobs into.
  * @param cortexes  List of cortex names to scan (from config.cortex.active or
@@ -539,8 +637,6 @@ export function scanAndEnqueueUncompacted(
   queue: CompactionQueue,
   cortexes: string[],
 ): void {
-  const repoPath = getRepoPath();
-
   for (const cortex of cortexes) {
     let safeCortex: string;
     try {
@@ -550,90 +646,86 @@ export function scanAndEnqueueUncompacted(
       continue;
     }
 
-    const cortexDir = path.join(repoPath, safeCortex);
-    if (!fs.existsSync(cortexDir)) continue;
-
-    // Per-id existence checker for compaction_links — O(1) per candidate.
-    const isAlreadyCompacted = makeCompactionExistsChecker(safeCortex);
-
-    // Per-id checker for permanently-skipped status (AGT-302).
-    const isPermanentlySkipped = makePermanentlySkippedChecker(safeCortex);
-
-    // Read all L1 JSONL pages for this cortex (sorted ascending = oldest first).
-    let pages: string[] = [];
-    try {
-      pages = fs.readdirSync(cortexDir)
-        .filter(f => /^\d{6}\.jsonl$/.test(f))
-        .sort();
-    } catch {
-      continue;
+    const scan = scanUncompacted(safeCortex, { limit: BACKFILL_CAP, keep: 'newest' });
+    let enqueued = 0;
+    for (const entry of scan.entries) {
+      if (queue.enqueue(entry.id, safeCortex)) enqueued += 1;
     }
 
-    // Collect candidate entry_ids (kind=memory, compacted_from=null, not in compaction_links,
-    // not permanently_skipped). We scan newest-first so the backfill cap favours recent entries.
-    const candidates: string[] = [];
-
-    outer:
-    for (let p = pages.length - 1; p >= 0; p--) {
-      const pagePath = path.join(cortexDir, pages[p]);
-      let raw: string;
-      try {
-        raw = fs.readFileSync(pagePath, 'utf-8');
-      } catch {
-        continue;
-      }
-
-      // Read lines in reverse order within each page (newest entries last → reverse).
-      const lines = raw.split('\n').filter(l => l.length > 0).reverse();
-
-      for (const line of lines) {
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-
-        const id = typeof parsed.id === 'string' ? parsed.id : null;
-        if (id === null) continue;
-
-        const kind = typeof parsed.kind === 'string' ? parsed.kind : 'memory';
-        if (kind !== 'memory') continue;
-
-        // Skip compaction entries (compacted_from is non-null array with ≥1 element).
-        if (Array.isArray(parsed.compacted_from) && parsed.compacted_from.length > 0) continue;
-
-        // Skip if already compacted (O(1) per-id existence check).
-        if (isAlreadyCompacted !== null && isAlreadyCompacted(id)) continue;
-
-        // Skip permanently-skipped entries — they stay raw until explicitly
-        // re-queued via a future `think compaction retry` command.
-        if (isPermanentlySkipped !== null && isPermanentlySkipped(id)) continue;
-
-        // Skip tombstoned entries.
-        if (parsed.deleted_at !== null && parsed.deleted_at !== undefined) continue;
-
-        // Skip forgotten entries (`think forget`, AGT-2331): the original line
-        // stays in L1, but its content must never be compacted again.
-        if (isForgotten(getCortexDb(safeCortex), id)) continue;
-
-        candidates.push(id);
-        if (candidates.length >= BACKFILL_CAP) break outer;
-      }
-    }
-
-    // Enqueue in chronological order (reverse the newest-first list).
-    for (let i = candidates.length - 1; i >= 0; i--) {
-      queue.enqueue(candidates[i], safeCortex);
-    }
-
-    if (candidates.length > 0) {
-      const capMsg = candidates.length === BACKFILL_CAP
-        ? ` (cap reached — run 'think reindex' for full backfill)`
+    if (enqueued > 0) {
+      const capMsg = scan.totalMatching > scan.entries.length
+        ? ` (cap reached, ${scan.totalMatching - scan.entries.length} more waiting — run 'think compaction backfill' to work them off)`
         : '';
-      log(`backfill: enqueued ${candidates.length} uncompacted entries for cortex '${sanitizeForLog(safeCortex)}'${capMsg}`);
+      log(`backfill: enqueued ${enqueued} uncompacted entries for cortex '${sanitizeForLog(safeCortex)}'${capMsg}`);
     }
   }
+}
+
+/**
+ * Clear the statuses a stopped daemon left behind (think-cli#120).
+ *
+ * The queue lives in memory, so when this runs — at daemon startup, before
+ * anything is enqueued — a row that says `queued`, `running` or `deferred`
+ * cannot belong to a live run: nothing is running yet. Left alone, a
+ * `running` row stays `running` for good.
+ *
+ * `queued` rows are cleared (pending); the startup scan re-enqueues the ones
+ * inside its cap. Rows that were actually in progress — `running` and
+ * `deferred` — are returned so the caller can put them straight back in the
+ * queue instead of leaving them to the cap.
+ *
+ * Returns the counts cleared per status and the interrupted ids. Never
+ * throws: an unavailable DB yields zeros.
+ */
+export function resetInterruptedCompactions(cortexName: string): {
+  running: number;
+  deferred: number;
+  queued: number;
+  interruptedIds: string[];
+} {
+  const none = { running: 0, deferred: 0, queued: 0, interruptedIds: [] as string[] };
+  try {
+    const db = getCortexDb(cortexName);
+    const rows = db.prepare(
+      "SELECT id, compaction_status AS status FROM memories WHERE compaction_status IN ('queued', 'running', 'deferred')",
+    ).all() as { id: string; status: string }[];
+    if (rows.length === 0) return none;
+
+    db.prepare(
+      "UPDATE memories SET compaction_status = NULL WHERE compaction_status IN ('queued', 'running', 'deferred')",
+    ).run();
+
+    const out = { ...none, interruptedIds: [] as string[] };
+    for (const row of rows) {
+      if (row.status === 'running') out.running += 1;
+      else if (row.status === 'deferred') out.deferred += 1;
+      else out.queued += 1;
+      if (row.status !== 'queued') out.interruptedIds.push(row.id);
+    }
+    return out;
+  } catch {
+    return none;
+  }
+}
+
+/**
+ * Startup step for one cortex: clear stale statuses, then re-queue the
+ * entries that were in progress when the daemon stopped. Entries that are
+ * already compacted, deleted or gone are filtered out by the pipeline.
+ */
+export function recoverInterruptedCompactions(queue: CompactionQueue, cortexName: string): void {
+  const reset = resetInterruptedCompactions(cortexName);
+  const total = reset.running + reset.deferred + reset.queued;
+  if (total === 0) return;
+
+  let requeued = 0;
+  for (const id of reset.interruptedIds) {
+    if (queue.enqueue(id, cortexName)) requeued += 1;
+  }
+  log(
+    `startup: cleared stale compaction status on ${total} entries in cortex '${sanitizeForLog(cortexName)}' ` +
+    `(running=${reset.running}, deferred=${reset.deferred}, queued=${reset.queued}); re-queued ${requeued} interrupted`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -641,64 +733,40 @@ export function scanAndEnqueueUncompacted(
 // ---------------------------------------------------------------------------
 
 /**
- * Set the `compaction_status` column on an L2 memories row.
+ * Set the `compaction_status` column on an L2 memories row, and with it the
+ * skip reason: recorded for `permanently_skipped`, cleared for every other
+ * status. `null` returns the entry to pending.
  * Silently no-ops if the DB or row is unavailable — L2 is derived and
  * the queue continues regardless of whether this write succeeds.
  */
 function setCompactionStatus(
   entryId: string,
   cortexName: string,
-  status: 'queued' | 'running' | 'completed' | 'permanently_skipped',
+  status: CompactionStatus | null,
+  skipReason: CompactionSkipReason | null = null,
 ): void {
   try {
     const db = getCortexDb(cortexName);
-    db.prepare('UPDATE memories SET compaction_status = ? WHERE id = ?').run(status, entryId);
+    db.prepare('UPDATE memories SET compaction_status = ?, compaction_skip_reason = ? WHERE id = ?')
+      .run(status, status === 'permanently_skipped' ? skipReason : null, entryId);
   } catch {
     // Non-fatal — L2 status is advisory; the queue's in-memory state is authoritative.
   }
 }
 
-/**
- * Returns a prepared-statement checker that returns true when an entry's
- * `compaction_status` is `'permanently_skipped'`. Used by
- * `scanAndEnqueueUncompacted` to exclude dead entries from the backfill.
- *
- * Returns `null` when the DB is unavailable — callers should treat this as
- * "no entries are permanently skipped" and proceed with backfill normally.
- */
-function makePermanentlySkippedChecker(cortexName: string): ((id: string) => boolean) | null {
+/** True when a compaction of this raw entry is recorded on this machine. */
+function hasCompactionLink(entryId: string, cortexName: string): boolean {
   try {
     const db = getCortexDb(cortexName);
-    const stmt = db.prepare(
-      "SELECT 1 FROM memories WHERE id = ? AND compaction_status = 'permanently_skipped' LIMIT 1",
-    );
-    return (id: string): boolean => stmt.get(id) !== undefined;
+    return db.prepare('SELECT 1 FROM compaction_links WHERE raw_id = ? LIMIT 1').get(entryId) !== undefined;
   } catch {
-    return null;
+    return false;
   }
 }
 
 // ---------------------------------------------------------------------------
-// DB helpers for compaction_links
+// L2 readers
 // ---------------------------------------------------------------------------
-
-/**
- * Returns a prepared-statement checker for the `compaction_links` table.
- * Used by `scanAndEnqueueUncompacted` to test per-id existence without loading
- * the entire table (avoids O(N) bulk load for large cortexes).
- *
- * Returns `null` when the DB is unavailable — callers should treat this as
- * "no compactions exist" and enqueue all candidates.
- */
-function makeCompactionExistsChecker(cortexName: string): ((id: string) => boolean) | null {
-  try {
-    const db = getCortexDb(cortexName);
-    const stmt = db.prepare('SELECT 1 FROM compaction_links WHERE raw_id = ? LIMIT 1');
-    return (id: string): boolean => stmt.get(id) !== undefined;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Read an entry's content, timestamp, and embedding from the L2 memories

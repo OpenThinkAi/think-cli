@@ -23,6 +23,7 @@ import { REPO_INDEX_CHECK_ID } from '../../../src/lib/doctor/repo-index.js';
 import { DAEMON_CHECK_ID } from '../../../src/lib/doctor/daemon.js';
 import { LLM_PROVIDERS_CHECK_ID } from '../../../src/lib/doctor/llm-providers.js';
 import { CLAUDE_INTEGRATION_CHECK_ID } from '../../../src/lib/doctor/claude-integration.js';
+import { COMPACTION_BACKLOG_CHECK_ID } from '../../../src/lib/doctor/compaction-backlog.js';
 import { THINK_HOMES_CHECK_ID } from '../../../src/lib/doctor/think-homes.js';
 import { SALVAGE_COMMIT_CHECK_ID } from '../../../src/lib/doctor/salvage-commit.js';
 import { RETIRED_VOCABULARY_CHECK_ID } from '../../../src/lib/doctor/retired-vocabulary.js';
@@ -48,6 +49,7 @@ describe('doctorChecks (AGT-1308 AC1)', () => {
       REPO_INDEX_CHECK_ID,
       DAEMON_CHECK_ID,
       LLM_PROVIDERS_CHECK_ID,
+      COMPACTION_BACKLOG_CHECK_ID,
       CLAUDE_INTEGRATION_CHECK_ID,
       THINK_HOMES_CHECK_ID,
       SALVAGE_COMMIT_CHECK_ID,
