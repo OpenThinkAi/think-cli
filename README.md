@@ -232,7 +232,9 @@ whether it is routed there by name, by `default` or as the `fallback`. Leave `mo
 out and each operation uses its own built-in model: `claude-haiku-4-5` for
 `compaction`, `supersession`, `retro-dedupe`, `summary` and `dashboard`,
 `claude-sonnet-4-6` for `terminal-event` and `long-term`. `think doctor` prints the
-model each operation will call. The dashboard's ask box is the exception: it does not
+model each operation will call. Any model id works, including one released after your
+think: there is no list of supported models, and think drops an optional request setting
+the model refuses and tries again. The dashboard's ask box is the exception: it does not
 go through a provider and uses `dashboard.ask.model`, or `claude-haiku-4-5`.
 
 Operations you can assign: `compaction`, `supersession`, `terminal-event`,

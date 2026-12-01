@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [3.10.2] — 2026-11-30
+
+Any model id can be set on an `anthropic` provider, including one released after this
+build: think keeps no list of supported models (think-cli#129).
+
+### Changed
+
+- **think adapts its request to the model, one setting at a time.** 3.10.1 chose between two fixed request forms, so a future model that refused some other optional setting would have failed until think was changed. Now, when the API answers a compaction or supersession request with a 400 that names an optional setting think sent (`temperature`, `output_config` / effort, `tool_choice`, `disable_parallel_tool_use`), think turns that one setting off for that model, sends the request again, and remembers the result until the daemon restarts. The tool and the instruction to call it are always sent. A wrong first guess costs one extra call per setting, once; an error that names none of those settings is not retried.
+
+### Not changed
+
+- **Older models get the request they always got.** Haiku 4.5, Sonnet 4.6, Opus 4.6 and earlier still start from a forced tool call with a `temperature`. The id pattern behind that is only a first guess that saves a rejected call; it does not decide which models can be used.
+
 ## [3.10.1] — 2026-11-30
 
 Compaction and supersession work on Claude Sonnet 5.5 and Opus 5.5, and a request the
