@@ -49,20 +49,30 @@ export const THINKING_HEADROOM_TOKENS = 4096;
  * with a 400, as do the Fable 5.1+ models; Opus 4.7 and later reject
  * `temperature`.
  */
-const FORCED_SHAPE_MODELS = /^claude-(?:3|haiku-4-5|sonnet-4|opus-4-(?:0|1|5|6)(?!\d)|opus-4(?!-\d))/;
+const FORCED_SHAPE_MODELS = /^claude-(?:3|haiku-4-5|sonnet-4|opus-4)/;
+/** The Opus 4 releases that are NOT in that set: 4.7 and 4.8 reject `temperature`. */
+const NEWER_OPUS_4 = /^claude-opus-4-[78](?!\d)/;
 
 /** Corrections learned from the API in this process, by model id. */
 const learnedShapes = new Map<string, StrictShape>();
 
 function strictShapeFor(model: string): StrictShape {
-  return learnedShapes.get(model) ?? (FORCED_SHAPE_MODELS.test(model) ? 'forced' : 'auto');
+  const learned = learnedShapes.get(model);
+  if (learned) return learned;
+  return FORCED_SHAPE_MODELS.test(model) && !NEWER_OPUS_4.test(model) ? 'forced' : 'auto';
 }
 
-/** A 400 saying this model does not take forced tool choice or sampling parameters. */
-function rejectsForcedShape(err: unknown): boolean {
+/**
+ * A 400 that names a field only one of the two shapes sends: the model wants
+ * the other shape. Forced sends a named tool_choice and sampling parameters;
+ * auto sends `output_config` (effort). Both send `tool_choice`, so a
+ * complaint about it counts for whichever shape was sent.
+ */
+function rejectsShape(err: unknown, shape: StrictShape): boolean {
   if (typeof err !== 'object' || err === null) return false;
   const e = err as { status?: unknown; message?: unknown };
-  return e.status === 400 && typeof e.message === 'string' && /tool_choice|temperature|top_p|top_k/.test(e.message);
+  if (e.status !== 400 || typeof e.message !== 'string') return false;
+  return (shape === 'forced' ? /tool_choice|temperature|top_p|top_k/ : /tool_choice|output_config|effort/).test(e.message);
 }
 
 /** Forget what was learned. Test seam only. */
@@ -231,8 +241,9 @@ export class AnthropicLlmClient implements LlmClient {
     } catch (err) {
       // The id-based guess was wrong for this model: the API said so. Use the
       // other shape from now on in this process, and once for this request.
-      if (shape !== 'forced' || !rejectsForcedShape(err)) throw err;
-      shape = 'auto';
+      // A second rejection propagates; the shapes are never tried in a loop.
+      if (!rejectsShape(err, shape)) throw err;
+      shape = shape === 'forced' ? 'auto' : 'forced';
       learnedShapes.set(model, shape);
       response = await send(shape, baseMessages);
     }

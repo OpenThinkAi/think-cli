@@ -257,6 +257,45 @@ describe('strict requests by model (think-cli#129)', () => {
     expect(create.mock.calls.map((c) => c[0].tool_choice.type)).toEqual(['tool', 'auto', 'auto']);
   });
 
+  it.each([
+    'claude-haiku-4-5',
+    'claude-sonnet-4-6',
+    'claude-opus-4-6',
+    'claude-opus-4-20250514',
+    'claude-opus-4-1-20250805',
+    'claude-sonnet-4-5-20250929',
+    'claude-3-5-haiku-20241022',
+  ])('%s keeps the forced request', async (model) => {
+    const create = vi.fn(async (_body: Body) => toolUse());
+    await new AnthropicLlmClient({ messagesCreate: create, model }).complete(strictReq());
+    expect(create.mock.calls[0][0].tool_choice.type).toBe('tool');
+    expect(create.mock.calls[0][0].output_config).toBeUndefined();
+  });
+
+  it('learns the other way too: a model given the auto shape that rejects effort gets the forced one', async () => {
+    const create = vi.fn(async (body: Body) => {
+      if (body.output_config) {
+        throw Object.assign(new Error('400 invalid_request_error: output_config: Extra inputs are not permitted'), { status: 400 });
+      }
+      return toolUse();
+    });
+    // An id the table does not know, served by a model that predates effort.
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'anthropic.claude-opus-4-1-v1' });
+
+    expect((await client.complete(strictReq())).json).toEqual({ value: 'ok' });
+    await client.complete(strictReq());
+    expect(create.mock.calls.map((c) => c[0].tool_choice.type)).toEqual(['auto', 'tool', 'tool']);
+  });
+
+  it('a second rejection propagates: the two shapes are never tried in a loop', async () => {
+    const create = vi.fn(async (_body: Body): Promise<never> => {
+      throw Object.assign(new Error('400 invalid_request_error: tool_choice: not supported'), { status: 400 });
+    });
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
+    await expect(client.complete(strictReq())).rejects.toThrow('tool_choice');
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it('does not swallow any other error', async () => {
     const create = vi.fn(async (_body: Body): Promise<never> => {
       throw Object.assign(new Error('401 invalid x-api-key'), { status: 401 });

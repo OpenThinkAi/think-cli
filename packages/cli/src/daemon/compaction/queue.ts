@@ -389,7 +389,7 @@ export class CompactionQueue {
           // fix + daemon restart re-picks up the entry via backfill.
           setCompactionStatus(job.entry_id, job.cortex, null);
           log(
-            `compaction not run: this machine's LLM configuration or the request it builds was refused, so the entry stays pending ` +
+            `compaction not run, entry stays pending: the provider refused this machine's LLM configuration or request ` +
             `(entry=${safeId}, cortex=${safeCortex}): ${safeMsg}`,
           );
           return 'finished';

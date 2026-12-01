@@ -100,8 +100,7 @@ export function classifyCompactionError(err: unknown): CompactionFailureKind {
     // the same answer: retrying it, then skipping the entry, strands every
     // entry written while the setting is wrong (think-cli#129).
     if (e.status === 400) {
-      const message = typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : '';
-      return TOO_LARGE_400.test(message) ? 'content' : 'config';
+      return TOO_LARGE_400.test(err instanceof Error ? err.message : '') ? 'content' : 'config';
     }
     return e.status >= 500 || e.status === 429 ? 'outage' : 'transient';
   }
