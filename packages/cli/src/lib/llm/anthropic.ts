@@ -36,48 +36,74 @@ import {
 /** Default model for the Anthropic path when a request omits `model`. */
 const DEFAULT_MODEL = 'claude-sonnet-4-6';
 
-type StrictShape = 'forced' | 'auto';
-
-/** Output tokens added to a request on a model that thinks on every call. */
+/** Output tokens added to a request on a model that may think on every call. */
 export const THINKING_HEADROOM_TOKENS = 4096;
 
 /**
- * Models known to take the original strict request: forced tool choice, a
- * `temperature`, and no thinking unless asked. Everything else, including an
- * id this build has never heard of, gets the `auto` shape, which every current
- * model accepts. Claude Opus 5.5 and Sonnet 5.5 answer a forced tool choice
- * with a 400, as do the Fable 5.1+ models; Opus 4.7 and later reject
- * `temperature`.
+ * The optional parts of a strict request. Any model id is sent as given: this
+ * build keeps NO list of models it "supports". What varies by model is which
+ * optional settings it accepts, and that is learned from the API. A 400 that
+ * names one of these settings turns that setting off for the model, the
+ * request is sent again, and the result is remembered for the process
+ * (think-cli#129). So a model released after this build needs no change here.
  */
-const FORCED_SHAPE_MODELS = /^claude-(?:3|haiku-4-5|sonnet-4|opus-4)/;
-/** The Opus 4 releases that are NOT in that set: 4.7 and 4.8 reject `temperature`. */
-const NEWER_OPUS_4 = /^claude-opus-4-[78](?!\d)/;
-
-/** Corrections learned from the API in this process, by model id. */
-const learnedShapes = new Map<string, StrictShape>();
-
-function strictShapeFor(model: string): StrictShape {
-  const learned = learnedShapes.get(model);
-  if (learned) return learned;
-  return FORCED_SHAPE_MODELS.test(model) && !NEWER_OPUS_4.test(model) ? 'forced' : 'auto';
+interface StrictOptions {
+  /**
+   * `forced` names the tool in tool_choice. `auto` offers it and tells the
+   * model to call it, with `disable_parallel_tool_use`. `plain` is auto
+   * without that flag. `omit` sends no tool_choice at all.
+   */
+  toolChoice: 'forced' | 'auto' | 'plain' | 'omit';
+  /** Send the caller's `temperature`. */
+  temperature: boolean;
+  /** Send `output_config: { effort: "low" }`. */
+  effort: boolean;
 }
 
 /**
- * A 400 that names a field only one of the two shapes sends: the model wants
- * the other shape. Forced sends a named tool_choice and sampling parameters;
- * auto sends `output_config` (effort). Both send `tool_choice`, so a
- * complaint about it counts for whichever shape was sent.
+ * A first guess, to save a rejected call on models whose behaviour is known.
+ * Older models take the original request (forced tool choice, a temperature).
+ * Everything else, including every id this build has never heard of, starts
+ * from the form the current models accept. A wrong guess costs one extra call
+ * per setting, once per process; it never stops a model from being used.
  */
-function rejectsShape(err: unknown, shape: StrictShape): boolean {
-  if (typeof err !== 'object' || err === null) return false;
+const ORIGINAL_REQUEST_MODELS = /^claude-(?:3|haiku-4-5|sonnet-4|opus-4)/;
+/** The Opus 4 releases that are NOT in that set: 4.7 and 4.8 reject `temperature`. */
+const NEWER_OPUS_4 = /^claude-opus-4-[78](?!\d)/;
+
+function guessStrictOptions(model: string): StrictOptions {
+  return ORIGINAL_REQUEST_MODELS.test(model) && !NEWER_OPUS_4.test(model)
+    ? { toolChoice: 'forced', temperature: true, effort: false }
+    : { toolChoice: 'auto', temperature: false, effort: true };
+}
+
+/** What the API has taught this process, by model id. */
+const learnedOptions = new Map<string, StrictOptions>();
+
+/**
+ * Turn off the one optional setting a 400 names, or return null when the
+ * error is not about a setting this request sent (the caller then rethrows).
+ * Each step removes something, so the corrections end.
+ */
+function withoutRejectedSetting(err: unknown, sent: StrictOptions, sentTemperature: boolean): StrictOptions | null {
+  if (typeof err !== 'object' || err === null) return null;
   const e = err as { status?: unknown; message?: unknown };
-  if (e.status !== 400 || typeof e.message !== 'string') return false;
-  return (shape === 'forced' ? /tool_choice|temperature|top_p|top_k/ : /tool_choice|output_config|effort/).test(e.message);
+  if (e.status !== 400 || typeof e.message !== 'string') return null;
+  const message = e.message;
+  if (sentTemperature && /temperature|top_p|top_k/.test(message)) return { ...sent, temperature: false };
+  if (sent.effort && /output_config|effort/.test(message)) return { ...sent, effort: false };
+  if (sent.toolChoice === 'auto' && /disable_parallel_tool_use/.test(message)) return { ...sent, toolChoice: 'plain' };
+  if (/tool_choice/.test(message)) {
+    if (sent.toolChoice === 'forced') return { ...sent, toolChoice: 'auto' };
+    if (sent.toolChoice === 'auto') return { ...sent, toolChoice: 'plain' };
+    if (sent.toolChoice === 'plain') return { ...sent, toolChoice: 'omit' };
+  }
+  return null;
 }
 
 /** Forget what was learned. Test seam only. */
-export function resetLearnedStrictShapes(): void {
-  learnedShapes.clear();
+export function resetLearnedStrictOptions(): void {
+  learnedOptions.clear();
 }
 
 /** The slice of the Agent SDK `query` we depend on — injectable for tests. */
@@ -204,48 +230,48 @@ export class AnthropicLlmClient implements LlmClient {
     const model = this.modelFor(req);
     const baseMessages: Array<Record<string, unknown>> = req.messages.map((m) => ({ role: m.role, content: m.content }));
 
-    // The request takes one of two shapes, by what the model accepts
-    // (think-cli#129). `forced` is the original: tool_choice names the tool.
-    // `auto` is for models that reject forced tool choice and sampling
-    // parameters and think on every request: the tool is offered with
-    // tool_choice auto, the system prompt says to call it, effort is low,
-    // and max_tokens gets headroom because thinking spends output tokens.
-    const send = (shape: StrictShape, messages: Array<Record<string, unknown>>) =>
-      shape === 'forced'
-        ? create({
-            model,
-            max_tokens: req.maxTokens,
-            ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-            system: [systemBlock],
-            tools: [tool],
-            tool_choice: { type: 'tool', name: schema.name, disable_parallel_tool_use: true },
-            messages,
-          })
-        : create({
-            model,
-            max_tokens: req.maxTokens + THINKING_HEADROOM_TOKENS,
-            output_config: { effort: 'low' },
-            system: [
+    const sendsTemperature = req.temperature !== undefined;
+    const send = (o: StrictOptions, messages: Array<Record<string, unknown>>) => {
+      const forced = o.toolChoice === 'forced';
+      return create({
+        model,
+        // Without a forced tool call the model may think first, and thinking
+        // is billed against max_tokens: leave room for it.
+        max_tokens: forced ? req.maxTokens : req.maxTokens + THINKING_HEADROOM_TOKENS,
+        ...(o.temperature && sendsTemperature ? { temperature: req.temperature } : {}),
+        ...(o.effort ? { output_config: { effort: 'low' } } : {}),
+        system: forced
+          ? [systemBlock]
+          : [
               systemBlock,
               { type: 'text', text: `Respond only by calling the ${schema.name} tool. Do not answer in text.` },
             ],
-            tools: [tool],
-            tool_choice: { type: 'auto', disable_parallel_tool_use: true },
-            messages,
-          });
+        tools: [tool],
+        ...(o.toolChoice === 'forced'
+          ? { tool_choice: { type: 'tool', name: schema.name, disable_parallel_tool_use: true } }
+          : o.toolChoice === 'auto'
+            ? { tool_choice: { type: 'auto', disable_parallel_tool_use: true } }
+            : o.toolChoice === 'plain'
+              ? { tool_choice: { type: 'auto' } }
+              : {}),
+        messages,
+      });
+    };
 
-    let shape = strictShapeFor(model);
+    // Send; when the API refuses one optional setting, drop it and send again.
+    // Four settings can be dropped, so this ends in at most a few calls.
+    let options = learnedOptions.get(model) ?? guessStrictOptions(model);
     let response;
-    try {
-      response = await send(shape, baseMessages);
-    } catch (err) {
-      // The id-based guess was wrong for this model: the API said so. Use the
-      // other shape from now on in this process, and once for this request.
-      // A second rejection propagates; the shapes are never tried in a loop.
-      if (!rejectsShape(err, shape)) throw err;
-      shape = shape === 'forced' ? 'auto' : 'forced';
-      learnedShapes.set(model, shape);
-      response = await send(shape, baseMessages);
+    for (;;) {
+      try {
+        response = await send(options, baseMessages);
+        break;
+      } catch (err) {
+        const next = withoutRejectedSetting(err, options, sendsTemperature);
+        if (next === null) throw err;
+        options = next;
+        learnedOptions.set(model, options);
+      }
     }
 
     const findToolUse = (r: { content: Array<Record<string, unknown>> }) =>
@@ -256,8 +282,8 @@ export class AnthropicLlmClient implements LlmClient {
 
     // With tool_choice auto the model may answer in text. Ask once more,
     // handing its own turn back unchanged (thinking blocks included).
-    if (shape === 'auto' && !toolUse && !truncated && response.content.length > 0) {
-      response = await send(shape, [
+    if (options.toolChoice !== 'forced' && !toolUse && !truncated && response.content.length > 0) {
+      response = await send(options, [
         ...baseMessages,
         { role: 'assistant', content: response.content },
         { role: 'user', content: `Call the ${schema.name} tool now with your answer. Do not reply in text.` },
