@@ -42,6 +42,8 @@ import { getSyncCursor, setSyncCursor } from '../db/memory-queries.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { assignNextSeq } from '../db/activity-seq.js';
 import { applyMemoryTombstone, isForgotten, parseTombstone } from '../lib/memory-tombstones.js';
+import { applyDeleteOp, batchDeletedAtFor, parseDeleteOp } from '../lib/delete-batches.js';
+import { sourceIdsJsonFromLine } from '../lib/l1-entry.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -474,6 +476,17 @@ export class PullLoop {
             continue;
           }
 
+          // Bulk soft delete or its undo (think-cli#128): one line, many
+          // entries, applied in one transaction. Idempotent, which matters
+          // because every line of a touched page is re-read on each commit.
+          const deleteOp = parseDeleteOp(entry);
+          if (deleteOp) {
+            const r = applyDeleteOp(getCortexDb(safeCortex), deleteOp);
+            if (r.deleted > 0) this.log(`applied delete batch ${deleteOp.batchId}: hid ${r.deleted} ${r.deleted === 1 ? 'entry' : 'entries'}`);
+            if (r.restored > 0) this.log(`applied restore of ${deleteOp.batchId}: restored ${r.restored} ${r.restored === 1 ? 'entry' : 'entries'}`);
+            continue;
+          }
+
           const entryId = typeof entry.id === 'string' ? entry.id : null;
           if (!entryId) continue;
 
@@ -513,7 +526,7 @@ export class PullLoop {
     const originPeerId = typeof entry.origin_peer_id === 'string' ? entry.origin_peer_id : null;
     const kind = typeof entry.kind === 'string' ? entry.kind : 'memory';
     const topicsJson = Array.isArray(entry.topics) ? JSON.stringify(entry.topics) : null;
-    const deletedAt = typeof entry.deleted_at === 'string' ? entry.deleted_at : null;
+    const lineDeletedAt = typeof entry.deleted_at === 'string' ? entry.deleted_at : null;
 
     if (!content) return;
 
@@ -533,12 +546,16 @@ export class PullLoop {
       // original entry's id with deleted_at set. When the row was already
       // ingested live, apply the deletion — otherwise a peer's retraction
       // never lands here and the entry stays live for this member forever.
-      if (deletedAt !== null && existing.deleted_at === null) {
+      if (lineDeletedAt !== null && existing.deleted_at === null) {
         db.prepare('UPDATE memories SET deleted_at = ? WHERE id = ?')
-          .run(deletedAt, entryId);
+          .run(lineDeletedAt, entryId);
       }
       return;
     }
+
+    // A delete batch can be read before the entry it names (lines from
+    // different peers interleave): such an entry arrives already hidden.
+    const deletedAt = lineDeletedAt ?? batchDeletedAtFor(db, entryId);
 
     // Embed the content.
     let embeddingBytes: Buffer | null = null;
@@ -571,7 +588,7 @@ export class PullLoop {
       ts,
       author,
       content,
-      JSON.stringify([]),
+      sourceIdsJsonFromLine(entry.source_ids),
       ts,
       deletedAt,
       originPeerId,

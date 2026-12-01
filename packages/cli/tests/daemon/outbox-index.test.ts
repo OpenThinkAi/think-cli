@@ -152,6 +152,36 @@ describe('indexPendingOutboxEntries', () => {
     expect(await memoryRows('delta')).toHaveLength(0);
   });
 
+  it('never indexes a bulk delete or restore line as a row (think-cli#128)', async () => {
+    // What a bulk `think delete` and its undo leave in the outbox until the
+    // next drain. Neither has content; the restore line has no deleted_at.
+    await enqueue('delta2', {
+      kind: 'delete-batch', id: 'del-20261130-0a1b2c3d/0', batch_id: 'del-20261130-0a1b2c3d', ids: ['e-1'],
+      ts: '2026-11-30T10:00:00.000Z', deleted_at: '2026-11-30T10:00:00.000Z',
+    });
+    await enqueue('delta2', {
+      kind: 'restore-batch', id: 'res-del-20261130-0a1b2c3d', batch_id: 'del-20261130-0a1b2c3d',
+      ts: '2026-11-30T11:00:00.000Z',
+    });
+
+    const { indexPendingOutboxEntries } = await import('../../src/daemon/outbox-index.js');
+    expect(await indexPendingOutboxEntries(['delta2'], writeLine)).toBe(0);
+    expect(await memoryRows('delta2')).toHaveLength(0);
+    // Deliberately skipped, not reported as broken.
+    expect(logLines.join('\n')).not.toContain('skipping');
+  });
+
+  it('keeps the source ids of the line it indexes (think-cli#128)', async () => {
+    await enqueue('delta3', makeEntry({ id: 'e-src', source_ids: ['github:o/r:pr:63:merged'] }));
+
+    const { indexPendingOutboxEntries } = await import('../../src/daemon/outbox-index.js');
+    expect(await indexPendingOutboxEntries(['delta3'], writeLine)).toBe(1);
+    const { getCortexDb } = await import('../../src/db/engrams.js');
+    const row = getCortexDb('delta3').prepare("SELECT source_ids FROM memories WHERE id = 'e-src'").get() as
+      { source_ids: string };
+    expect(row.source_ids).toBe('["github:o/r:pr:63:merged"]');
+  });
+
   it('skips a malformed line and keeps going', async () => {
     const { getCortexDb } = await import('../../src/db/engrams.js');
     getCortexDb('eps')

@@ -571,6 +571,41 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 23,
+    up: (db) => {
+      // think-cli#128: bulk soft deletes (`think delete` with selectors) and
+      // their undo. One L1 line names many entries, so a peer needs to know
+      // which entries a batch covered to restore them later. Built from the
+      // `delete-batch` / `restore-batch` lines this peer wrote or pulled; a
+      // `think reindex` rebuilds it from L1.
+      //   delete_batches         one row per batch
+      //     deleted_at    the batch's delete time: what members' deleted_at is
+      //                   set to, and what a restore matches on. '' for a
+      //                   batch known only from its restore line.
+      //     selector      what was selected, as text, for `--batches`
+      //     restored_at   set once the batch has been restored
+      //   delete_batch_members   the entry ids a batch covers
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS delete_batches (
+          batch_id TEXT PRIMARY KEY,
+          deleted_at TEXT NOT NULL,
+          author TEXT,
+          origin_peer_id TEXT,
+          selector TEXT,
+          restored_at TEXT
+        ) STRICT;
+      `);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS delete_batch_members (
+          batch_id TEXT NOT NULL,
+          id TEXT NOT NULL,
+          PRIMARY KEY (batch_id, id)
+        ) STRICT, WITHOUT ROWID;
+      `);
+      db.exec('CREATE INDEX IF NOT EXISTS idx_delete_batch_members_id ON delete_batch_members(id);');
+    },
+  },
 ];
 
 /** Returns the per-cortex SQLite connection (holds engrams, memories, and sync_cursors tables) */

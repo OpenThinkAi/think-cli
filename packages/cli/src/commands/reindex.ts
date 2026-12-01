@@ -29,6 +29,7 @@ import {
 } from '../lib/git.js';
 import { parseMemoriesJsonl } from '../lib/curator.js';
 import { applyMemoryTombstone, forgottenIdSet, parseTombstonesJsonl } from '../lib/memory-tombstones.js';
+import { parseDeleteOpsJsonl, reapplyDeleteBatches } from '../lib/delete-batches.js';
 import { resolveMemoryId } from '../lib/deterministic-id.js';
 import { getCortexDb, closeCortexDb } from '../db/engrams.js';
 import { recomputeActivitySeq } from '../db/activity-seq.js';
@@ -204,6 +205,13 @@ export async function reindexOneCortex(
       }
     }
   }
+
+  // Bulk soft deletes (think-cli#128). The pass above rewrote every row from
+  // its original line, which un-hides whatever a `delete-batch` line hid: a
+  // batch line names entries by id and is not a row of its own. Record the
+  // batch and restore lines found in L1, then bring each batch's members back
+  // to the batch's state. Batches written here but not yet in L1 are kept.
+  reapplyDeleteBatches(db, pages.flatMap(parseDeleteOpsJsonl));
 
   // Detect --force with empty L1: we deleted rows but found nothing to rebuild.
   if (force && deletedCount > 0 && total === 0) {

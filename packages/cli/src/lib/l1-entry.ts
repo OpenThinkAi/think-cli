@@ -126,3 +126,27 @@ export function validateEntryFields(
     }
   }
 }
+
+/** Most `source_ids` kept from one L1 line, and the longest one kept. */
+const MAX_SOURCE_IDS = 20;
+const MAX_SOURCE_ID_CHARS = 300;
+
+/**
+ * The `source_ids` of an L1 line as the JSON text stored in the index. A line
+ * read from a shared cortex is untrusted, so anything that is not a short
+ * string is dropped and the list is capped. `'[]'` when the line has none.
+ *
+ * Every path that copies a line into the index must use this: through 3.9.0
+ * the pull loop and the outbox replay stored `[]` whatever the line said, so
+ * entries written by `think serve` lost their source on every peer that
+ * pulled them (think-cli#128).
+ */
+export function sourceIdsJsonFromLine(raw: unknown): string {
+  if (!Array.isArray(raw)) return '[]';
+  const ids: string[] = [];
+  for (const v of raw) {
+    if (ids.length >= MAX_SOURCE_IDS) break;
+    if (typeof v === 'string' && v.length > 0 && v.length <= MAX_SOURCE_ID_CHARS) ids.push(v);
+  }
+  return JSON.stringify(ids);
+}

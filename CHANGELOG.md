@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Upgrading — behaviour changes
+
+- **A bulk delete is not applied by peers on 3.9.0 or earlier.** `think delete` with `--author`, `--since`, `--until` or `--source` writes a new kind of line to the cortex (`delete-batch`), and `--restore` writes another (`restore-batch`). Older peers skip both: nothing errors, and the entries stay visible there. A peer that pulled a batch while it was older applies it only when it runs `think reindex` after upgrading. **Do:** upgrade every peer of a shared cortex before a bulk cleanup, and run `think reindex` on any peer that was behind when the batch was pushed. `think delete --id`, `--last` and `--match` on their own write the same line as before and are applied by every peer.
+- **Peers keep the source ids of entries they pull.** The daemon's pull loop, and its replay of entries written while it was down, stored an empty `source_ids` whatever the cortex line carried, so entries written by `think serve` lost their source on every peer that pulled them. They are kept now, for entries pulled from this release on. **Do:** nothing for `think delete --source`, which also reads the cortex lines. Run `think reindex` if you want the index itself to carry the source ids of entries pulled earlier.
+
+### Added
+
+- **Bulk `think delete`: `--author`, `--since`, `--until`, `--source` (think-cli#128).** Select live memories by who wrote them, when, and where they came from (`--source github:` matches a prefix of any of an entry's `source_ids`), alone or together, and with `--match`. A bulk run never selects retros or events. It always shows what it selected first; then it asks, and without a terminal it needs `--yes`. A blank value is an error, never "everything". One run hides at most 10,000 entries, oldest first (`--limit` for fewer), and says how many are left.
+- **`think delete --dry-run`.** The count, counts by author and by month, the date range and a sample of the entries a bulk run would hide. It changes nothing.
+- **One batch per run.** The selected entries are hidden in one transaction and reach the cortex as one append and one push: a `delete-batch` line names up to 500 entries by id and does not repeat their text, so a cleanup of several thousand entries is a few lines. Peers apply each line in one transaction. Format: [`docs/cortex-sync-protocol.md`](docs/cortex-sync-protocol.md#bulk-soft-deletes).
+- **`think delete --restore <batch-id>` and `--batches`.** A bulk run prints a batch id. `--restore` makes that batch's entries visible again here and on every peer that applied it, and `--batches` lists the batches this machine knows, with who made each, what it selected and whether it was restored. A restore leaves alone an entry that was deleted again after the batch, and cannot bring back one erased with `think forget`.
+
+### Fixed
+
+- **A `think serve` event with no id is refused.** Every memory the proxy writes names its source event in `source_ids`; an event with an empty id would have written an entry no cleanup could attribute. The proxy has always set the field. The empty lists seen on peers came from the pull-loop behaviour described above.
+
+### Not changed
+
+- **Soft deletes still travel only through the cortex's git branch.** As before, a cortex synced only through a folder or a hub does not carry `think delete` to other machines, single or bulk, nor a restore. `think forget` reaches every sync surface.
+- **Existing entries are not rewritten.** Nothing backfills `source_ids` into cortex lines that lack them.
+
 ## [3.9.0] — 2026-11-30
 
 An `anthropic` provider's `model` is now the model that is called (think-cli#127). Check

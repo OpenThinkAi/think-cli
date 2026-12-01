@@ -25,7 +25,8 @@ import { assignNextSeq } from '../db/activity-seq.js';
 import { sanitizeName } from '../lib/paths.js';
 import { sanitizeForLog } from '../lib/sanitize.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
-import { validateEntryFields, type EntryKind } from '../lib/l1-entry.js';
+import { DELETE_BATCH_KIND, RESTORE_BATCH_KIND } from '../lib/delete-batches.js';
+import { sourceIdsJsonFromLine, validateEntryFields, type EntryKind } from '../lib/l1-entry.js';
 import { compactionQueue } from './compaction/queue.js';
 
 /** One pending outbox row, as read for indexing. */
@@ -127,6 +128,10 @@ async function indexOneRow(
   const id = typeof entry.id === 'string' ? entry.id : null;
   if (id === null) return false;
 
+  // Bulk delete / restore lines (think-cli#128) name other entries; they are
+  // never a row of their own, and the handler already applied them.
+  if (entry.kind === DELETE_BATCH_KIND || entry.kind === RESTORE_BATCH_KIND) return false;
+
   // Tombstone lines (delete-handler / supersession apply) reuse an existing
   // id and only mark it deleted — never a fresh row.
   if (entry.deleted_at !== null && entry.deleted_at !== undefined) return false;
@@ -178,7 +183,7 @@ async function indexOneRow(
     ts,
     author,
     content,
-    JSON.stringify([]),
+    sourceIdsJsonFromLine(entry.source_ids),
     ts,
     null,
     originPeerId,

@@ -201,6 +201,13 @@ export function writeMemoriesForEvent(
   if (trimmedPeerId.length === 0) {
     throw new Error('writeMemoriesForEvent: peerId must be a non-empty string');
   }
+  // Every proxy memory names the event it came from in `source_ids`, which is
+  // how a cleanup later tells one source's entries from another's
+  // (`think delete --source github:`). An event with no id would write an
+  // unattributable entry, so it is refused here (think-cli#128).
+  if (typeof event.id !== 'string' || event.id.trim().length === 0) {
+    throw new Error('writeMemoriesForEvent: event.id must be a non-empty string');
+  }
   // sanitizeName throws on path-traversal / disallowed chars.
   const safeCortex = sanitizeName(cortexName);
 

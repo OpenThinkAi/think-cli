@@ -39,6 +39,7 @@ import { DEFAULT_DAEMON_TCP_PORT } from '../lib/daemon-constants.js';
 import { parseLineFraming, dispatchRequest } from './protocol.js';
 import { handleSync } from './sync-handler.js';
 import { handleDelete, handleForget } from './delete-handler.js';
+import { handleDeleteBatches, handleDeleteBulk, handleDeleteRestore } from './delete-bulk-handler.js';
 import { handleRetroMigrate } from './retro-migrate-handler.js';
 import { handleStatus } from './status.js';
 import {
@@ -782,6 +783,9 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     ],
     ['sync', handleSync],
     ['delete', handleDelete],
+    ['delete_bulk', handleDeleteBulk],
+    ['delete_restore', handleDeleteRestore],
+    ['delete_batches', handleDeleteBatches],
     ['forget', handleForget],
     ['compaction_retry', handleCompactionRetry],
     ['compaction_backfill_plan', handleCompactionBackfillPlan],

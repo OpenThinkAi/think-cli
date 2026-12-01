@@ -17,15 +17,13 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import { getConfig } from '../lib/config.js';
 import {
-  CompactionFilterError,
   RETRY_REASONS,
-  parseDateBound,
-  parseLimit,
   parseRetryReason,
   BACKFILL_DEFAULT_LIMIT,
   BACKFILL_MAX_LIMIT,
   RETRY_MAX_LIMIT,
 } from '../lib/compaction-filters.js';
+import { EntryFilterError, parseDateBound, parseLimit } from '../lib/entry-filters.js';
 import { connectDaemon, DaemonUnavailableError } from '../lib/daemon-client.js';
 import type { CompactionBackfillPlan, CompactionRetryResult } from '../daemon/compaction/handlers.js';
 import type { RunOneResult } from '../daemon/compaction/queue.js';
@@ -122,7 +120,7 @@ the compacted entries to the cortex. Use --dry-run first.`,
       if (flags.reason !== undefined) params.reason = parseRetryReason(flags.reason);
       if (flags.limit !== undefined) params.limit = parseLimit(flags.limit, RETRY_MAX_LIMIT);
     } catch (err) {
-      if (err instanceof CompactionFilterError) {
+      if (err instanceof EntryFilterError) {
         fail(`Compaction retry: ${err.message}`);
         return;
       }
@@ -242,7 +240,7 @@ could not compact because the provider failed stay eligible for the next run.`,
       }
       if (flags.limit !== undefined) planParams.limit = parseLimit(flags.limit, BACKFILL_MAX_LIMIT);
     } catch (err) {
-      if (err instanceof CompactionFilterError) {
+      if (err instanceof EntryFilterError) {
         fail(`Compaction backfill: ${err.message}`);
         return;
       }
