@@ -201,7 +201,7 @@ async function runRestore(cortex: string, batchId: string): Promise<void> {
   const badge = chalk.cyan(`[${r.cortex}]`);
   if (!r.known) {
     console.error(chalk.red(
-      `${badge} no delete batch ${batchId} is known on this machine (think delete --batches lists them)`,
+      `${badge} no delete batch ${batchId} is known on this machine (think delete --batches lists them; pull first with think cortex pull, or run it on the machine that made the batch)`,
     ));
     process.exitCode = 1;
     return;
@@ -289,8 +289,25 @@ Bulk deletes:
       return;
     }
     if (modes === 1) {
+      // --restore and --batches take no other flag. Checked BEFORE dispatch:
+      // `--restore <id> --dry-run` must not perform the restore it looks like
+      // it is previewing.
+      if (!bulk && (opts.dryRun || opts.yes || opts.limit !== undefined || opts.force)) {
+        console.log(
+          `--dry-run, --yes, --limit and --force do not apply to ${opts.batches ? '--batches' : '--restore'}: ` +
+          'nothing was done. A restore has no preview; think delete --batches shows what a batch holds.',
+        );
+        process.exitCode = 1;
+        return;
+      }
+      // A bulk run is bounded by --limit and confirmed with --yes; --force is the single-entry --match override.
+      if (bulk && opts.force) {
+        console.log('--force does not apply to a bulk delete: use --limit and --yes. Nothing was done.');
+        process.exitCode = 1;
+        return;
+      }
       if (!cortex) {
-        console.error(chalk.red('think delete: bulk deletes need a cortex. Set one with: think cortex switch <name>'));
+        console.error(chalk.red('think delete: no active cortex. Set one with: think cortex switch <name>'));
         process.exitCode = 1;
         return;
       }

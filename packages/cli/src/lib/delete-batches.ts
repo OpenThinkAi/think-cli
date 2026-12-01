@@ -158,11 +158,13 @@ export function parseDeleteOp(obj: unknown): DeleteOp | null {
 
   const deletedAt = isoOrNull(o['deleted_at']);
   if (deletedAt === null || !Array.isArray(o['ids'])) return null;
-  const ids: string[] = [];
+  // The line is untrusted: a Set keeps the duplicate check cheap however long the array is.
+  const unique = new Set<string>();
   for (const v of o['ids']) {
-    if (ids.length >= MAX_BATCH_LINE_IDS) break;
-    if (typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_CHARS && !ids.includes(v)) ids.push(v);
+    if (unique.size >= MAX_BATCH_LINE_IDS) break;
+    if (typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_CHARS) unique.add(v);
   }
+  const ids = [...unique];
   if (ids.length === 0) return null;
   return {
     kind: DELETE_BATCH_KIND,

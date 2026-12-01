@@ -248,6 +248,33 @@ describe('think delete: what is rejected before the daemon is asked', () => {
     }
   });
 
+  it('--dry-run, --yes, --limit or --force with --restore or --batches: nothing is done', async () => {
+    for (const args of [
+      ['--restore', 'del-20261130-0a1b2c3d', '--dry-run'],
+      ['--restore', 'del-20261130-0a1b2c3d', '--yes'],
+      ['--restore', 'del-20261130-0a1b2c3d', '--limit', '5'],
+      ['--restore', 'del-20261130-0a1b2c3d', '--force'],
+      ['--batches', '--dry-run'],
+    ]) {
+      const calls = bulkDaemon();
+      const out = await run(args);
+      expect(out).toContain('nothing was done');
+      // The daemon is never asked: a "preview" of a restore must not restore.
+      expect(calls).toHaveLength(0);
+      expect(process.exitCode).toBe(1);
+      process.exitCode = undefined;
+    }
+  });
+
+  it('--force with a bulk selector is refused, not ignored', async () => {
+    const calls = bulkDaemon();
+    const out = await run(['--author', 'proxy', '--force']);
+    expect(out).toContain('--force does not apply to a bulk delete');
+    expect(calls).toHaveLength(0);
+    expect(process.exitCode).toBe(1);
+    process.exitCode = undefined;
+  });
+
   it('mixing a bulk selector with --id or --last, or two modes at once', async () => {
     for (const args of [
       ['--author', 'proxy', '--id', 'e-1'],
