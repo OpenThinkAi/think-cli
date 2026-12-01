@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [3.11.0] — 2026-12-01
+
+Compaction can be told not to hide entries (think-cli#133).
+
+### Added
+
+- **`compaction.supersedes`: `"apply"` (default), `"hold"` or `"off"` (think-cli#133).** When a compaction decides its new entry replaces older ones, it hides them from recall on the machine that compacted. Until now that could only be held back on a `think compaction backfill` run, with `--no-apply-supersedes`; entries compacted as they were written always had their supersessions applied. The setting covers every compaction a machine runs: at write time, the startup and designated passes, `think compaction retry` and `think compaction backfill`. `hold` hides nothing and keeps each proposal for `think supersession list --proposed`. `off` hides nothing and keeps nothing. The compacted entry is written the same way in all three. A value think does not recognise is treated as `hold`, and reported in the daemon log when the daemon starts. A change takes effect on the next compaction, with no restart.
+- **A team document can set it.** `compaction.supersedes` in `<cortex>/team.json` is the default on machines that trust the document; a local value wins. `think team show` and `think doctor` list it with the other team settings.
+- **`think compaction backfill` says which mode it ran in.** With `hold` or `off` it prints a line before the run, and with `off` the summary says nothing was hidden in place of the two supersession counts.
+
+### Not changed
+
+- **The default.** Without the setting, compaction hides superseded entries as before.
+- **`--no-apply-supersedes`** still records proposals for that run, including on a machine set to `off`.
+- **Entries already hidden stay hidden.** The setting applies to compactions from now on. `think supersession revert` brings an entry back.
+- **Retro supersession.** The check that retires a retro replaced by a newer one is a separate step and does not read this setting.
+- **The model is still asked.** The compaction call is the same; with `hold` or `off` its supersession answer is recorded or dropped.
+
 ## [3.10.3] — 2026-11-30
 
 Every model starts on the fast request form, so Claude Haiku 5.5 is no longer sent the

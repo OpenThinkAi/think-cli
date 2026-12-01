@@ -209,7 +209,9 @@ peer. Work a backlog off in stages: --dry-run first, then a small --limit.
 
 A compaction may also supersede older entries, which hides them from recall
 on this machine. With --no-apply-supersedes nothing is hidden: the proposals
-are kept for review.
+are kept for review. The compaction.supersedes setting does the same for
+every compaction this machine runs: "hold" keeps the proposals, "off" drops
+them, and neither hides anything.
 
   think supersession list --proposed      what the run proposed
   think supersession apply <id> | --all   hide the entries after review
@@ -306,8 +308,14 @@ could not compact because the provider failed stay eligible for the next run.`,
       return;
     }
     if (selected === 0) return;
+    // An older daemon sends no mode: it applies, as it always did.
+    const supersedes = !applySupersedes ? 'hold' : (plan.supersedes ?? 'apply');
     if (!applySupersedes) {
       console.log(chalk.dim('  supersessions will be recorded as proposals, not applied'));
+    } else if (supersedes === 'hold') {
+      console.log(chalk.dim('  compaction.supersedes is "hold": supersessions will be recorded as proposals, not applied'));
+    } else if (supersedes === 'off') {
+      console.log(chalk.dim('  compaction.supersedes is "off": no entry will be hidden and no proposal recorded'));
     }
 
     const tally: BackfillTally = {
@@ -388,8 +396,12 @@ could not compact because the provider failed stay eligible for the next run.`,
     console.log(`${mark} ${badge} backfill ${stopReason === null ? 'finished' : 'stopped'}: ${processed} of ${selected} entries processed`);
     console.log(`  compacted:                ${tally.compacted}`);
     console.log(`  triage-skipped (no call): ${tally.triageSkipped}`);
-    console.log(`  supersessions proposed:   ${tally.supersedesApplied + tally.supersedesProposed}`);
-    console.log(`  supersessions applied:    ${tally.supersedesApplied}`);
+    if (supersedes === 'off') {
+      console.log('  supersessions:            off (compaction.supersedes); nothing hidden');
+    } else {
+      console.log(`  supersessions proposed:   ${tally.supersedesApplied + tally.supersedesProposed}`);
+      console.log(`  supersessions applied:    ${tally.supersedesApplied}`);
+    }
     console.log(`  failures:                 ${tally.failures + tally.contentFaults}` +
       (tally.contentFaults > 0 ? chalk.dim(` (${tally.contentFaults} unusable responses, now permanently skipped)`) : ''));
     if (tally.alreadyDone > 0) {

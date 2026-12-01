@@ -33,7 +33,12 @@ import { getCortexDb } from '../../db/engrams.js';
 import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
 import { scanUncompacted, isOwnEntry, ownIdentityFromConfig, type OwnIdentity } from '../../lib/compaction-scan.js';
-import { resolveBackfillConfig, type StartupBackfillMode } from '../../lib/compaction-config.js';
+import {
+  resolveBackfillConfig,
+  resolveSupersedesMode,
+  type StartupBackfillMode,
+  type SupersedesMode,
+} from '../../lib/compaction-config.js';
 import { appliedTeamSettings } from '../../lib/team-settings.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
 import { searchVectors } from '../../lib/search-vectors.js';
@@ -583,7 +588,9 @@ export class CompactionQueue {
       { id: job.entry_id, ts: newEntry.ts, content: newEntry.content },
       safeResult,
       job.cortex,
-      { applySupersedes: options.applySupersedes },
+      // An explicit `--no-apply-supersedes` asks for proposals whatever the
+      // setting says; otherwise the setting decides (think-cli#133).
+      { supersedes: options.applySupersedes === false ? 'hold' : supersedesModeFromConfig() },
     );
     return {
       result: 'compacted',
@@ -743,6 +750,14 @@ export interface BackfillPassOptions {
   own: OwnIdentity;
   /** Which pass this is, for the log line. */
   label: 'startup' | 'designated';
+}
+
+/** `compaction.supersedes`, local over team (think-cli#133). */
+export function supersedesModeFromConfig(): SupersedesMode {
+  return resolveSupersedesMode(
+    getConfig().compaction,
+    appliedTeamSettings()?.settings.compaction?.supersedes,
+  ).mode;
 }
 
 /** The pass settings from config: `compaction.startupBackfill` and its cap. */

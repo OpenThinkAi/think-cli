@@ -25,6 +25,52 @@ export const MAX_STARTUP_BACKFILL_CAP = 10_000;
 export const DEFAULT_DESIGNATED_INTERVAL_MINUTES = 15;
 export const MAX_DESIGNATED_INTERVAL_MINUTES = 24 * 60;
 
+/**
+ * `compaction.supersedes` (think-cli#133): what happens to the older entries
+ * a compaction says its new entry replaces.
+ *
+ *   "apply"  hide them from recall on this machine (the default, and the
+ *            behaviour before this setting).
+ *   "hold"   hide nothing; record each one as a proposal for
+ *            `think supersession list --proposed`.
+ *   "off"    hide nothing and record nothing.
+ *
+ * The compacted entry is written the same way in all three.
+ */
+export const SUPERSEDES_MODES = ['apply', 'hold', 'off'] as const;
+export type SupersedesMode = (typeof SUPERSEDES_MODES)[number];
+export const DEFAULT_SUPERSEDES_MODE: SupersedesMode = 'apply';
+
+export interface ResolvedSupersedesMode {
+  mode: SupersedesMode;
+  /** One line per value that was invalid and what was used instead. */
+  problems: string[];
+}
+
+/**
+ * Local config wins; a trusted team document supplies the default only when
+ * the local key is absent. An unrecognised local value resolves to `"hold"`,
+ * not to the default: someone who wrote `"none"` meant to stop entries being
+ * hidden, and `"hold"` hides nothing and loses nothing.
+ */
+export function resolveSupersedesMode(
+  compaction: CompactionConfig | undefined,
+  teamMode?: SupersedesMode,
+): ResolvedSupersedesMode {
+  const raw = ((compaction ?? {}) as Record<string, unknown>)['supersedes'];
+  if (raw === undefined) return { mode: teamMode ?? DEFAULT_SUPERSEDES_MODE, problems: [] };
+  if (typeof raw === 'string' && (SUPERSEDES_MODES as readonly string[]).includes(raw)) {
+    return { mode: raw as SupersedesMode, problems: [] };
+  }
+  return {
+    mode: 'hold',
+    problems: [
+      `compaction.supersedes is ${describe(raw)}; it must be one of ${SUPERSEDES_MODES.join(', ')}. ` +
+      'Compaction hides nothing and records proposals ("hold") until it is fixed.',
+    ],
+  };
+}
+
 export interface ResolvedBackfillConfig {
   /** Whose raw entries the daemon picks up on its own. */
   mode: StartupBackfillMode;

@@ -465,6 +465,25 @@ describe('applyTeamSettings: opt-in per machine', () => {
     expect(row).toMatchObject({ teamValue: 'own', effective: 'off', source: 'local' });
   });
 
+  it('compaction.supersedes: the team value is the default, and a local value wins (#133)', () => {
+    const parsed = parseTeamDocument(JSON.stringify({ version: 1, compaction: { startupBackfill: 'own', supersedes: 'off' } }));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.settings).toEqual({ compaction: { startupBackfill: 'own', supersedes: 'off' } });
+    const bad = parseTeamDocument(JSON.stringify({ version: 1, compaction: { supersedes: 'never' } }));
+    expect(bad.ok).toBe(false);
+    expect(bad.errors[0]).toMatch(/supersedes must be one of: apply, hold, off/);
+
+    writeConfig({ trusted: [CORTEX] });
+    writeDocument({ ...DOC, compaction: { supersedes: 'off' } });
+    applyTeamSettings();
+    const row = () => describeEffectiveSettings(appliedTeamSettings()!.settings).find((r) => r.key === 'compaction.supersedes');
+    expect(row()).toMatchObject({ teamValue: 'off', effective: 'off', source: 'team' });
+
+    writeConfig({ trusted: [CORTEX], compaction: { supersedes: 'apply' } });
+    applyTeamSettings();
+    expect(row()).toMatchObject({ teamValue: 'off', effective: 'apply', source: 'local' });
+  });
+
   it('trust is per cortex', () => {
     writeConfig({ trusted: ['some-other-cortex'] });
     writeDocument(DOC);

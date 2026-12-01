@@ -166,7 +166,7 @@ Default recall output: top-8 entries, **headlines-by-default** (200-char truncat
 3. **Triage gate:** if no candidates above threshold, skip the LLM call entirely — raw entry IS the current state. Saves ~70% of LLM calls.
 4. If candidates exist, LLM call (compaction prompt)
 5. Daemon writes a NEW entry to L1: `kind=memory, compacted_from=[raw_id], supersedes=[ids], topics=[...]`, content is the compacted line
-6. L2 updated; superseded entries marked
+6. L2 updated; superseded entries marked, unless `compaction.supersedes` says otherwise: `hold` records each one in the local `supersession_proposals` table and `off` drops them, and in both the L1 line is written with an empty `supersedes`
 
 Default recall surfaces compacted entries; raw entries surface only when no compaction exists for them (in-flight window) or via `--full`.
 

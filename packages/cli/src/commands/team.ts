@@ -91,6 +91,7 @@ function printDocument(parsed: TeamDocumentParse): void {
   }
   if (s.llm?.fallback) lines.push(`cortex.llm.fallback  ${s.llm.fallback === 'skip' ? 'skip' : describe(s.llm.fallback)}`);
   if (s.compaction?.startupBackfill) lines.push(`compaction.startupBackfill  ${s.compaction.startupBackfill}`);
+  if (s.compaction?.supersedes) lines.push(`compaction.supersedes  ${s.compaction.supersedes}`);
   if (s.addendum) {
     lines.push(`addendum  ${s.addendum.length} characters, sha256 ${addendumHash(s.addendum)}`);
   }

@@ -237,6 +237,31 @@ describe('think compaction backfill', () => {
     expect(out).toContain('think supersession list --proposed');
   });
 
+  it('says when compaction.supersedes is off, and prints no supersession counts', async () => {
+    daemon({
+      compaction_backfill_plan: () => plan({ other_authors: 0, supersedes: 'off' }),
+      compaction_run_one: () => ({ result: 'compacted', compactedId: 'c', supersedesApplied: 0, supersedesProposed: 0 }),
+    });
+    const out = await run(['backfill']);
+
+    expect(out).toContain('compaction.supersedes is "off": no entry will be hidden and no proposal recorded');
+    expect(out).toContain('supersessions:            off (compaction.supersedes); nothing hidden');
+    expect(out).not.toContain('supersessions applied');
+    expect(out).not.toContain('think supersession list --proposed');
+  });
+
+  it('says when compaction.supersedes is hold, and points at the review commands', async () => {
+    daemon({
+      compaction_backfill_plan: () => plan({ other_authors: 0, supersedes: 'hold' }),
+      compaction_run_one: () => ({ result: 'compacted', compactedId: 'c', supersedesApplied: 0, supersedesProposed: 1 }),
+    });
+    const out = await run(['backfill']);
+
+    expect(out).toContain('compaction.supersedes is "hold": supersessions will be recorded as proposals, not applied');
+    expect(out).toMatch(/supersessions applied:\s+0/);
+    expect(out).toContain('think supersession list --proposed');
+  });
+
   it('stops at once when the provider is unreachable, and exits 1', async () => {
     const calls = daemon({
       compaction_backfill_plan: () => plan(),

@@ -31,6 +31,7 @@ import embed, { EMBEDDING_MODEL_NAME } from '../../lib/embed.js';
 import { enqueueL1Outbox } from '../../lib/l1-page.js';
 import { isStructuralTopic, mergeTopics, parseTopicsJson } from '../../lib/topics.js';
 import { pushDebouncer } from '../push-debouncer.js';
+import type { SupersedesMode } from '../../lib/compaction-config.js';
 import type { CompactionSuccess, NewEntry } from './call.js';
 
 // ---------------------------------------------------------------------------
@@ -48,11 +49,14 @@ import type { CompactionSuccess, NewEntry } from './call.js';
  *    c. Mark each id in `llmResult.supersedes` with superseded_at / superseded_by
  *       (idempotent — only rows where superseded_at IS NULL are updated).
  *
- * With `applySupersedes: false` (think-cli#121 review mode) step (c) is
- * replaced: nothing is hidden. Each proposed id is recorded in
- * `supersession_proposals` for `think supersession list --proposed`, and the
- * compacted L1 line is written with an empty `supersedes`, since none has
- * been applied.
+ * Step (c) depends on the mode (`compaction.supersedes`, think-cli#133):
+ *   - `apply` (default): as above.
+ *   - `hold` (think-cli#121 review mode; also `applySupersedes: false`):
+ *     nothing is hidden. Each proposed id is recorded in
+ *     `supersession_proposals` for `think supersession list --proposed`.
+ *   - `off`: nothing is hidden and nothing is recorded.
+ * In `hold` and `off` the compacted L1 line is written with an empty
+ * `supersedes`, since none has been applied.
  *
  * @param rawEntry  The original raw entry that was compacted. Must include `id`.
  * @param llmResult The successful compaction result from `runCompaction`.
@@ -64,9 +68,10 @@ export async function applyCompaction(
   rawEntry: NewEntry & { id: string },
   llmResult: CompactionSuccess,
   safeCortex: string,
-  options: { applySupersedes?: boolean } = {},
+  options: { applySupersedes?: boolean; supersedes?: SupersedesMode } = {},
 ): Promise<AppliedCompaction> {
-  const applySupersedes = options.applySupersedes !== false;
+  const mode: SupersedesMode = options.supersedes ?? (options.applySupersedes === false ? 'hold' : 'apply');
+  const applySupersedes = mode === 'apply';
   const compactedId = uuidv7();
   const ts = new Date().toISOString();
   const config = getConfig();
@@ -158,7 +163,7 @@ export async function applyCompaction(
       for (const id of llmResult.supersedes) {
         if (Number(supersededStmt.run(ts, compactedId, id).changes) > 0) applied.push(id);
       }
-    } else if (llmResult.supersedes.length > 0) {
+    } else if (llmResult.supersedes.length > 0 && mode === 'hold') {
       const proposeStmt = db.prepare(
         `INSERT OR IGNORE INTO supersession_proposals (target_id, superseded_by, raw_id, proposed_at)
          VALUES (?, ?, ?, ?)`,
@@ -186,7 +191,10 @@ export async function applyCompaction(
   log(
     `compaction applied (raw=${rawEntry.id}, compacted=${compactedId}, cortex=${safeCortex}): ` +
     `supersedes=[${applied.join(', ')}]` +
-    (applySupersedes ? '' : ` proposed=[${proposed.join(', ')}] (not applied)`) +
+    (mode === 'hold' ? ` proposed=[${proposed.join(', ')}] (not applied)` : '') +
+    (mode === 'off' && llmResult.supersedes.length > 0
+      ? ` (${llmResult.supersedes.length} proposed supersession(s) dropped: compaction.supersedes is off)`
+      : '') +
     ` topics=[${topics.join(', ')}]`,
   );
 
@@ -197,7 +205,7 @@ export interface AppliedCompaction {
   compactedId: string;
   /** Ids this compaction marked superseded (hidden from recall on this machine). */
   applied: string[];
-  /** Ids recorded as proposals instead, when `applySupersedes` was false. */
+  /** Ids recorded as proposals instead, in `hold` mode. */
   proposed: string[];
 }
 

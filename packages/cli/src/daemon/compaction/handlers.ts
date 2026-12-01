@@ -25,11 +25,13 @@ import { OP_COMPACTION, describeOperationTarget, type CortexConfigSlice } from '
 import { effectiveLlmConfig } from '../../lib/team-settings.js';
 import { getIndexDbPath, sanitizeName } from '../../lib/paths.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
+import type { SupersedesMode } from '../../lib/compaction-config.js';
 import { daemonLog } from '../log.js';
 import { COMPACTION_MAX_OUTPUT_TOKENS, estimateCompactionInputTokens } from './call.js';
 import {
   compactionQueue,
   prepareCompaction,
+  supersedesModeFromConfig,
   type RunOneResult,
 } from './queue.js';
 
@@ -203,6 +205,8 @@ export interface CompactionBackfillPlan {
   limit: number;
   /** False when `compaction.enabled` is false: a run would compact nothing. */
   compaction_enabled: boolean;
+  /** `compaction.supersedes` on this machine: what a run does with proposed supersessions. */
+  supersedes: SupersedesMode;
   /** Present when `estimate: true` was asked for. */
   estimate?: BackfillEstimate;
 }
@@ -273,6 +277,7 @@ export function handleCompactionBackfillPlan(params: Record<string, unknown>): C
     not_indexed: scan.entries.length - indexed.length,
     limit,
     compaction_enabled: getConfig().compaction?.enabled !== false,
+    supersedes: supersedesModeFromConfig(),
   };
 
   if (params['estimate'] === true) {
@@ -310,7 +315,8 @@ export function handleCompactionBackfillPlan(params: Record<string, unknown>): C
  *
  * Params: cortex (required); id (required); apply_supersedes (boolean,
  * default true) — false records the proposed supersessions for review
- * instead of hiding the entries.
+ * instead of hiding the entries. True, or absent, follows
+ * `compaction.supersedes`.
  *
  * `announce_others` (number, optional): when the CLI starts a run that
  * includes other authors' entries it passes the count once, so the daemon

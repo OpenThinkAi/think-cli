@@ -342,6 +342,33 @@ describe('applyCompaction (AGT-301)', () => {
     expect(compacted!['compacted_from']).toEqual([rawId]);
   });
 
+  it('supersedes: "off" writes the compaction, hides nothing and records no proposal (#133)', async () => {
+    const rawId = 'raw-off-001';
+    const oldId = 'old-off-001';
+    await insertRawEntry(rawId, 'indexedDb has perf problems.');
+    await insertRawEntry(oldId, 'indexedDb is the chosen storage.');
+
+    const { applyCompaction } = await import('../../src/daemon/compaction/apply.js');
+    const applied = await applyCompaction(
+      { id: rawId, ts: new Date().toISOString(), content: 'indexedDb has perf problems.' },
+      { status: 'ok', compacted_text: 'Storage: sqlite again.', supersedes: [oldId], topics: ['storage'] },
+      CORTEX,
+      { supersedes: 'off' },
+    );
+
+    expect(applied.applied).toEqual([]);
+    expect(applied.proposed).toEqual([]);
+    expect((await getMemoryRow(oldId))!['superseded_at']).toBeNull();
+    expect(await getMemoryRow(applied.compactedId)).toBeDefined();
+    expect(await getCompactionLink(rawId, applied.compactedId)).toBe(true);
+
+    const { getCortexDb } = await import('../../src/db/engrams.js');
+    expect(getCortexDb(CORTEX).prepare('SELECT COUNT(*) AS n FROM supersession_proposals').get()).toEqual({ n: 0 });
+
+    const lines = await readOutboxLines();
+    expect(lines.find(l => l['id'] === applied.compactedId)!['supersedes']).toEqual([]);
+  });
+
   it('handles empty supersedes list without errors', async () => {
     const rawId = 'raw-empty-sup-001';
     await insertRawEntry(rawId, 'standalone note.');
