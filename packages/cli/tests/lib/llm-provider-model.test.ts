@@ -8,9 +8,13 @@
  * `model: "claude-sonnet-5-5"` still called `claude-haiku-4-5`, with no error.
  */
 
-import { describe, it, expect, vi } from 'vitest';
-import { AnthropicLlmClient } from '../../src/lib/llm/anthropic.js';
-import type { LlmRequest } from '../../src/lib/llm/client.js';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import {
+  AnthropicLlmClient,
+  THINKING_HEADROOM_TOKENS,
+  resetLearnedStrictShapes,
+} from '../../src/lib/llm/anthropic.js';
+import { LlmStructuredOutputError, type LlmRequest } from '../../src/lib/llm/client.js';
 import {
   OPERATION_DEFAULT_MODELS,
   OP_COMPACTION,
@@ -153,5 +157,112 @@ describe('describeOperationTarget', () => {
       provider: 'studio', kind: 'openai', model: 'qwen3', modelSource: 'provider',
     });
     expect(describeOperationTarget(OP_SUMMARY, local)).toMatchObject({ provider: null, kind: null });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// think-cli#129: models that reject forced tool choice
+// ---------------------------------------------------------------------------
+
+describe('strict requests by model (think-cli#129)', () => {
+  beforeEach(() => resetLearnedStrictShapes());
+
+  type Body = Record<string, any>;
+  const text = (t: string) => ({ content: [{ type: 'text', text: t }], stop_reason: 'end_turn' });
+  const thinkingThenTool = () => ({
+    content: [
+      { type: 'thinking', thinking: '', signature: 'sig' },
+      { type: 'tool_use', name: 'submit_thing', input: { value: 'ok' } },
+    ],
+    stop_reason: 'tool_use',
+  });
+  const forcedRejected = () =>
+    Object.assign(
+      new Error('400 invalid_request_error: tool_choice: type "tool" and "any" are not supported for this model.'),
+      { status: 400 },
+    );
+
+  it('keeps the original request on a model that takes forced tool choice', async () => {
+    const create = vi.fn(async (_body: Body) => toolUse());
+    const client = new AnthropicLlmClient({ messagesCreate: create });
+
+    await client.complete({ ...strictReq('claude-haiku-4-5'), temperature: 0.2 });
+
+    const body = create.mock.calls[0][0];
+    expect(body.tool_choice).toMatchObject({ type: 'tool', name: 'submit_thing' });
+    expect(body.temperature).toBe(0.2);
+    expect(body.max_tokens).toBe(500);
+    expect(body.output_config).toBeUndefined();
+    expect(body.system).toHaveLength(1);
+  });
+
+  it.each(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-4-8', 'claude-some-future-model'])(
+    '%s: tool_choice auto, no temperature, low effort, headroom for thinking, an instruction to call the tool',
+    async (model) => {
+      const create = vi.fn(async (_body: Body) => thinkingThenTool());
+      const client = new AnthropicLlmClient({ messagesCreate: create, model });
+
+      const res = await client.complete({ ...strictReq('claude-haiku-4-5'), temperature: 0.2 });
+
+      expect(create).toHaveBeenCalledTimes(1);
+      const body = create.mock.calls[0][0];
+      expect(body.model).toBe(model);
+      expect(body.tool_choice).toEqual({ type: 'auto', disable_parallel_tool_use: true });
+      expect('temperature' in body).toBe(false);
+      expect(body.output_config).toEqual({ effort: 'low' });
+      expect(body.max_tokens).toBe(500 + THINKING_HEADROOM_TOKENS);
+      expect(body.system.at(-1).text).toContain('Respond only by calling the submit_thing tool');
+      // The tool_use block is found behind the thinking block.
+      expect(res.json).toEqual({ value: 'ok' });
+    },
+  );
+
+  it('asks once more when the model answers in text, handing its turn back unchanged', async () => {
+    const first = text('Here is my answer: ok');
+    const create = vi
+      .fn(async (_body: Body): Promise<{ content: Array<Record<string, unknown>>; stop_reason: string }> => thinkingThenTool())
+      .mockImplementationOnce(async () => first);
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
+
+    const res = await client.complete(strictReq());
+
+    expect(create).toHaveBeenCalledTimes(2);
+    const second = create.mock.calls[1][0];
+    expect(second.messages.at(-2)).toEqual({ role: 'assistant', content: first.content });
+    expect(second.messages.at(-1).content).toContain('Call the submit_thing tool now');
+    expect(res.json).toEqual({ value: 'ok' });
+  });
+
+  it('gives up after one re-ask with the structured-output error the workers already handle', async () => {
+    const create = vi.fn(async (_body: Body) => text('still prose'));
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
+
+    await expect(client.complete(strictReq())).rejects.toBeInstanceOf(LlmStructuredOutputError);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('learns from the API when a model it took for an older one rejects forced tool choice', async () => {
+    const create = vi.fn(async (body: Body) => {
+      if (body.tool_choice.type === 'tool') throw forcedRejected();
+      return thinkingThenTool();
+    });
+    // An id the table takes for a forced-choice model.
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-4-9' });
+
+    expect((await client.complete(strictReq())).json).toEqual({ value: 'ok' });
+    expect(create.mock.calls.map((c) => c[0].tool_choice.type)).toEqual(['tool', 'auto']);
+
+    // The next request goes straight to the shape that worked.
+    await client.complete(strictReq());
+    expect(create.mock.calls.map((c) => c[0].tool_choice.type)).toEqual(['tool', 'auto', 'auto']);
+  });
+
+  it('does not swallow any other error', async () => {
+    const create = vi.fn(async (_body: Body): Promise<never> => {
+      throw Object.assign(new Error('401 invalid x-api-key'), { status: 401 });
+    });
+    const client = new AnthropicLlmClient({ messagesCreate: create });
+    await expect(client.complete(strictReq('claude-haiku-4-5'))).rejects.toThrow('401');
+    expect(create).toHaveBeenCalledTimes(1);
   });
 });

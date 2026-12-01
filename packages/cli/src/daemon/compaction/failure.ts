@@ -61,6 +61,9 @@ const NETWORK_ERROR_CODES = new Set([
   'UND_ERR_SOCKET',
 ]);
 
+/** A 400 that is about the size of this one request, not the shape of every request. */
+const TOO_LARGE_400 = /prompt is too long|too many (?:input )?tokens|context (?:window|length)|exceeds? the (?:maximum|context)/i;
+
 export function classifyCompactionError(err: unknown): CompactionFailureKind {
   if (err instanceof PermanentCompactionFailure) return 'content';
   if (err instanceof LlmConsentError) return 'config';
@@ -91,6 +94,15 @@ export function classifyCompactionError(err: unknown): CompactionFailureKind {
   // entry would fail the same way, so none of them may be skipped for it.
   if (typeof e.status === 'number') {
     if (e.status === 401 || e.status === 403 || e.status === 404) return 'config';
+    // A 400 is the provider refusing the request as invalid. Unless it is
+    // about this entry's size, it is about how the request is built for this
+    // model (a parameter the model does not take), and every entry would get
+    // the same answer: retrying it, then skipping the entry, strands every
+    // entry written while the setting is wrong (think-cli#129).
+    if (e.status === 400) {
+      const message = typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : '';
+      return TOO_LARGE_400.test(message) ? 'content' : 'config';
+    }
     return e.status >= 500 || e.status === 429 ? 'outage' : 'transient';
   }
 

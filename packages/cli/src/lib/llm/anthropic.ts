@@ -36,6 +36,40 @@ import {
 /** Default model for the Anthropic path when a request omits `model`. */
 const DEFAULT_MODEL = 'claude-sonnet-4-6';
 
+type StrictShape = 'forced' | 'auto';
+
+/** Output tokens added to a request on a model that thinks on every call. */
+export const THINKING_HEADROOM_TOKENS = 4096;
+
+/**
+ * Models known to take the original strict request: forced tool choice, a
+ * `temperature`, and no thinking unless asked. Everything else, including an
+ * id this build has never heard of, gets the `auto` shape, which every current
+ * model accepts. Claude Opus 5.5 and Sonnet 5.5 answer a forced tool choice
+ * with a 400, as do the Fable 5.1+ models; Opus 4.7 and later reject
+ * `temperature`.
+ */
+const FORCED_SHAPE_MODELS = /^claude-(?:3|haiku-4-5|sonnet-4|opus-4-(?:0|1|5|6)(?!\d)|opus-4(?!-\d))/;
+
+/** Corrections learned from the API in this process, by model id. */
+const learnedShapes = new Map<string, StrictShape>();
+
+function strictShapeFor(model: string): StrictShape {
+  return learnedShapes.get(model) ?? (FORCED_SHAPE_MODELS.test(model) ? 'forced' : 'auto');
+}
+
+/** A 400 saying this model does not take forced tool choice or sampling parameters. */
+function rejectsForcedShape(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as { status?: unknown; message?: unknown };
+  return e.status === 400 && typeof e.message === 'string' && /tool_choice|temperature|top_p|top_k/.test(e.message);
+}
+
+/** Forget what was learned. Test seam only. */
+export function resetLearnedStrictShapes(): void {
+  learnedShapes.clear();
+}
+
 /** The slice of the Agent SDK `query` we depend on — injectable for tests. */
 export type QueryFn = typeof query;
 
@@ -157,21 +191,69 @@ export class AnthropicLlmClient implements LlmClient {
     const create =
       this.messagesCreateOverride ??
       (this.messagesCreateCached ??= defaultMessagesCreate());
-    const response = await create({
-      model: this.modelFor(req),
-      max_tokens: req.maxTokens,
-      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-      system: [systemBlock],
-      tools: [tool],
-      tool_choice: { type: 'tool', name: schema.name, disable_parallel_tool_use: true },
-      messages: req.messages.map((m) => ({ role: m.role, content: m.content })),
-    });
+    const model = this.modelFor(req);
+    const baseMessages: Array<Record<string, unknown>> = req.messages.map((m) => ({ role: m.role, content: m.content }));
 
-    const toolUse = response.content.find(
-      (b) => b.type === 'tool_use' && b.name === schema.name,
-    ) as { input?: unknown } | undefined;
+    // The request takes one of two shapes, by what the model accepts
+    // (think-cli#129). `forced` is the original: tool_choice names the tool.
+    // `auto` is for models that reject forced tool choice and sampling
+    // parameters and think on every request: the tool is offered with
+    // tool_choice auto, the system prompt says to call it, effort is low,
+    // and max_tokens gets headroom because thinking spends output tokens.
+    const send = (shape: StrictShape, messages: Array<Record<string, unknown>>) =>
+      shape === 'forced'
+        ? create({
+            model,
+            max_tokens: req.maxTokens,
+            ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+            system: [systemBlock],
+            tools: [tool],
+            tool_choice: { type: 'tool', name: schema.name, disable_parallel_tool_use: true },
+            messages,
+          })
+        : create({
+            model,
+            max_tokens: req.maxTokens + THINKING_HEADROOM_TOKENS,
+            output_config: { effort: 'low' },
+            system: [
+              systemBlock,
+              { type: 'text', text: `Respond only by calling the ${schema.name} tool. Do not answer in text.` },
+            ],
+            tools: [tool],
+            tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+            messages,
+          });
 
-    const truncated = response.stop_reason === 'max_tokens';
+    let shape = strictShapeFor(model);
+    let response;
+    try {
+      response = await send(shape, baseMessages);
+    } catch (err) {
+      // The id-based guess was wrong for this model: the API said so. Use the
+      // other shape from now on in this process, and once for this request.
+      if (shape !== 'forced' || !rejectsForcedShape(err)) throw err;
+      shape = 'auto';
+      learnedShapes.set(model, shape);
+      response = await send(shape, baseMessages);
+    }
+
+    const findToolUse = (r: { content: Array<Record<string, unknown>> }) =>
+      r.content.find((b) => b.type === 'tool_use' && b.name === schema.name) as { input?: unknown } | undefined;
+
+    let toolUse = findToolUse(response);
+    let truncated = response.stop_reason === 'max_tokens';
+
+    // With tool_choice auto the model may answer in text. Ask once more,
+    // handing its own turn back unchanged (thinking blocks included).
+    if (shape === 'auto' && !toolUse && !truncated && response.content.length > 0) {
+      response = await send(shape, [
+        ...baseMessages,
+        { role: 'assistant', content: response.content },
+        { role: 'user', content: `Call the ${schema.name} tool now with your answer. Do not reply in text.` },
+      ]);
+      toolUse = findToolUse(response);
+      truncated = response.stop_reason === 'max_tokens';
+    }
 
     if (!toolUse || toolUse.input === undefined) {
       throw new LlmStructuredOutputError(
