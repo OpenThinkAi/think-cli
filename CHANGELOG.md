@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [3.11.1] — 2026-12-01
+
+### Fixed
+
+- **`think config set compaction.supersedes <apply|hold|off>` works.** 3.11.0 added the setting, but `think config set` and `think config get` answered "Unknown config key", so it could only be set by editing `config.json` by hand. A value that is not one of the three is refused and nothing is written.
+
+### Not changed
+
+- **The other `compaction.*` settings** (`startupBackfill`, `startupBackfillCap`, `designated` and the rest) are still set by editing `config.json`.
+
 ## [3.11.0] — 2026-12-01
 
 Compaction can be told not to hide entries (think-cli#133).

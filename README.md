@@ -135,11 +135,8 @@ think supersession apply --all                         # or: apply <id>, discard
 
 When a compaction decides its new entry replaces older ones, it hides those older entries from recall on the machine that compacted. `compaction.supersedes` controls that for every compaction a machine runs: as entries are written, the startup and designated passes, `think compaction retry` and `think compaction backfill`.
 
-```jsonc
-// ~/.config/think/config.json
-"compaction": {
-  "supersedes": "off"   // "apply" (default) | "hold" | "off"
-}
+```bash
+think config set compaction.supersedes off   # apply (default) | hold | off
 ```
 
 - **`apply`** hides the entries. This is the default.
