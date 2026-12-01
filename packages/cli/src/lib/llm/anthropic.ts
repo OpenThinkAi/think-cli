@@ -82,15 +82,18 @@ const learnedOptions = new Map<string, StrictOptions>();
 
 /**
  * Turn off the one optional setting a 400 names, or return null when the
- * error is not about a setting this request sent (the caller then rethrows).
- * Each step removes something, so the corrections end.
+ * error is not about a setting THIS request sent (the caller then rethrows).
+ * Every branch checks that the setting was on in `sent`, so a result always
+ * differs from `sent`: a 400 that names a setting already off returns null.
  */
-function withoutRejectedSetting(err: unknown, sent: StrictOptions, sentTemperature: boolean): StrictOptions | null {
+function withoutRejectedSetting(err: unknown, sent: StrictOptions, callerSetTemperature: boolean): StrictOptions | null {
   if (typeof err !== 'object' || err === null) return null;
   const e = err as { status?: unknown; message?: unknown };
   if (e.status !== 400 || typeof e.message !== 'string') return null;
   const message = e.message;
-  if (sentTemperature && /temperature|top_p|top_k/.test(message)) return { ...sent, temperature: false };
+  if (sent.temperature && callerSetTemperature && /temperature|top_p|top_k/.test(message)) {
+    return { ...sent, temperature: false };
+  }
   if (sent.effort && /output_config|effort/.test(message)) return { ...sent, effort: false };
   if (sent.toolChoice === 'auto' && /disable_parallel_tool_use/.test(message)) return { ...sent, toolChoice: 'plain' };
   if (/tool_choice/.test(message)) {
@@ -100,6 +103,22 @@ function withoutRejectedSetting(err: unknown, sent: StrictOptions, sentTemperatu
   }
   return null;
 }
+
+/**
+ * Most requests one strict call may send while correcting its settings: the
+ * first, plus one for each setting that can be turned off (temperature,
+ * effort, and three steps of tool_choice). The corrections end by
+ * construction; this cap is what stops paid calls if that ever stops being
+ * true.
+ */
+const MAX_STRICT_ATTEMPTS = 6;
+
+const TOOL_CHOICE: Record<StrictOptions['toolChoice'], (name: string) => Record<string, unknown>> = {
+  forced: (name) => ({ tool_choice: { type: 'tool', name, disable_parallel_tool_use: true } }),
+  auto: () => ({ tool_choice: { type: 'auto', disable_parallel_tool_use: true } }),
+  plain: () => ({ tool_choice: { type: 'auto' } }),
+  omit: () => ({}),
+};
 
 /** Forget what was learned. Test seam only. */
 export function resetLearnedStrictOptions(): void {
@@ -247,27 +266,20 @@ export class AnthropicLlmClient implements LlmClient {
               { type: 'text', text: `Respond only by calling the ${schema.name} tool. Do not answer in text.` },
             ],
         tools: [tool],
-        ...(o.toolChoice === 'forced'
-          ? { tool_choice: { type: 'tool', name: schema.name, disable_parallel_tool_use: true } }
-          : o.toolChoice === 'auto'
-            ? { tool_choice: { type: 'auto', disable_parallel_tool_use: true } }
-            : o.toolChoice === 'plain'
-              ? { tool_choice: { type: 'auto' } }
-              : {}),
+        ...TOOL_CHOICE[o.toolChoice](schema.name),
         messages,
       });
     };
 
     // Send; when the API refuses one optional setting, drop it and send again.
-    // Four settings can be dropped, so this ends in at most a few calls.
     let options = learnedOptions.get(model) ?? guessStrictOptions(model);
     let response;
-    for (;;) {
+    for (let attempt = 1; ; attempt++) {
       try {
         response = await send(options, baseMessages);
         break;
       } catch (err) {
-        const next = withoutRejectedSetting(err, options, sendsTemperature);
+        const next = attempt < MAX_STRICT_ATTEMPTS ? withoutRejectedSetting(err, options, sendsTemperature) : null;
         if (next === null) throw err;
         options = next;
         learnedOptions.set(model, options);

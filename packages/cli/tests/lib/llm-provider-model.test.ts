@@ -331,6 +331,44 @@ describe('strict requests by model (think-cli#129)', () => {
     expect(last.max_tokens).toBe(500);
   });
 
+  it('a 400 that names a setting already turned off is not retried: no loop of paid calls', async () => {
+    // Rejects temperature, then keeps answering 400s that mention sampling
+    // parameters although none is being sent any more.
+    const create = vi.fn(async (body: Body): Promise<never> => {
+      const message = 'temperature' in body
+        ? '400 invalid_request_error: temperature is not supported'
+        : '400 invalid_request_error: only top_p may be set when thinking is enabled';
+      throw Object.assign(new Error(message), { status: 400 });
+    });
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' });
+
+    await expect(client.complete({ ...strictReq(), temperature: 0.2 })).rejects.toThrow('top_p');
+    // With temperature, then without. Not a third time.
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('a request that sent no temperature is never retried for a temperature complaint', async () => {
+    const create = vi.fn(async (_body: Body): Promise<never> => {
+      throw Object.assign(new Error('400 invalid_request_error: temperature must be 1 with thinking'), { status: 400 });
+    });
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
+    await expect(client.complete({ ...strictReq(), temperature: 0.2 })).rejects.toThrow('temperature');
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('whatever the API answers, one call sends a bounded number of requests', async () => {
+    // Names every setting in every error, so every correction applies in turn.
+    const create = vi.fn(async (_body: Body): Promise<never> => {
+      throw Object.assign(
+        new Error('400 invalid_request_error: temperature output_config effort tool_choice disable_parallel_tool_use'),
+        { status: 400 },
+      );
+    });
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' });
+    await expect(client.complete({ ...strictReq(), temperature: 0.2 })).rejects.toThrow('400');
+    expect(create.mock.calls.length).toBeLessThanOrEqual(6);
+  });
+
   it('an error that names no setting this request sent is not retried', async () => {
     const create = vi.fn(async (_body: Body): Promise<never> => {
       throw Object.assign(new Error('400 invalid_request_error: messages: at least one message is required'), { status: 400 });
