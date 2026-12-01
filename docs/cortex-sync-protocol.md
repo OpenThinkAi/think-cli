@@ -365,6 +365,72 @@ every peer re-clone. Backups need the same treatment.
 removed) and its tombstone line repeats the entry's content. Use `think forget`
 when the text itself must go.
 
+### Bulk soft deletes
+
+`think delete --id`, `--last` and `--match` write one soft-delete line per
+entry: the whole entry again, with `deleted_at` set. A bulk run (`--author`,
+`--since`, `--until`, `--source`, optionally with `--match`) would repeat
+thousands of entries that way, so it writes a batch line that names them:
+
+```jsonc
+{"kind":"delete-batch","id":"del-20261130-3f9a2c1b/0",
+ "batch_id":"del-20261130-3f9a2c1b","ids":["<entry id>","<entry id>"],
+ "ts":"…","deleted_at":"…","author":"matt","origin_peer_id":"peer-1",
+ "reason":"user_delete","selector":"author=proxy source=github:"}
+```
+
+One line names at most 500 entries; a larger run writes several lines with the
+same `batch_id` (`…/0`, `…/1`, …). The whole run is one transaction on the
+machine that made it and one append and one push to the cortex. A run takes at
+most 10,000 entries.
+
+`think delete --restore <batch-id>` writes one line that names the batch, not
+the entries:
+
+```jsonc
+{"kind":"restore-batch","id":"res-del-20261130-3f9a2c1b",
+ "batch_id":"del-20261130-3f9a2c1b","ts":"…","author":"matt","origin_peer_id":"peer-1"}
+```
+
+How a peer applies them (daemon pull loop, and `think reindex`):
+
+- `delete-batch`: record the batch and its members, then set `deleted_at` to
+  the batch's time on each named row that is live. One transaction per line. An
+  entry that arrives after the batch naming it is stored already hidden.
+- `restore-batch`: clear `deleted_at` on the batch's members whose `deleted_at`
+  still equals the batch's time. An entry deleted again since, by any means,
+  stays deleted. An entry erased by `think forget` has no row and is not
+  brought back; nothing undoes a forget.
+- Both are idempotent. The pull loop re-reads every line of a page on each
+  commit that touches it, and a line seen before changes nothing.
+- A restore line can only undo a batch the peer knows. It carries no entry
+  ids, so it cannot un-hide an entry that was deleted some other way.
+
+Each peer keeps the batches it has seen in its own index (`delete_batches`,
+`delete_batch_members`); `think delete --batches` lists them, and `think
+reindex` rebuilds them from L1.
+
+Where these lines travel: L1 only, which is the cortex's git branch. That is
+the same reach the single-entry soft-delete line has always had. The git and
+local-fs SyncAdapters skip soft-delete lines of both forms, and the hub
+protocol has no route for them, so on a cortex synced only through a folder or
+a hub a soft delete (single or bulk) and a restore stay on the machine that
+made them. `think forget` is the deletion that reaches every sync surface.
+
+Peers on think 3.9.0 or earlier do not apply either line. Neither has a
+`content` field: the older pull loop ignores a line without one, older
+`think reindex` and both adapters read lines through a parser that requires
+one, and the older compaction scan skips any `kind` other than `memory`.
+Nothing errors and nothing is partly applied; the entries stay visible on that
+peer. Because the pull loop does not go back to a commit it has passed, such a
+peer applies a batch it pulled while it was older only when it runs `think
+reindex` after upgrading. `think delete` says this each time it writes a batch.
+
+Trust: anyone who can write to the cortex branch can write these lines, as
+they could already write a soft-delete line for any entry. A batch line hides
+up to 500 entries per line where a soft-delete line hid one. Every field of a
+pulled line is validated and capped before it is applied.
+
 ## What this contract does NOT specify
 
 These are downstream / server concerns intentionally left open so the contract

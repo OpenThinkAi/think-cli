@@ -13,15 +13,13 @@ import fs from 'node:fs';
 import { getCortexDb } from '../../db/engrams.js';
 import { getConfig } from '../../lib/config.js';
 import {
-  CompactionFilterError,
-  parseDateBound,
-  parseLimit,
   parseRetryReason,
   type RetryReason,
   BACKFILL_DEFAULT_LIMIT,
   BACKFILL_MAX_LIMIT,
   RETRY_MAX_LIMIT,
 } from '../../lib/compaction-filters.js';
+import { EntryFilterError, parseDateBound, parseLimit } from '../../lib/entry-filters.js';
 import { isOwnEntry, ownIdentityFromConfig, scanUncompacted } from '../../lib/compaction-scan.js';
 import { OP_COMPACTION, describeOperationTarget, type CortexConfigSlice } from '../../lib/llm/router.js';
 import { effectiveLlmConfig } from '../../lib/team-settings.js';
@@ -75,7 +73,7 @@ function parseOrThrow<T>(parse: () => T): T {
   try {
     return parse();
   } catch (err) {
-    if (err instanceof CompactionFilterError) throw new Error(err.message);
+    if (err instanceof EntryFilterError) throw new Error(err.message);
     throw err;
   }
 }

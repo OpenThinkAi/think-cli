@@ -90,7 +90,7 @@ export function isOwnEntry(
 
 const PAGE_NAME = /^\d{6}\.jsonl$/;
 
-interface PageSource {
+export interface PageSource {
   /** Page basenames, oldest first. */
   pages: string[];
   /** A page's text, or null when it cannot be read. */
@@ -111,7 +111,7 @@ interface PageSource {
  * The working-tree directory is still used when the branch has no pages (a
  * cortex with no fetched remote branch) and when a test passes `cortexDir`.
  */
-function pageSource(safeCortex: string, cortexDir: string | undefined): PageSource {
+export function pageSource(safeCortex: string, cortexDir?: string): PageSource {
   const fromDir = (dir: string): PageSource => {
     let pages: string[] = [];
     try {

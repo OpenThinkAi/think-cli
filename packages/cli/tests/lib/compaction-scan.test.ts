@@ -259,7 +259,7 @@ describe('readCompactionBacklog', () => {
 
 describe('compaction filter parsing', () => {
   it('parseDateBound: a bare date covers the whole UTC day', async () => {
-    const { parseDateBound } = await import('../../src/lib/compaction-filters.js');
+    const { parseDateBound } = await import('../../src/lib/entry-filters.js');
     expect(parseDateBound('2026-11-01', 'since')).toBe('2026-11-01T00:00:00.000Z');
     expect(parseDateBound('2026-11-01', 'until')).toBe('2026-11-02T00:00:00.000Z');
     expect(parseDateBound('2026-11-01T12:30:00Z', 'until')).toBe('2026-11-01T12:30:00.000Z');
@@ -267,16 +267,16 @@ describe('compaction filter parsing', () => {
   });
 
   it('rejects what it cannot parse, naming the flag', async () => {
-    const { parseDateBound, parseRetryReason, parseLimit, CompactionFilterError } =
-      await import('../../src/lib/compaction-filters.js');
-    expect(() => parseDateBound('yesterday', 'since')).toThrow(CompactionFilterError);
+    const { parseDateBound, parseLimit, EntryFilterError } = await import('../../src/lib/entry-filters.js');
+    const { parseRetryReason } = await import('../../src/lib/compaction-filters.js');
+    expect(() => parseDateBound('yesterday', 'since')).toThrow(EntryFilterError);
     expect(() => parseDateBound('yesterday', 'until')).toThrow(/--until/);
     expect(() => parseRetryReason('network')).toThrow(/retries-exhausted, content-fault, unrecorded/);
     expect(parseRetryReason(' Content-Fault ')).toBe('content-fault');
     expect(() => parseLimit('0', 100)).toThrow(/1 to 100/);
-    expect(() => parseLimit('101', 100)).toThrow(CompactionFilterError);
-    expect(() => parseLimit('1.5', 100)).toThrow(CompactionFilterError);
-    expect(() => parseLimit('ten', 100)).toThrow(CompactionFilterError);
+    expect(() => parseLimit('101', 100)).toThrow(EntryFilterError);
+    expect(() => parseLimit('1.5', 100)).toThrow(EntryFilterError);
+    expect(() => parseLimit('ten', 100)).toThrow(EntryFilterError);
     expect(parseLimit('100', 100)).toBe(100);
   });
 });

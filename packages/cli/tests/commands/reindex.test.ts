@@ -361,4 +361,54 @@ describe('reindexOneCortex (AGT-276)', () => {
     expect(row.created_at).toBe(knownCreatedAt); // preserved
     expect(row.sync_version).toBe(7);            // preserved
   });
+
+  // ─── bulk soft deletes (think-cli#128) ──────────────────────────────────────
+
+  describe('delete-batch and restore-batch lines', () => {
+    const line = (id: string) =>
+      JSON.stringify({ id, ts: '2026-06-01T00:00:00.000Z', author: 'proxy', content: `content of ${id}`, source_ids: [] });
+    const batch = (ids: string[], batchId = 'del-20261130-0a1b2c3d') =>
+      JSON.stringify({
+        kind: 'delete-batch', id: `${batchId}/0`, batch_id: batchId, ids,
+        ts: '2026-11-30T10:00:00.000Z', deleted_at: '2026-11-30T10:00:00.000Z', author: 'a', reason: 'user_delete',
+      });
+    const restore = (batchId = 'del-20261130-0a1b2c3d') =>
+      JSON.stringify({ kind: 'restore-batch', id: `res-${batchId}`, batch_id: batchId, ts: '2026-11-30T11:00:00.000Z', author: 'a' });
+    const deletedAt = (id: string) =>
+      (getCortexDb(cortex).prepare('SELECT deleted_at FROM memories WHERE id = ?').get(id) as
+        { deleted_at: string | null } | undefined)?.deleted_at;
+
+    it('a batch line hides its entries after the rebuild, and is not a row itself', async () => {
+      mockL1Pages([[line('r1'), line('r2'), line('r3'), batch(['r1', 'r2'])].join('\n')]);
+
+      const result = await reindexOneCortex(cortex, false);
+
+      expect(result.total).toBe(3);
+      expect(countRows(cortex)).toBe(3);
+      expect(deletedAt('r1')).toBe('2026-11-30T10:00:00.000Z');
+      expect(deletedAt('r2')).toBe('2026-11-30T10:00:00.000Z');
+      expect(deletedAt('r3')).toBeNull();
+    });
+
+    it('a restored batch hides nothing, across pages and with --force', async () => {
+      mockL1Pages([
+        [line('r1'), line('r2'), batch(['r1', 'r2'])].join('\n'),
+        [line('r3'), restore(), batch(['r3'], 'del-20261130-bbbbbbbb')].join('\n'),
+      ]);
+
+      await reindexOneCortex(cortex, true);
+
+      expect(deletedAt('r1')).toBeNull();
+      expect(deletedAt('r2')).toBeNull();
+      expect(deletedAt('r3')).toBe('2026-11-30T10:00:00.000Z');
+    });
+
+    it('running it twice gives the same result', async () => {
+      mockL1Pages([[line('r1'), line('r2'), batch(['r1'])].join('\n')]);
+      await reindexOneCortex(cortex, false);
+      await reindexOneCortex(cortex, false);
+      expect(deletedAt('r1')).toBe('2026-11-30T10:00:00.000Z');
+      expect(deletedAt('r2')).toBeNull();
+    });
+  });
 });

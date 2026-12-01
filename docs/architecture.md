@@ -73,7 +73,9 @@ Single unified L1 entry shape across all kinds:
 }
 ```
 
-L1 entries migrated from the pre-daemon tool may carry `decisions` and `source_ids` fields; the current write path never writes them and treats them as opaque. See [Legacy compatibility](#legacy-compatibility).
+L1 entries migrated from the pre-daemon tool may carry `decisions` and `source_ids` fields; `think sync` never writes them. `think serve` does write `source_ids` on every entry it curates (the id of the source event, such as `github:owner/repo:pr:63:merged`), and each peer keeps them in its index so `think delete --source` can select by them. See [Legacy compatibility](#legacy-compatibility).
+
+Two L1 line kinds are not entries: `delete-batch` and `restore-batch` name other entries by id and carry no `content`. A bulk `think delete` writes them, and a peer applies one by setting or clearing `deleted_at` on the rows it names. See [Bulk soft deletes](cortex-sync-protocol.md#bulk-soft-deletes).
 
 ### Kinds
 

@@ -173,6 +173,17 @@ think delete --id <id>   # soft delete: hidden on every peer, text kept
 think forget <id>        # erase: text and embedding removed on every up-to-date peer and hub
 ```
 
+To take back many entries at once, select them instead of naming them. A bulk delete only ever selects live memories, never retros or events:
+
+```bash
+think delete --author proxy --source github: --until 2026-10-31 --dry-run   # counts by author and month, a sample, no change
+think delete --author proxy --source github: --until 2026-10-31             # the same preview, then asks before hiding anything
+think delete --batches                                                      # the bulk deletes this machine knows
+think delete --restore del-20261130-3f9a2c1b                                # undo one, on every peer
+```
+
+`--author`, `--since`, `--until` and `--source` (a prefix of an entry's source id, such as `github:` for what `think serve` wrote from GitHub) combine with each other and with `--match`. Without a terminal the run needs `--yes`. One run hides at most 10,000 entries, oldest first, and goes to the cortex as one batch: one small line per 500 entries, not a copy of each entry. `--restore` brings a batch back everywhere, except entries since erased with `think forget`. Peers on think 3.9.0 or earlier do not apply a batch or a restore until they upgrade and run `think reindex`, and a cortex synced through the hub or a folder does not carry soft deletes of either kind. Details: [Bulk soft deletes](https://github.com/OpenThinkAi/think-cli/blob/main/docs/cortex-sync-protocol.md#bulk-soft-deletes).
+
 `think forget` sends a tombstone that carries only the entry's ids; peers remove their copy when they pull it. It does not rewrite git history: the original line stays in the cortex's git repo, its remote and clones, and in fs-sync folders until you rewrite them by hand. Details: [Forgetting a memory](https://github.com/OpenThinkAi/think-cli/blob/main/docs/cortex-sync-protocol.md#forgetting-a-memory).
 
 ## Instruction blocks for your agents

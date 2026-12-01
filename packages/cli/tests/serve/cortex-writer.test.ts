@@ -228,6 +228,40 @@ describe('writeMemoriesForEvent — AC #3 (push-debouncer notify)', () => {
 // ---------------------------------------------------------------------------
 
 describe('writeMemoriesForEvent — validation', () => {
+  it('refuses an event with no id, so a proxy memory always names its source (think-cli#128)', () => {
+    for (const id of ['', '   ']) {
+      const lines: Record<string, unknown>[] = [];
+      expect(() =>
+        writeMemoriesForEvent({
+          event: { ...makeEvent(), id },
+          memories: [{ content: 'm', topics: [] }],
+          cortexName: CORTEX,
+          peerId: PROXY_PEER_ID,
+          appendFn: (l) => { lines.push(l); },
+          notifyPush: () => {},
+        }),
+      ).toThrow(/event\.id must be a non-empty string/);
+      expect(lines).toHaveLength(0);
+    }
+  });
+
+  it('every line it writes carries a non-empty source_ids', () => {
+    const lines: Record<string, unknown>[] = [];
+    writeMemoriesForEvent({
+      event: makeEvent(),
+      memories: [{ content: 'one', topics: [] }, { content: 'two', topics: ['t'] }, { content: 'three', topics: [] }],
+      cortexName: CORTEX,
+      peerId: PROXY_PEER_ID,
+      appendFn: (l) => { lines.push(l); },
+      notifyPush: () => {},
+    });
+    expect(lines).toHaveLength(3);
+    for (const line of lines) {
+      const ids = line['source_ids'] as unknown[];
+      expect(Array.isArray(ids) && ids.length > 0 && ids.every((v) => typeof v === 'string' && v.length > 0)).toBe(true);
+    }
+  });
+
   it('rejects an empty peerId', () => {
     expect(() =>
       writeMemoriesForEvent({
