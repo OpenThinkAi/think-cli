@@ -73,6 +73,11 @@ export interface LlmProvidersOptions {
   targets?: OperationTarget[];
   /** Model seam. Tests MUST inject; the default makes one GET of the Models API. */
   checkModel?: (model: string, timeoutMs: number) => Promise<ModelCheck>;
+  /**
+   * The request form the running daemon is on per model, in words. Tests MUST
+   * inject; the default asks the daemon's `status` and never starts one.
+   */
+  requestForms?: () => Promise<Record<string, string>>;
 }
 
 /** Whether Anthropic knows a configured model id, as far as could be told. */
@@ -117,9 +122,45 @@ export async function checkLlmProviders(
   }
   const uncheckedNote = unchecked.length > 0 ? ` Not verified: ${unchecked.join(', ')}.` : '';
 
-  const detail = `${base.detail} ${describeTargets(targets)}${uncheckedNote}${missing.length > 0 ? ` ${missing.join(' ')}` : ''}`;
+  const formsNote = describeRequestForms(await (options.requestForms ?? daemonRequestForms)(), targets);
+  const detail = `${base.detail} ${describeTargets(targets)}${formsNote}${uncheckedNote}${missing.length > 0 ? ` ${missing.join(' ')}` : ''}`;
   const status = missing.length > 0 && base.status === 'pass' ? 'warn' : base.status;
   return result(LLM_PROVIDERS_CHECK_ID, status, detail, false);
+}
+
+/**
+ * How the daemon is calling each Anthropic model in use, since the form
+ * changes latency and output tokens severalfold. A model is only listed once
+ * the API has made the daemon change a setting for it.
+ */
+function describeRequestForms(forms: Record<string, string>, targets: OperationTarget[]): string {
+  const models = [...new Set(targets.filter((t) => t.kind === 'anthropic').map((t) => t.model))];
+  const known = models.filter((m) => typeof forms[m] === 'string');
+  if (known.length === 0) return '';
+  return ` Request form: ${known.map((m) => `${safe(m)}: ${safe(forms[m])}`).join('; ')}.`;
+}
+
+/** Ask a running daemon; an unreachable or older daemon yields nothing. */
+async function daemonRequestForms(): Promise<Record<string, string>> {
+  try {
+    const { probeDaemon, connectDaemon } = await import('../daemon-client.js');
+    if (!(await probeDaemon(500))) return {};
+    const client = await connectDaemon();
+    try {
+      const status = (await client.call('status', {}, 5000)) as { llm_request_forms?: unknown } | null;
+      const forms = status?.llm_request_forms;
+      if (typeof forms !== 'object' || forms === null) return {};
+      const out: Record<string, string> = {};
+      for (const [model, form] of Object.entries(forms as Record<string, unknown>)) {
+        if (typeof form === 'string') out[model] = form;
+      }
+      return out;
+    } finally {
+      client.close();
+    }
+  } catch {
+    return {};
+  }
 }
 
 /** Model ids and provider names come from local config, but they reach a terminal. */

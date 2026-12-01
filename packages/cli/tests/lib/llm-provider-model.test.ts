@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   AnthropicLlmClient,
   THINKING_HEADROOM_TOKENS,
+  learnedRequestForms,
   resetLearnedStrictOptions,
 } from '../../src/lib/llm/anthropic.js';
 import { LlmStructuredOutputError, type LlmRequest } from '../../src/lib/llm/client.js';
@@ -161,33 +162,47 @@ describe('describeOperationTarget', () => {
 });
 
 // ---------------------------------------------------------------------------
-// think-cli#129: models that reject forced tool choice
+// think-cli#129, #131: the request adapts to what the model accepts
 // ---------------------------------------------------------------------------
 
-describe('strict requests by model (think-cli#129)', () => {
+describe('strict requests adapt to the model (think-cli#129, #131)', () => {
   beforeEach(() => resetLearnedStrictOptions());
 
   type Body = Record<string, any>;
-  const text = (t: string) => ({ content: [{ type: 'text', text: t }], stop_reason: 'end_turn' });
-  const thinkingThenTool = () => ({
+  type Reply = { content: Array<Record<string, unknown>>; stop_reason: string };
+  const text = (t: string): Reply => ({ content: [{ type: 'text', text: t }], stop_reason: 'end_turn' });
+  const thinkingThenTool = (): Reply => ({
     content: [
       { type: 'thinking', thinking: '', signature: 'sig' },
       { type: 'tool_use', name: 'submit_thing', input: { value: 'ok' } },
     ],
     stop_reason: 'tool_use',
   });
-  const forcedRejected = () =>
-    Object.assign(
-      new Error('400 invalid_request_error: tool_choice: type "tool" and "any" are not supported for this model.'),
-      { status: 400 },
-    );
+  const refuse = (message: string) => Object.assign(new Error(`400 invalid_request_error: ${message}`), { status: 400 });
 
-  it('keeps the original request on a model that takes forced tool choice', async () => {
-    const create = vi.fn(async (_body: Body) => toolUse());
-    const client = new AnthropicLlmClient({ messagesCreate: create });
+  /**
+   * A stand-in for the Messages API serving one model, described by what that
+   * model accepts. The model's NAME plays no part, which is the point.
+   */
+  function api(accepts: { forced: boolean; temperature: boolean; effort?: boolean }, reply: () => Reply = thinkingThenTool) {
+    return vi.fn(async (body: Body): Promise<Reply> => {
+      if ('temperature' in body && !accepts.temperature) throw refuse('temperature: not supported for this model');
+      if (body.tool_choice?.type === 'tool' && !accepts.forced) {
+        throw refuse('tool_choice: type "tool" and "any" are not supported for this model.');
+      }
+      if ('output_config' in body && accepts.effort === false) throw refuse('output_config: Extra inputs are not permitted');
+      return body.tool_choice?.type === 'tool' ? toolUse() : reply();
+    });
+  }
+  const req = () => ({ ...strictReq(), temperature: 0.2 });
+  const forms = (create: ReturnType<typeof api>) =>
+    create.mock.calls.map((c) => [c[0].tool_choice?.type ?? 'none', 'temperature' in c[0], 'output_config' in c[0]]);
 
-    await client.complete({ ...strictReq('claude-haiku-4-5'), temperature: 0.2 });
+  it('a model that accepts everything gets the original request, in one call', async () => {
+    const create = api({ forced: true, temperature: true });
+    await new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' }).complete(req());
 
+    expect(create).toHaveBeenCalledTimes(1);
     const body = create.mock.calls[0][0];
     expect(body.tool_choice).toMatchObject({ type: 'tool', name: 'submit_thing' });
     expect(body.temperature).toBe(0.2);
@@ -196,112 +211,94 @@ describe('strict requests by model (think-cli#129)', () => {
     expect(body.system).toHaveLength(1);
   });
 
-  it.each(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-4-8', 'claude-some-future-model'])(
-    '%s: tool_choice auto, no temperature, low effort, headroom for thinking, an instruction to call the tool',
+  it('a model that only refuses temperature keeps the forced call: no thinking form (#131, claude-haiku-5-5)', async () => {
+    const create = api({ forced: true, temperature: false });
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-5-5' });
+
+    expect((await client.complete(req())).json).toEqual({ value: 'ok' });
+    await client.complete(req());
+
+    // One rejected call teaches it; after that every request is the fast form.
+    expect(forms(create)).toEqual([['tool', true, false], ['tool', false, false], ['tool', false, false]]);
+    const last = create.mock.calls.at(-1)![0];
+    expect(last.max_tokens).toBe(500);
+    expect(last.system).toHaveLength(1);
+    expect(learnedRequestForms()).toEqual({ 'claude-haiku-5-5': 'forced tool call, no temperature' });
+  });
+
+  it('a model that refuses the forced call gets the tool offered, low effort and room to think (#129, claude-sonnet-5-5)', async () => {
+    const create = api({ forced: false, temperature: false });
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
+
+    expect((await client.complete(req())).json).toEqual({ value: 'ok' });
+    await client.complete(req());
+
+    const last = create.mock.calls.at(-1)![0];
+    expect(last.tool_choice).toEqual({ type: 'auto', disable_parallel_tool_use: true });
+    expect('temperature' in last).toBe(false);
+    expect(last.output_config).toEqual({ effort: 'low' });
+    expect(last.max_tokens).toBe(500 + THINKING_HEADROOM_TOKENS);
+    expect(last.system.at(-1).text).toContain('Respond only by calling the submit_thing tool');
+    // Two settings learned on the first request, then one call per request.
+    expect(create).toHaveBeenCalledTimes(4);
+    expect(learnedRequestForms()['claude-sonnet-5-5']).toBe(
+      'tool offered, not forced (the model may think first), no temperature, low effort',
+    );
+  });
+
+  it.each(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-4-20250514', 'claude-nova-9', 'anthropic.some-model-v1'])(
+    'the model id plays no part: %s starts from the same forced request',
     async (model) => {
-      const create = vi.fn(async (_body: Body) => thinkingThenTool());
-      const client = new AnthropicLlmClient({ messagesCreate: create, model });
-
-      const res = await client.complete({ ...strictReq('claude-haiku-4-5'), temperature: 0.2 });
-
-      expect(create).toHaveBeenCalledTimes(1);
-      const body = create.mock.calls[0][0];
-      expect(body.model).toBe(model);
-      expect(body.tool_choice).toEqual({ type: 'auto', disable_parallel_tool_use: true });
-      expect('temperature' in body).toBe(false);
-      expect(body.output_config).toEqual({ effort: 'low' });
-      expect(body.max_tokens).toBe(500 + THINKING_HEADROOM_TOKENS);
-      expect(body.system.at(-1).text).toContain('Respond only by calling the submit_thing tool');
-      // The tool_use block is found behind the thinking block.
-      expect(res.json).toEqual({ value: 'ok' });
+      const create = api({ forced: true, temperature: true });
+      await new AnthropicLlmClient({ messagesCreate: create, model }).complete(req());
+      expect(forms(create)).toEqual([['tool', true, false]]);
+      expect(create.mock.calls[0][0].model).toBe(model);
     },
   );
 
-  it('asks once more when the model answers in text, handing its turn back unchanged', async () => {
+  it('asks once more when a model answers in text, handing its turn back unchanged', async () => {
     const first = text('Here is my answer: ok');
-    const create = vi
-      .fn(async (_body: Body): Promise<{ content: Array<Record<string, unknown>>; stop_reason: string }> => thinkingThenTool())
-      .mockImplementationOnce(async () => first);
+    let replies = 0;
+    const create = api({ forced: false, temperature: false }, () => (replies++ === 0 ? first : thinkingThenTool()));
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
 
-    const res = await client.complete(strictReq());
+    const res = await client.complete(req());
 
-    expect(create).toHaveBeenCalledTimes(2);
-    const second = create.mock.calls[1][0];
+    const second = create.mock.calls.at(-1)![0];
     expect(second.messages.at(-2)).toEqual({ role: 'assistant', content: first.content });
     expect(second.messages.at(-1).content).toContain('Call the submit_thing tool now');
     expect(res.json).toEqual({ value: 'ok' });
   });
 
   it('gives up after one re-ask with the structured-output error the workers already handle', async () => {
-    const create = vi.fn(async (_body: Body) => text('still prose'));
+    const create = api({ forced: false, temperature: false }, () => text('still prose'));
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
 
-    await expect(client.complete(strictReq())).rejects.toBeInstanceOf(LlmStructuredOutputError);
-    expect(create).toHaveBeenCalledTimes(2);
+    await expect(client.complete(req())).rejects.toBeInstanceOf(LlmStructuredOutputError);
+    // forced+temperature, forced, then the offered form twice (ask, re-ask).
+    expect(create).toHaveBeenCalledTimes(4);
   });
 
-  it('learns from the API when a model it took for an older one rejects forced tool choice', async () => {
-    const create = vi.fn(async (body: Body) => {
-      if (body.tool_choice.type === 'tool') throw forcedRejected();
-      return thinkingThenTool();
-    });
-    // An id the table takes for a forced-choice model.
-    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-4-9' });
-
-    expect((await client.complete(strictReq())).json).toEqual({ value: 'ok' });
-    expect(create.mock.calls.map((c) => c[0].tool_choice.type)).toEqual(['tool', 'auto']);
-
-    // The next request goes straight to the shape that worked.
-    await client.complete(strictReq());
-    expect(create.mock.calls.map((c) => c[0].tool_choice.type)).toEqual(['tool', 'auto', 'auto']);
-  });
-
-  it.each([
-    'claude-haiku-4-5',
-    'claude-sonnet-4-6',
-    'claude-opus-4-6',
-    'claude-opus-4-20250514',
-    'claude-opus-4-1-20250805',
-    'claude-sonnet-4-5-20250929',
-    'claude-3-5-haiku-20241022',
-  ])('%s keeps the forced request', async (model) => {
-    const create = vi.fn(async (_body: Body) => toolUse());
-    await new AnthropicLlmClient({ messagesCreate: create, model }).complete(strictReq());
-    expect(create.mock.calls[0][0].tool_choice.type).toBe('tool');
-    expect(create.mock.calls[0][0].output_config).toBeUndefined();
-  });
-
-  it('a model that rejects effort keeps everything else: only that setting is dropped', async () => {
-    const create = vi.fn(async (body: Body) => {
-      if (body.output_config) {
-        throw Object.assign(new Error('400 invalid_request_error: output_config: Extra inputs are not permitted'), { status: 400 });
-      }
-      return toolUse();
-    });
+  it('a model that refuses effort keeps everything else: only that setting is dropped', async () => {
+    const create = api({ forced: false, temperature: true, effort: false });
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'anthropic.claude-opus-4-1-v1' });
 
-    expect((await client.complete(strictReq())).json).toEqual({ value: 'ok' });
-    await client.complete(strictReq());
-    const sent = create.mock.calls.map((c) => [c[0].tool_choice.type, 'output_config' in c[0]]);
-    expect(sent).toEqual([['auto', true], ['auto', false], ['auto', false]]);
+    expect((await client.complete(req())).json).toEqual({ value: 'ok' });
+    expect(forms(create)).toEqual([['tool', true, false], ['auto', true, true], ['auto', true, false]]);
   });
 
-  it('any model id works: a model that refuses every optional setting still gets its call', async () => {
-    // A model released after this build, stricter than any known today: no
-    // sampling parameters, no effort, no tool_choice in any form.
-    const create = vi.fn(async (body: Body) => {
-      const refuse = (field: string) =>
-        Object.assign(new Error(`400 invalid_request_error: ${field}: not supported for this model`), { status: 400 });
-      if ('temperature' in body) throw refuse('temperature');
-      if ('output_config' in body) throw refuse('output_config');
-      if ('tool_choice' in body) throw refuse('tool_choice');
+  it('any model works: one that refuses every optional setting still gets its call', async () => {
+    // Stricter than any model known today: no sampling parameters, no effort,
+    // no tool_choice in any form.
+    const create = vi.fn(async (body: Body): Promise<Reply> => {
+      if ('temperature' in body) throw refuse('temperature: not supported for this model');
+      if ('output_config' in body) throw refuse('output_config: not supported for this model');
+      if ('tool_choice' in body) throw refuse('tool_choice: not supported for this model');
       return thinkingThenTool();
     });
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-nova-9' });
 
-    const res = await client.complete({ ...strictReq(), temperature: 0.2 });
-    expect(res.json).toEqual({ value: 'ok' });
+    expect((await client.complete(req())).json).toEqual({ value: 'ok' });
     const last = create.mock.calls.at(-1)![0];
     expect(last.model).toBe('claude-nova-9');
     expect('tool_choice' in last || 'output_config' in last || 'temperature' in last).toBe(false);
@@ -311,84 +308,50 @@ describe('strict requests by model (think-cli#129)', () => {
 
     // What was learned is reused: the next request is one call.
     const before = create.mock.calls.length;
-    await client.complete({ ...strictReq(), temperature: 0.2 });
+    await client.complete(req());
     expect(create.mock.calls.length).toBe(before + 1);
   });
 
-  it('an older model that starts rejecting temperature keeps its forced tool call', async () => {
-    const create = vi.fn(async (body: Body) => {
-      if ('temperature' in body) {
-        throw Object.assign(new Error('400 invalid_request_error: temperature is not supported'), { status: 400 });
-      }
-      return toolUse();
-    });
-    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' });
-
-    await client.complete({ ...strictReq(), temperature: 0.2 });
-    const last = create.mock.calls.at(-1)![0];
-    expect(last.tool_choice.type).toBe('tool');
-    expect('temperature' in last).toBe(false);
-    expect(last.max_tokens).toBe(500);
-  });
-
   it('a 400 that names a setting already turned off is not retried: no loop of paid calls', async () => {
-    // Rejects temperature, then keeps answering 400s that mention sampling
+    // Refuses temperature, then keeps answering 400s that mention sampling
     // parameters although none is being sent any more.
     const create = vi.fn(async (body: Body): Promise<never> => {
-      const message = 'temperature' in body
-        ? '400 invalid_request_error: temperature is not supported'
-        : '400 invalid_request_error: only top_p may be set when thinking is enabled';
-      throw Object.assign(new Error(message), { status: 400 });
+      throw refuse('temperature' in body ? 'temperature is not supported' : 'only top_p may be set when thinking is enabled');
     });
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' });
 
-    await expect(client.complete({ ...strictReq(), temperature: 0.2 })).rejects.toThrow('top_p');
+    await expect(client.complete(req())).rejects.toThrow('top_p');
     // With temperature, then without. Not a third time.
     expect(create).toHaveBeenCalledTimes(2);
   });
 
-  it('a request that sent no temperature is never retried for a temperature complaint', async () => {
+  it('an error that names no setting this request sent is not retried', async () => {
     const create = vi.fn(async (_body: Body): Promise<never> => {
-      throw Object.assign(new Error('400 invalid_request_error: temperature must be 1 with thinking'), { status: 400 });
+      throw refuse('messages: at least one message is required');
     });
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
-    await expect(client.complete({ ...strictReq(), temperature: 0.2 })).rejects.toThrow('temperature');
+    await expect(client.complete(req())).rejects.toThrow('messages');
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('corrections end: a model that refuses tool_choice in every form gets four calls, then the error', async () => {
+    const create = vi.fn(async (body: Body): Promise<never> => {
+      throw refuse('tool_choice' in body ? 'tool_choice: not supported' : 'tools: not supported');
+    });
+    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' });
+    await expect(client.complete(strictReq())).rejects.toThrow('tools: not supported');
+    // forced, offered, offered without the parallel flag, no tool_choice.
+    expect(create).toHaveBeenCalledTimes(4);
   });
 
   it('whatever the API answers, one call sends a bounded number of requests', async () => {
     // Names every setting in every error, so every correction applies in turn.
     const create = vi.fn(async (_body: Body): Promise<never> => {
-      throw Object.assign(
-        new Error('400 invalid_request_error: temperature output_config effort tool_choice disable_parallel_tool_use'),
-        { status: 400 },
-      );
+      throw refuse('temperature output_config effort tool_choice disable_parallel_tool_use');
     });
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' });
-    await expect(client.complete({ ...strictReq(), temperature: 0.2 })).rejects.toThrow('400');
+    await expect(client.complete(req())).rejects.toThrow('400');
     expect(create.mock.calls.length).toBeLessThanOrEqual(6);
-  });
-
-  it('an error that names no setting this request sent is not retried', async () => {
-    const create = vi.fn(async (_body: Body): Promise<never> => {
-      throw Object.assign(new Error('400 invalid_request_error: messages: at least one message is required'), { status: 400 });
-    });
-    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
-    await expect(client.complete(strictReq())).rejects.toThrow('messages');
-    expect(create).toHaveBeenCalledTimes(1);
-  });
-
-  it('corrections end: a model that refuses tool_choice in every form gets four calls, then the error', async () => {
-    const create = vi.fn(async (body: Body) => {
-      if ('tool_choice' in body) {
-        throw Object.assign(new Error('400 invalid_request_error: tool_choice: not supported'), { status: 400 });
-      }
-      throw Object.assign(new Error('400 invalid_request_error: tools: not supported'), { status: 400 });
-    });
-    const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-haiku-4-5' });
-    await expect(client.complete(strictReq())).rejects.toThrow('tools: not supported');
-    // forced, auto, plain, omitted.
-    expect(create).toHaveBeenCalledTimes(4);
   });
 
   it('does not swallow any other error', async () => {
