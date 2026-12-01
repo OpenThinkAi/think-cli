@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [3.10.0] — 2026-11-30
+
+Bulk `think delete`: hide entries by author, date and source in one reviewed, reversible
+batch (think-cli#128). Upgrade every peer of a shared cortex before a bulk delete; older
+peers do not apply one.
+
 ### Upgrading — behaviour changes
 
 - **A bulk delete is not applied by peers on 3.9.0 or earlier.** `think delete` with `--author`, `--since`, `--until` or `--source` writes a new kind of line to the cortex (`delete-batch`), and `--restore` writes another (`restore-batch`). Older peers skip both: nothing errors, and the entries stay visible there. A peer that pulled a batch while it was older applies it only when it runs `think reindex` after upgrading. **Do:** upgrade every peer of a shared cortex before a bulk cleanup, and run `think reindex` on any peer that was behind when the batch was pushed. `think delete --id`, `--last` and `--match` on their own write the same line as before and are applied by every peer.
