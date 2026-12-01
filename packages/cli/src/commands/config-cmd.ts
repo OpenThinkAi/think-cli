@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import { getConfig, saveConfig, type Config, type LlmProviderConfig } from '../lib/config.js';
+import { SUPERSEDES_MODES } from '../lib/compaction-config.js';
 import { isValidProxyUrl } from '../lib/proxy-url.js';
 
 /**
@@ -44,6 +45,9 @@ const LIVE_KEYS = [
   'paused',
   'proxy.url',
   'search.engine',
+  // Whether a compaction hides the entries it replaces (think-cli#133). The
+  // daemon reads it on every compaction, so no restart is needed.
+  'compaction.supersedes',
 ];
 
 /**
@@ -55,6 +59,7 @@ const ALLOWED_KEYS = new Set([...LIVE_KEYS, ...RETIRED_KEYS]);
 /** Keys whose values must be one of a known enum. Checked at set time. */
 const ENUM_KEYS: Record<string, string[]> = {
   'search.engine': ['brute-force', 'sqlite-vec'],
+  'compaction.supersedes': [...SUPERSEDES_MODES],
 };
 
 /** Keys whose values must be exactly "true" or "false". Checked at set time. */
@@ -390,7 +395,7 @@ configCommand.addCommand(new Command('get')
   }));
 
 configCommand.addCommand(new Command('set')
-  .argument('<key>', 'Config key (e.g., cortex.author, cortex.llm.providers.<name>.model, cortex.llm.fallback)')
+  .argument('<key>', 'Config key (e.g., cortex.author, compaction.supersedes, cortex.llm.providers.<name>.model, cortex.llm.fallback)')
   .argument('<value>', 'Value to set')
   .description('Set a configuration value')
   .action((key: string, value: string) => {
