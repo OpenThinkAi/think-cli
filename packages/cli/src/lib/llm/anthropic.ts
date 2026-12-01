@@ -61,21 +61,17 @@ interface StrictOptions {
 }
 
 /**
- * A first guess, to save a rejected call on models whose behaviour is known.
- * Older models take the original request (forced tool choice, a temperature).
- * Everything else, including every id this build has never heard of, starts
- * from the form the current models accept. A wrong guess costs one extra call
- * per setting, once per process; it never stops a model from being used.
+ * Where every model starts: the cheapest form. A forced tool call makes the
+ * model answer with the tool and nothing else, with no thinking first, so it
+ * is the fastest and uses the fewest output tokens (think-cli#131: on
+ * claude-haiku-5-5 the other form was about 2.5 times slower and nearly three
+ * times the output). A model that refuses the forced call, or the
+ * temperature, says so in a 400 and is corrected below.
+ *
+ * No model id is looked at. A build that guessed from the id sent Haiku 5.5
+ * the slow form because its name looked new.
  */
-const ORIGINAL_REQUEST_MODELS = /^claude-(?:3|haiku-4-5|sonnet-4|opus-4)/;
-/** The Opus 4 releases that are NOT in that set: 4.7 and 4.8 reject `temperature`. */
-const NEWER_OPUS_4 = /^claude-opus-4-[78](?!\d)/;
-
-function guessStrictOptions(model: string): StrictOptions {
-  return ORIGINAL_REQUEST_MODELS.test(model) && !NEWER_OPUS_4.test(model)
-    ? { toolChoice: 'forced', temperature: true, effort: false }
-    : { toolChoice: 'auto', temperature: false, effort: true };
-}
+const STARTING_OPTIONS: StrictOptions = { toolChoice: 'forced', temperature: true, effort: false };
 
 /** What the API has taught this process, by model id. */
 const learnedOptions = new Map<string, StrictOptions>();
@@ -97,7 +93,8 @@ function withoutRejectedSetting(err: unknown, sent: StrictOptions, callerSetTemp
   if (sent.effort && /output_config|effort/.test(message)) return { ...sent, effort: false };
   if (sent.toolChoice === 'auto' && /disable_parallel_tool_use/.test(message)) return { ...sent, toolChoice: 'plain' };
   if (/tool_choice/.test(message)) {
-    if (sent.toolChoice === 'forced') return { ...sent, toolChoice: 'auto' };
+    // Without a forced call the model may think first: ask for low effort.
+    if (sent.toolChoice === 'forced') return { ...sent, toolChoice: 'auto', effort: true };
     if (sent.toolChoice === 'auto') return { ...sent, toolChoice: 'plain' };
     if (sent.toolChoice === 'plain') return { ...sent, toolChoice: 'omit' };
   }
@@ -119,6 +116,26 @@ const TOOL_CHOICE: Record<StrictOptions['toolChoice'], (name: string) => Record<
   plain: () => ({ tool_choice: { type: 'auto' } }),
   omit: () => ({}),
 };
+
+/**
+ * The request form each model is on in this process, in words, for `think
+ * doctor` (through the daemon's `status`). Only models that have made a
+ * strict call and had a setting corrected appear; the rest are on the
+ * starting form.
+ */
+export function learnedRequestForms(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [model, o] of learnedOptions) {
+    const call =
+      o.toolChoice === 'forced' ? 'forced tool call'
+        : o.toolChoice === 'omit' ? 'tool offered, no tool_choice (the model may think first)'
+          : 'tool offered, not forced (the model may think first)';
+    out[model] = [call, o.temperature ? null : 'no temperature', o.effort ? 'low effort' : null]
+      .filter((part) => part !== null)
+      .join(', ');
+  }
+  return out;
+}
 
 /** Forget what was learned. Test seam only. */
 export function resetLearnedStrictOptions(): void {
@@ -272,7 +289,7 @@ export class AnthropicLlmClient implements LlmClient {
     };
 
     // Send; when the API refuses one optional setting, drop it and send again.
-    let options = learnedOptions.get(model) ?? guessStrictOptions(model);
+    let options = learnedOptions.get(model) ?? STARTING_OPTIONS;
     let response;
     for (let attempt = 1; ; attempt++) {
       try {

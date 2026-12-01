@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [3.10.3] — 2026-11-30
+
+Every model starts on the fast request form, so Claude Haiku 5.5 is no longer sent the
+slow one (think-cli#131).
+
+### Fixed
+
+- **A model that accepts a forced tool call gets one, whatever its name (think-cli#131).** 3.10.1 and 3.10.2 guessed the request form from the model id, and sent every id they did not recognise as an older model the form built for models that refuse a forced tool call: tool offered, 4,096 extra `max_tokens`, thinking first. `claude-haiku-5-5` accepts the forced call and only refuses `temperature`, so it was made about 2.5 times slower per call with nearly three times the output tokens. No model id is looked at any more. Every model starts from a forced tool call with a `temperature`; a model that refuses one of those says so in its first answer, think drops that one setting, and the form built for thinking models is used only for a model that refuses the forced call.
+
+### Added
+
+- **`think doctor` says how the daemon is calling each model.** Once the running daemon has had to change a setting for a model, `llm-providers` adds a line such as `Request form: claude-haiku-5-5: forced tool call, no temperature`. A model not listed is on the starting form, or has not been called since the daemon started. The daemon's `status` RPC carries the same as `llm_request_forms`.
+
+### Not changed
+
+- **What is learned lasts until the daemon restarts.** The first compaction on each model after a restart can make up to two extra requests while it learns, which the API rejects without charge.
+
 ## [3.10.2] — 2026-11-30
 
 Any model id can be set on an `anthropic` provider, including one released after this

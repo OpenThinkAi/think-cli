@@ -81,10 +81,11 @@ describe('checkLlmProviders (AGT-1308)', () => {
       provider({ name: 'sonnet', kind: 'anthropic', endpoint: '', model: 'claude-sonnet-5-5' }),
     ];
     const skip = async (p: ResolvedProvider): Promise<ProviderProbe> => ({ name: p.name, status: 'skipped', detail: 'anthropic' });
+    const noForms = async (): Promise<Record<string, string>> => ({});
 
     it('prints the model each operation will call, and says which are built-in', async () => {
       const checkModel = vi.fn(async () => ({ status: 'found' as const }));
-      const result = await checkLlmProviders({ providers: anthropic, probe: skip, targets, checkModel });
+      const result = await checkLlmProviders({ providers: anthropic, probe: skip, requestForms: noForms, targets, checkModel });
 
       expect(result.status).toBe('pass');
       expect(result.detail).toContain(
@@ -97,7 +98,7 @@ describe('checkLlmProviders (AGT-1308)', () => {
 
     it('warns when Anthropic does not know a configured model, naming the operations affected', async () => {
       const result = await checkLlmProviders({
-        providers: anthropic, probe: skip, targets, checkModel: async () => ({ status: 'missing' }),
+        providers: anthropic, probe: skip, requestForms: noForms, targets, checkModel: async () => ({ status: 'missing' }),
       });
 
       expect(result.status).toBe('warn');
@@ -108,7 +109,7 @@ describe('checkLlmProviders (AGT-1308)', () => {
 
     it('says a model was not verified instead of warning when it could not be looked up', async () => {
       const result = await checkLlmProviders({
-        providers: anthropic, probe: skip, targets,
+        providers: anthropic, probe: skip, requestForms: noForms, targets,
         checkModel: async () => ({ status: 'unchecked', reason: 'no Anthropic API key on this machine' }),
       });
 
@@ -116,8 +117,33 @@ describe('checkLlmProviders (AGT-1308)', () => {
       expect(result.detail).toContain('Not verified: claude-sonnet-5-5 (no Anthropic API key on this machine).');
     });
 
+    it('says how the daemon is calling each model in use, once it has learned it (think-cli#131)', async () => {
+      const result = await checkLlmProviders({
+        providers: anthropic, probe: skip, targets,
+        checkModel: async () => ({ status: 'found' }),
+        requestForms: async () => ({
+          'claude-sonnet-5-5': 'tool offered, not forced (the model may think first), no temperature, low effort',
+          // A model no operation is routed to is not mentioned.
+          'claude-opus-5-5': 'forced tool call',
+        }),
+      });
+
+      expect(result.status).toBe('pass');
+      expect(result.detail).toContain(
+        'Request form: claude-sonnet-5-5: tool offered, not forced (the model may think first), no temperature, low effort.',
+      );
+      expect(result.detail).not.toContain('claude-opus-5-5');
+    });
+
+    it('says nothing about request forms when the daemon has learned none', async () => {
+      const result = await checkLlmProviders({
+        providers: anthropic, probe: skip, requestForms: noForms, targets, checkModel: async () => ({ status: 'found' }),
+      });
+      expect(result.detail).not.toContain('Request form');
+    });
+
     it('adds nothing when no registry is configured', async () => {
-      const result = await checkLlmProviders({ providers: [], probe: skip, targets: [] });
+      const result = await checkLlmProviders({ providers: [], probe: skip, requestForms: noForms, targets: [] });
       expect(result.detail).toBe('No LLM provider configured.');
     });
   });

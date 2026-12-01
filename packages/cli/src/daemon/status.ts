@@ -34,6 +34,7 @@
  * currently always returns 0.
  */
 
+import { learnedRequestForms } from '../lib/llm/anthropic.js';
 import { readPackageVersion } from '../lib/version.js';
 import { getConfig } from '../lib/config.js';
 import { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
@@ -85,6 +86,13 @@ export interface DaemonStatusResult {
   embedding_model: string;
   search_engine: 'brute-force' | 'sqlite-vec';
   cortexes: Record<string, CortexStatusEntry>;
+  /**
+   * The LLM request form this daemon has settled on per Anthropic model id,
+   * in words (think-cli#131). A model appears once the API has made the
+   * daemon change a setting for it; absent models are on the starting form
+   * (forced tool call, with temperature).
+   */
+  llm_request_forms: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -219,5 +227,6 @@ export function handleStatus(
     embedding_model: EMBEDDING_MODEL_NAME,
     search_engine,
     cortexes,
+    llm_request_forms: learnedRequestForms(),
   };
 }
