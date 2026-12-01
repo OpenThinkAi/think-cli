@@ -40,7 +40,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveBackfillConfig, STARTUP_BACKFILL_MODES, type StartupBackfillMode } from './compaction-config.js';
+import {
+  resolveBackfillConfig,
+  resolveSupersedesMode,
+  STARTUP_BACKFILL_MODES,
+  SUPERSEDES_MODES,
+  type StartupBackfillMode,
+  type SupersedesMode,
+} from './compaction-config.js';
 import { getConfig, saveConfig, type LlmConfig } from './config.js';
 import { readFileFromBranch } from './git.js';
 import { hasLlmConsent } from './llm-consent.js';
@@ -80,7 +87,7 @@ export interface TeamLlmSettings {
 export interface TeamSettings {
   minimumThinkVersion?: string;
   llm?: TeamLlmSettings;
-  compaction?: { startupBackfill?: StartupBackfillMode };
+  compaction?: { startupBackfill?: StartupBackfillMode; supersedes?: SupersedesMode };
   /** Agent guidance for the managed block. Applied only after per-machine acceptance. */
   addendum?: string;
 }
@@ -299,14 +306,20 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
           break;
         }
         for (const [compactionKey, compactionValue] of Object.entries(value)) {
-          if (compactionKey !== 'startupBackfill') {
-            ignored.push(safeLabel(`compaction.${compactionKey}`));
-            continue;
-          }
-          if (!(STARTUP_BACKFILL_MODES as readonly unknown[]).includes(compactionValue)) {
-            errors.push(`compaction.startupBackfill must be one of: ${STARTUP_BACKFILL_MODES.join(', ')}`);
+          if (compactionKey === 'startupBackfill') {
+            if (!(STARTUP_BACKFILL_MODES as readonly unknown[]).includes(compactionValue)) {
+              errors.push(`compaction.startupBackfill must be one of: ${STARTUP_BACKFILL_MODES.join(', ')}`);
+            } else {
+              settings.compaction = { ...settings.compaction, startupBackfill: compactionValue as StartupBackfillMode };
+            }
+          } else if (compactionKey === 'supersedes') {
+            if (!(SUPERSEDES_MODES as readonly unknown[]).includes(compactionValue)) {
+              errors.push(`compaction.supersedes must be one of: ${SUPERSEDES_MODES.join(', ')}`);
+            } else {
+              settings.compaction = { ...settings.compaction, supersedes: compactionValue as SupersedesMode };
+            }
           } else {
-            settings.compaction = { startupBackfill: compactionValue as StartupBackfillMode };
+            ignored.push(safeLabel(`compaction.${compactionKey}`));
           }
         }
         break;
@@ -763,6 +776,15 @@ export function describeEffectiveSettings(settings: Omit<TeamSettings, 'addendum
       teamValue: teamBackfill,
       effective: resolveBackfillConfig(config?.compaction, teamBackfill).mode,
       source: localSet ? 'local' : 'team',
+    });
+  }
+  const teamSupersedes = settings.compaction?.supersedes;
+  if (teamSupersedes !== undefined) {
+    rows.push({
+      key: 'compaction.supersedes',
+      teamValue: teamSupersedes,
+      effective: resolveSupersedesMode(config?.compaction, teamSupersedes).mode,
+      source: config?.compaction?.supersedes !== undefined ? 'local' : 'team',
     });
   }
   return rows;

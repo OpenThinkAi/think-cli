@@ -202,6 +202,38 @@ describe('resolveBackfillConfig (#121)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// resolveSupersedesMode
+// ---------------------------------------------------------------------------
+
+describe('resolveSupersedesMode (#133)', () => {
+  it('defaults to apply, and accepts each valid value', async () => {
+    const { resolveSupersedesMode } = await import('../../../src/lib/compaction-config.js');
+    expect(resolveSupersedesMode(undefined)).toEqual({ mode: 'apply', problems: [] });
+    expect(resolveSupersedesMode({ enabled: true })).toEqual({ mode: 'apply', problems: [] });
+    for (const mode of ['apply', 'hold', 'off'] as const) {
+      expect(resolveSupersedesMode({ supersedes: mode })).toEqual({ mode, problems: [] });
+    }
+  });
+
+  it('takes a team default only when the local key is absent', async () => {
+    const { resolveSupersedesMode } = await import('../../../src/lib/compaction-config.js');
+    expect(resolveSupersedesMode(undefined, 'off')).toEqual({ mode: 'off', problems: [] });
+    expect(resolveSupersedesMode({ supersedes: 'apply' }, 'off').mode).toBe('apply');
+  });
+
+  it('an unrecognised value means HOLD, never apply, and says so', async () => {
+    const { resolveSupersedesMode } = await import('../../../src/lib/compaction-config.js');
+    for (const bad of ['none', 'OFF', '', false, 0, null, ['off']]) {
+      const resolved = resolveSupersedesMode({ supersedes: bad as never }, 'apply');
+      expect(resolved.mode).toBe('hold');
+      expect(resolved.problems).toHaveLength(1);
+      expect(resolved.problems[0]).toContain('compaction.supersedes');
+      expect(resolved.problems[0]).toContain('apply, hold, off');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Startup backfill modes
 // ---------------------------------------------------------------------------
 
@@ -607,5 +639,92 @@ describe('handleCompactionRunOne (#121)', () => {
     expect(result).toMatchObject({ result: 'compacted', supersedesApplied: 0, supersedesProposed: 1 });
     expect((await rowOf(cortex, 'older'))['superseded_at']).toBeNull();
     expect(await countRows(cortex, 'supersession_proposals')).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// compaction.supersedes
+// ---------------------------------------------------------------------------
+
+describe('compaction.supersedes (#133)', () => {
+  afterEach(teardown);
+
+  const PAIR: Seed[] = [
+    { id: 'older', ts: '2026-10-01T00:00:00.000Z', content: 'storage is indexedDb' },
+    { id: 'entry', ts: '2026-11-01T00:00:00.000Z', content: 'storage moved to sqlite' },
+  ];
+  const proposesOlder = () => runCompactionMock.mockResolvedValueOnce({
+    status: 'ok',
+    compacted_text: 'storage: sqlite (was indexedDb)',
+    supersedes: ['older'],
+    topics: ['storage'],
+  });
+
+  /** The path `think sync` takes: the entry is enqueued and the worker compacts it. */
+  async function compactAtWriteTime(cortex: string): Promise<void> {
+    const { CompactionQueue } = await import('../../../src/daemon/compaction/queue.js');
+    await seed(cortex, PAIR);
+    proposesOlder();
+    const queue = new CompactionQueue();
+    queue.enqueue('entry', cortex);
+    queue.start();
+    await vi.waitFor(async () => {
+      expect((await rowOf(cortex, 'entry'))['compaction_status']).toBe('completed');
+    });
+    // The compacted entry is written whatever the mode.
+    expect(await countRows(cortex, 'compaction_links')).toBe(1);
+  }
+
+  it('default: a write-time compaction hides the entry it supersedes', async () => {
+    setupThinkHome();
+    await compactAtWriteTime('sup-default');
+    expect((await rowOf('sup-default', 'older'))['superseded_at']).not.toBeNull();
+    expect(await countRows('sup-default', 'supersession_proposals')).toBe(0);
+  });
+
+  it('off: a write-time compaction hides nothing and records nothing', async () => {
+    setupThinkHome({ supersedes: 'off' });
+    await compactAtWriteTime('sup-off');
+    expect((await rowOf('sup-off', 'older'))['superseded_at']).toBeNull();
+    expect(await countRows('sup-off', 'supersession_proposals')).toBe(0);
+  });
+
+  it('hold: a write-time compaction hides nothing and records the proposal', async () => {
+    setupThinkHome({ supersedes: 'hold' });
+    await compactAtWriteTime('sup-hold');
+    expect((await rowOf('sup-hold', 'older'))['superseded_at']).toBeNull();
+    expect(await countRows('sup-hold', 'supersession_proposals')).toBe(1);
+  });
+
+  it('an unrecognised value hides nothing', async () => {
+    setupThinkHome({ supersedes: 'none' });
+    await compactAtWriteTime('sup-bad');
+    expect((await rowOf('sup-bad', 'older'))['superseded_at']).toBeNull();
+    expect(await countRows('sup-bad', 'supersession_proposals')).toBe(1);
+  });
+
+  it('a backfill follows the setting, and reports it in the plan', async () => {
+    setupThinkHome({ supersedes: 'off' });
+    const { handleCompactionBackfillPlan, handleCompactionRunOne } = await import('../../../src/daemon/compaction/handlers.js');
+    const cortex = 'sup-backfill';
+    await seed(cortex, PAIR);
+    expect((await handleCompactionBackfillPlan({ cortex })).supersedes).toBe('off');
+
+    proposesOlder();
+    const result = await handleCompactionRunOne({ cortex, id: 'entry', apply_supersedes: true });
+    expect(result).toMatchObject({ result: 'compacted', supersedesApplied: 0, supersedesProposed: 0 });
+    expect((await rowOf(cortex, 'older'))['superseded_at']).toBeNull();
+    expect(await countRows(cortex, 'supersession_proposals')).toBe(0);
+  });
+
+  it('--no-apply-supersedes still records proposals when the setting is off', async () => {
+    setupThinkHome({ supersedes: 'off' });
+    const { handleCompactionRunOne } = await import('../../../src/daemon/compaction/handlers.js');
+    const cortex = 'sup-explicit';
+    await seed(cortex, PAIR);
+    proposesOlder();
+    const result = await handleCompactionRunOne({ cortex, id: 'entry', apply_supersedes: false });
+    expect(result).toMatchObject({ result: 'compacted', supersedesApplied: 0, supersedesProposed: 1 });
+    expect((await rowOf(cortex, 'older'))['superseded_at']).toBeNull();
   });
 });

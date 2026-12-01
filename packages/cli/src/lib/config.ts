@@ -727,6 +727,27 @@ export interface CompactionConfig {
   supersedeMinCosine?: number;
 
   /**
+   * What happens to the older entries a compaction says its new entry
+   * replaces (think-cli#133):
+   *
+   *   "apply"  hide them from recall on this machine.
+   *   "hold"   hide nothing; record each as a proposal for
+   *            `think supersession list --proposed`.
+   *   "off"    hide nothing and record nothing.
+   *
+   * Applies to every compaction this machine runs: at write time, from the
+   * startup and designated passes, `think compaction retry` and
+   * `think compaction backfill`. The compacted entry is written the same way
+   * in all three. An unrecognised value is treated as "hold" and reported in
+   * the daemon log. A team settings document can supply a default;
+   * `resolveSupersedesMode()` in `lib/compaction-config.ts` applies
+   * local-over-team precedence.
+   *
+   * Default: "apply"
+   */
+  supersedes?: 'apply' | 'hold' | 'off';
+
+  /**
    * Path to a curation glossary file of `TERM = expansion` lines
    * (think-cli#122). Entries whose term appears in the entry being compacted
    * (or its candidates) are given to the compaction model as the only

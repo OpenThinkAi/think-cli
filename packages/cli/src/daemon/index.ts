@@ -53,7 +53,7 @@ import {
   handleCompactionRunOne,
 } from './compaction/handlers.js';
 import { startDesignatedCompactor, type DesignatedCompactorHandle } from './compaction/designated.js';
-import { resolveBackfillConfig } from '../lib/compaction-config.js';
+import { resolveBackfillConfig, resolveSupersedesMode } from '../lib/compaction-config.js';
 import { pushDebouncer } from './push-debouncer.js';
 import { indexPendingOutboxEntries } from './outbox-index.js';
 import { migrateStrandedEngrams } from '../lib/engram-migration.js';
@@ -599,7 +599,10 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     // was in the middle of (think-cli#120), then scan for the rest.
     // A bad backfill setting is reported here, once, with what was used
     // instead (think-cli#121); it never silently means "compact everything".
-    for (const problem of resolveBackfillConfig(getConfig().compaction).problems) {
+    for (const problem of [
+      ...resolveBackfillConfig(getConfig().compaction).problems,
+      ...resolveSupersedesMode(getConfig().compaction).problems,
+    ]) {
       writeLine(`[ERROR] config: ${problem}`);
     }
     recoverInterruptedCompactions(compactionQueue, activeCortex);

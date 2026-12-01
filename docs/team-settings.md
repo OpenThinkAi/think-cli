@@ -44,7 +44,7 @@ JSON, at most 32 KiB.
     },
     "fallback": "skip"
   },
-  "compaction": { "startupBackfill": "own" },
+  "compaction": { "startupBackfill": "own", "supersedes": "off" },
   "addendum": "Record decisions with `think event`.\n"
 }
 ```
@@ -57,6 +57,7 @@ JSON, at most 32 KiB.
 | `llm.operations.<operation>` | a provider selector | Default for `cortex.llm.operations.<operation>`. Operation names are the ones in [Choosing which model runs what](../README.md#choosing-which-model-runs-what). |
 | `llm.fallback` | `"skip"` or a provider selector | Default for `cortex.llm.fallback`. |
 | `compaction.startupBackfill` | `"own"`, `"all"` or `"off"` | Default for `compaction.startupBackfill`. |
+| `compaction.supersedes` | `"apply"`, `"hold"` or `"off"` | Default for `compaction.supersedes`: whether a compaction hides the entries it replaces. |
 | `addendum` | Markdown, at most 4,000 characters, no HTML comments | Agent guidance. Written to files only after per-machine acceptance; see [The addendum](#the-addendum). |
 
 A **provider selector** is `{ "kind": "openai" | "anthropic", "model": "<model id>" }`. It does not define a provider. It picks one this machine already has in its own `cortex.llm.providers`: the one with that kind and model. `model` may be left out when the machine has exactly one provider of that kind.
@@ -79,6 +80,7 @@ Local config wins, key for key.
 | `cortex.llm.operations.<op>` | not used for that operation |
 | `cortex.llm.fallback` | not used |
 | `compaction.startupBackfill` | not used |
+| `compaction.supersedes` | not used |
 
 A team `llm.operations.<op>` does apply on a machine whose only local setting is `cortex.llm.default`, because it is the more specific key. To keep an operation where it is, set `cortex.llm.operations.<op>` locally. `THINK_LLM_PROVIDER` still overrides everything, as it does without team settings.
 

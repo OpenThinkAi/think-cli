@@ -131,6 +131,23 @@ think supersession apply --all                         # or: apply <id>, discard
 
 `think compaction retry` re-queues entries compaction gave up on, and `think doctor` shows how many of each there are.
 
+#### Stopping compaction from hiding entries
+
+When a compaction decides its new entry replaces older ones, it hides those older entries from recall on the machine that compacted. `compaction.supersedes` controls that for every compaction a machine runs: as entries are written, the startup and designated passes, `think compaction retry` and `think compaction backfill`.
+
+```jsonc
+// ~/.config/think/config.json
+"compaction": {
+  "supersedes": "off"   // "apply" (default) | "hold" | "off"
+}
+```
+
+- **`apply`** hides the entries. This is the default.
+- **`hold`** hides nothing and keeps each proposal for `think supersession list --proposed`, to apply or discard by hand.
+- **`off`** hides nothing and keeps nothing.
+
+The compacted entry is written the same way in all three, and the model is still called. Entries already hidden stay hidden: `think supersession list` shows them and `think supersession revert` brings one back. A value think does not recognise is treated as `hold`, and reported in the daemon log when the daemon starts. A change takes effect on the next compaction, with no restart.
+
 #### Team settings
 
 A shared cortex can carry one settings document, so a team does not need its own install script to keep machines alike. It can set which of each machine's own LLM providers runs which operation, the startup-backfill mode, a minimum think version, and an optional addendum of agent guidance.
