@@ -96,9 +96,16 @@ describe('classifyCompactionError', () => {
     for (const status of [500, 502, 503, 529, 429]) {
       expect(classifyCompactionError(Object.assign(new Error('http'), { status }))).toBe('outage');
     }
-    for (const status of [400, 408, 422]) {
+    for (const status of [408, 422]) {
       expect(classifyCompactionError(Object.assign(new Error('http'), { status }))).toBe('transient');
     }
+    // A 400 is the request being refused as invalid: every entry would get the
+    // same answer, so it is configuration (pending), never a skipped entry.
+    const forced = '400 invalid_request_error: tool_choice: type "tool" and "any" are not supported for this model.';
+    expect(classifyCompactionError(Object.assign(new Error(forced), { status: 400 }))).toBe('config');
+    expect(classifyCompactionError(Object.assign(new Error('400 temperature is not supported'), { status: 400 }))).toBe('config');
+    // ...unless it is about the size of this one entry's request.
+    expect(classifyCompactionError(Object.assign(new Error('400 prompt is too long: 210000 tokens > 200000 maximum'), { status: 400 }))).toBe('content');
     // A rejected key or an unknown model fails every entry alike: a config
     // gap, so the entry stays pending and is never skipped for it.
     for (const status of [401, 403, 404]) {

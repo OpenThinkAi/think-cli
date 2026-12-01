@@ -388,7 +388,10 @@ export class CompactionQueue {
           // help and the entry is not at fault. Clear the status so a config
           // fix + daemon restart re-picks up the entry via backfill.
           setCompactionStatus(job.entry_id, job.cortex, null);
-          log(`compaction skipped: LLM not usable on this machine (entry=${safeId}, cortex=${safeCortex}): ${safeMsg}`);
+          log(
+            `compaction not run, entry stays pending: the provider refused this machine's LLM configuration or request ` +
+            `(entry=${safeId}, cortex=${safeCortex}): ${safeMsg}`,
+          );
           return 'finished';
         }
 
@@ -403,7 +406,10 @@ export class CompactionQueue {
           // permanently_skipped so the entry doesn't re-enter on next restart
           // until explicitly re-queued via `think compaction retry`.
           setCompactionStatus(job.entry_id, job.cortex, 'permanently_skipped', 'retries-exhausted');
-          log(`[ERROR] compaction permanently skipped for entry ${safeId} (reason=retries-exhausted): ${safeMsg} (cortex=${safeCortex})`);
+          log(
+            `[ERROR] compaction permanently skipped for entry ${safeId} (reason=retries-exhausted): ${safeMsg} (cortex=${safeCortex}). ` +
+            'Once the cause is fixed, `think compaction retry --reason retries-exhausted` puts it back in the queue.',
+          );
           return 'finished';
         }
 
