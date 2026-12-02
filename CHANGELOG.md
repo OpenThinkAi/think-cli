@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.1] — 2026-12-02
+
 think 4.0: tags replace compaction and hiding. Writing a memory only stores it, and no memory is rewritten, replaced or hidden. An agent searches with `think recall`, records which results had real value with `think tag`, and `think about` brings those memories back for similar searches without a search. Retros and `think brief` are retired. It is a major version: it removes documented commands and changes what recall returns.
 
 ### Upgrading — behaviour changes
