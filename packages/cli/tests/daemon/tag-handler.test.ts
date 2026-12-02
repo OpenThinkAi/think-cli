@@ -8,6 +8,9 @@
  * AC4 tagging again under the identical search text updates the time, no new row
  * AC5 the tag is stored in the index of the cortex that holds the memory
  * AC6 there is no option to mark a memory negatively
+ *
+ * AGT-2866: `think tag --source backfill` writes tags marked as backfilled,
+ * and a backfill write never changes a live tag.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -17,7 +20,7 @@ import { join } from 'node:path';
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory, tombstoneMemory } from '../../src/db/memory-queries.js';
 import { handleTag, type TagResult } from '../../src/daemon/tag-handler.js';
-import { formatTagResult, daemonErrorLines, tagCommand } from '../../src/commands/tag.js';
+import { formatTagResult, daemonErrorLines, oldDaemonBackfillLines, tagCommand } from '../../src/commands/tag.js';
 import { DaemonUnavailableError } from '../../src/lib/daemon-client.js';
 import { buildProgram } from '../../src/program.js';
 import * as embedModule from '../../src/lib/embed.js';
@@ -193,6 +196,69 @@ describe('think tag — daemon endpoint (AGT-2843)', () => {
     expect(tags(A)).toEqual([]);
   });
 
+  it('writes live tags unless told otherwise', async () => {
+    const m1 = memory(A, '019a0000-1111-7000-8000-000000000001');
+    const result = await handleTag({ query: 'auth token rotation', ids: [m1] });
+    expect(result).toMatchObject({ ok: true, source: 'live' });
+    expect(tags(A).map(r => r.source)).toEqual(['live']);
+  });
+
+  it('--source backfill writes tags marked as backfilled (AGT-2866 AC2)', async () => {
+    const m1 = memory(A, '019a0000-1111-7000-8000-000000000001');
+    const inB = memory(B, '019b0000-1111-7000-8000-000000000001');
+    const result = await handleTag({ query: 'auth token rotation', ids: [m1, inB], source: 'backfill' });
+    expect(result).toMatchObject({ ok: true, source: 'backfill' });
+    expect(tags(A).map(r => [r.memory_id, r.source])).toEqual([[m1, 'backfill']]);
+    expect(tags(B).map(r => [r.memory_id, r.source])).toEqual([[inB, 'backfill']]);
+    expect(formatTagResult(result).out[0]).toBe('tagged 2 memories under "auth token rotation" (backfill)');
+  });
+
+  it('running a backfill write again adds no row', async () => {
+    const m1 = memory(A, '019a0000-1111-7000-8000-000000000001');
+    await handleTag({ query: 'q', ids: [m1], source: 'backfill' });
+    const again = await handleTag({ query: 'q', ids: [m1], source: 'backfill' });
+    expect(again).toMatchObject({ ok: true, tagged: [{ id: m1, updated: true }] });
+    expect(tags(A).map(r => r.source)).toEqual(['backfill']);
+  });
+
+  it('a backfill write leaves a live tag exactly as it is', async () => {
+    const m1 = memory(A, '019a0000-1111-7000-8000-000000000001');
+    const m2 = memory(A, '019a0000-2222-7000-8000-000000000002');
+    await handleTag({ query: 'q', ids: [m1] });
+    getCortexDb(A).prepare("UPDATE tags SET created_at = '2000-01-01T00:00:00.000Z'").run();
+
+    const result = await handleTag({ query: 'q', ids: [m1, m2], source: 'backfill' });
+    expect(result).toMatchObject({
+      ok: true,
+      tagged: [{ id: m1, updated: false, kept: true }, { id: m2, updated: false }],
+    });
+    expect(tags(A).map(r => [r.memory_id, r.source, r.created_at.slice(0, 4) === '2000'])).toEqual([
+      [m1, 'live', true],
+      [m2, 'backfill', false],
+    ]);
+    const { out } = formatTagResult(result);
+    expect(out[0]).toBe('tagged 1 memory under "q" (backfill)');
+    expect(out[1]).toContain('left as it is');
+
+    // The same memory under another search text is a new, backfilled tag.
+    await handleTag({ query: 'other', ids: [m1], source: 'backfill' });
+    expect(tags(A).filter(r => r.memory_id === m1).map(r => r.source)).toEqual(['live', 'backfill']);
+  });
+
+  it('a live tag takes over a backfilled one under the identical search text', async () => {
+    const m1 = memory(A, '019a0000-1111-7000-8000-000000000001');
+    await handleTag({ query: 'q', ids: [m1], source: 'backfill' });
+    const result = await handleTag({ query: 'q', ids: [m1] });
+    expect(result).toMatchObject({ ok: true, source: 'live', tagged: [{ id: m1, updated: true }] });
+    expect(tags(A).map(r => r.source)).toEqual(['live']);
+  });
+
+  it('rejects a source that is neither live nor backfill and writes nothing', async () => {
+    const m1 = memory(A, '019a0000-1111-7000-8000-000000000001');
+    await expect(handleTag({ query: 'q', ids: [m1], source: 'manual' })).rejects.toThrow(/source/);
+    expect(tags(A)).toEqual([]);
+  });
+
   it('rejects an empty search text and an empty id list', async () => {
     await expect(handleTag({ query: '  ', ids: ['x'] })).rejects.toThrow(/search text/);
     await expect(handleTag({ query: 'q', ids: [] })).rejects.toThrow(/memory id/);
@@ -202,6 +268,7 @@ describe('think tag — daemon endpoint (AGT-2843)', () => {
     const result: TagResult = {
       ok: true,
       query: 'auth token rotation',
+      source: 'live',
       tagged: [{ cortex: A, id: 'abc', given: 'abc', updated: false }, { cortex: B, id: 'def', given: 'de', updated: true }],
     };
     const { out, err } = formatTagResult(result);
@@ -210,6 +277,22 @@ describe('think tag — daemon endpoint (AGT-2843)', () => {
     expect(out.join('\n')).toContain('time updated');
     expect(out.join('\n')).toContain('de → def');
     expect(out[1]).not.toContain('→');
+  });
+
+  it('an older daemon that wrote live tags for a backfill: names the tags it added and how to remove them', () => {
+    const lines = oldDaemonBackfillLines("it's here", [
+      { cortex: A, id: 'abc', given: 'abc', updated: false },
+      { cortex: B, id: 'abc', given: 'abc', updated: false },
+      { cortex: A, id: 'def', given: 'def', updated: true }, // was live before this call
+    ]);
+    expect(lines.join('\n')).toContain('wrote live tags');
+    expect(lines).toContain(`  think untag abc --search "it's here"`);
+    expect(lines.join('\n')).not.toContain('def');
+    expect(lines.at(-1)).toContain('think daemon stop');
+
+    const none = oldDaemonBackfillLines('q', [{ cortex: A, id: 'def', given: 'def', updated: true }]);
+    expect(none.join('\n')).toContain('added no tags');
+    expect(none.join('\n')).not.toContain('think untag');
   });
 
   it('explains daemon failures without a doubled prefix', () => {
@@ -235,6 +318,12 @@ describe('think tag — command surface (AGT-2843)', () => {
   });
 
   it('has no option to mark a memory negatively (AC6)', () => {
-    expect(tagCommand.options).toEqual([]);
+    expect(tagCommand.options.map(o => o.long)).toEqual(['--source']);
+  });
+
+  it('--source takes live or backfill and defaults to live (AGT-2866)', () => {
+    const source = tagCommand.options.find(o => o.long === '--source');
+    expect(source?.argChoices).toEqual(['live', 'backfill']);
+    expect(source?.defaultValue).toBe('live');
   });
 });

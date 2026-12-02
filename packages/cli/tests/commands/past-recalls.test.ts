@@ -23,7 +23,7 @@ vi.mock('../../src/lib/embed.js', () => ({
 
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory } from '../../src/db/memory-queries.js';
-import { collectPastRecalls, recallArgSpec } from '../../src/commands/past-recalls.js';
+import { collectPastRecalls, recallArgSpec, MEMORY_TEXT_MAX_CHARS } from '../../src/commands/past-recalls.js';
 import {
   recallSearchesInCommand,
   recallsInOutput,
@@ -193,6 +193,25 @@ describe('think past-recalls (AGT-2865)', () => {
     expect(bySearch['deploy steps'].ids).toEqual([M2]);
     expect(bySearch['deploy steps'].followed).toBe('Used the deploy memory.');
     expect(bySearch['subagent search'].followed).toBe('Subagent used it.');
+  });
+
+  it('--memories adds the text of each memory, in the order of ids (AGT-2866)', async () => {
+    const long = '019a0000-5555-7000-8000-000000000005';
+    insertMemory(A, { id: long, ts: '2026-11-01T00:00:00Z', author: 'test', content: 'x'.repeat(MEMORY_TEXT_MAX_CHARS + 10) });
+    writeTranscript(join(projects, '-work-repo', 'long.jsonl'), [
+      toolUse('tu7', 'think recall "long one"'),
+      toolResult('tu7', recallOutput('long one', [long, M1, FORGOTTEN])),
+    ]);
+
+    const records = await collectPastRecalls(projects, { memories: true });
+    const bySearch = Object.fromEntries(records.map((r) => [r.search, r]));
+    expect(bySearch['auth token rotation'].memories).toEqual([{ id: M1, text: `memory ${M1}` }]);
+    const cut = bySearch['long one'].memories!;
+    expect(cut.map((m) => m.id)).toEqual([long, M1]);
+    expect(cut[0].text).toBe(`${'x'.repeat(MEMORY_TEXT_MAX_CHARS)}…`);
+
+    // Without the option the record has no memory text.
+    expect((await collectPastRecalls(projects))[0]).not.toHaveProperty('memories');
   });
 
   it('calls no model and writes no tags (AC2)', async () => {
