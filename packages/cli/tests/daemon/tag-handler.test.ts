@@ -17,7 +17,8 @@ import { join } from 'node:path';
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory, tombstoneMemory } from '../../src/db/memory-queries.js';
 import { handleTag, type TagResult } from '../../src/daemon/tag-handler.js';
-import { formatTagResult, tagCommand } from '../../src/commands/tag.js';
+import { formatTagResult, daemonErrorLines, tagCommand } from '../../src/commands/tag.js';
+import { DaemonUnavailableError } from '../../src/lib/daemon-client.js';
 import { buildProgram } from '../../src/program.js';
 import * as embedModule from '../../src/lib/embed.js';
 import * as gitModule from '../../src/lib/git.js';
@@ -86,6 +87,12 @@ describe('think tag — daemon endpoint (AGT-2843)', () => {
     const result = await handleTag({ query: 'q', ids: ['019a0000'] });
     expect(result).toMatchObject({ ok: true, tagged: [{ cortex: A, id: m1, given: '019a0000', updated: false }] });
     expect(tags(A).map(r => r.memory_id)).toEqual([m1]);
+  });
+
+  it('accepts an id typed in upper case', async () => {
+    const m1 = memory(A, '019a0000-abcd-7000-8000-000000000001');
+    const result = await handleTag({ query: 'q', ids: ['019A0000-ABCD'] });
+    expect(result).toMatchObject({ ok: true, tagged: [{ id: m1 }] });
   });
 
   it('a shortened id that matches several memories names them and writes nothing (AC2)', async () => {
@@ -188,7 +195,7 @@ describe('think tag — daemon endpoint (AGT-2843)', () => {
 
   it('rejects an empty search text and an empty id list', async () => {
     await expect(handleTag({ query: '  ', ids: ['x'] })).rejects.toThrow(/search text/);
-    await expect(handleTag({ query: 'q', ids: [] })).rejects.toThrow(/ids/);
+    await expect(handleTag({ query: 'q', ids: [] })).rejects.toThrow(/memory id/);
   });
 
   it('formats a success with the search text and each memory', () => {
@@ -201,6 +208,18 @@ describe('think tag — daemon endpoint (AGT-2843)', () => {
     expect(err).toEqual([]);
     expect(out[0]).toBe('tagged 2 memories under "auth token rotation"');
     expect(out.join('\n')).toContain('time updated');
+    expect(out.join('\n')).toContain('de → def');
+    expect(out[1]).not.toContain('→');
+  });
+
+  it('explains daemon failures without a doubled prefix', () => {
+    const down = daemonErrorLines(new DaemonUnavailableError('daemon failed to start; check /x/daemon.log', '/x/daemon.log'));
+    expect(down.join('\n')).toContain('/x/daemon.log');
+    expect(down.join('\n')).toContain('think doctor');
+    expect(down.join('\n')).not.toContain('daemon start');
+    expect(daemonErrorLines(new Error('daemon error [method_not_found]: unknown method: tag'))[0]).toContain('Restart it');
+    expect(daemonErrorLines(new Error('daemon error [internal_error]: at most 200 ids per call, got 250')))
+      .toEqual(['think tag: at most 200 ids per call, got 250']);
   });
 });
 

@@ -29,6 +29,30 @@ function shown(text: string, max = 80): string {
   return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;
 }
 
+/**
+ * What to print when the daemon request itself fails. `connectDaemon` has
+ * already tried to start the daemon, so an unavailable daemon points at its
+ * log and `think doctor`, not at starting it again.
+ */
+export function daemonErrorLines(err: unknown): string[] {
+  if (err instanceof DaemonUnavailableError) {
+    return [
+      'think tag: the daemon is required to write tags (it embeds the search text), ' +
+        `and it could not be reached or started: ${err.message}`,
+      `think tag: see ${err.logPath}, or run: think doctor`,
+    ];
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  const m = /^daemon error \[([^\]]+)\]: ([\s\S]*)$/.exec(raw);
+  if (m && m[1] === 'method_not_found') {
+    return [
+      'think tag: the running daemon is older than this think and cannot write tags. ' +
+        'Restart it: think daemon stop, then think daemon start',
+    ];
+  }
+  return [`think tag: ${m ? m[2] : raw}`];
+}
+
 /** Render a tag result. Returns the lines for stdout and stderr. */
 export function formatTagResult(result: TagResult): { out: string[]; err: string[] } {
   const search = quoteSearchText(result.query);
@@ -37,7 +61,8 @@ export function formatTagResult(result: TagResult): { out: string[]; err: string
     const out = [`tagged ${n} ${n === 1 ? 'memory' : 'memories'} under ${search}`];
     for (const t of result.tagged) {
       const note = t.updated ? chalk.dim('  (already tagged under this search; time updated)') : '';
-      out.push(`  ${chalk.cyan(`[${shown(t.cortex, 40)}]`)} ${shown(t.id, 40)}${note}`);
+      const id = t.given === t.id ? shown(t.id, 40) : `${shown(t.given, 40)} → ${shown(t.id, 40)}`;
+      out.push(`  ${chalk.cyan(`[${shown(t.cortex, 40)}]`)} ${id}${note}`);
     }
     return { out, err: [] };
   }
@@ -90,14 +115,7 @@ Example:
         try { client.close(); } catch { /* best-effort */ }
       }
     } catch (err) {
-      if (err instanceof DaemonUnavailableError) {
-        console.error(chalk.red(
-          'think tag: the daemon is required to write tags (it embeds the search text). ' +
-          'Start it with: think daemon start',
-        ));
-      } else {
-        console.error(chalk.red(`think tag: ${err instanceof Error ? err.message : String(err)}`));
-      }
+      for (const line of daemonErrorLines(err)) console.error(chalk.red(line));
       console.error(chalk.red('think tag: nothing was tagged.'));
       process.exitCode = 1;
       return;

@@ -40,28 +40,20 @@ export function insertTag(cortexName: string, tag: NewTag): number {
   return Number(result.lastInsertRowid);
 }
 
-export interface TagWriteResult {
-  /** Tags written as new rows. */
-  inserted: number;
-  /** Tags that already existed under the identical search text; only their time (and embedding) changed. */
-  updated: number;
-  /** Memory ids whose existing tag was updated rather than added. */
-  updatedMemoryIds: string[];
-}
-
 /**
  * Write tags into one cortex's index in one transaction (AGT-2843). A memory
  * already tagged under the identical search text keeps its row: the row's
  * time is moved to now (and its embedding refreshed to the current model)
  * instead of a second row being added. Any other tag is a new row.
+ * Returns the memory ids whose existing tag was updated rather than added.
  */
-export function upsertTags(cortexName: string, tags: NewTag[]): TagWriteResult {
+export function upsertTags(cortexName: string, tags: NewTag[]): string[] {
   const db = getCortexDb(cortexName);
   const update = db.prepare(
     `UPDATE tags SET created_at = ?, embedding = ?, embedding_model = ?
      WHERE memory_id = ? AND query = ?`,
   );
-  const result: TagWriteResult = { inserted: 0, updated: 0, updatedMemoryIds: [] };
+  const updated: string[] = [];
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const tag of tags) {
@@ -69,11 +61,9 @@ export function upsertTags(cortexName: string, tags: NewTag[]): TagWriteResult {
       const bytes = new Uint8Array(tag.embedding.buffer, tag.embedding.byteOffset, tag.embedding.byteLength);
       const changed = Number(update.run(at, bytes, tag.embeddingModel, tag.memoryId, tag.query).changes);
       if (changed > 0) {
-        result.updated += 1;
-        result.updatedMemoryIds.push(tag.memoryId);
+        updated.push(tag.memoryId);
       } else {
         insertTag(cortexName, { ...tag, createdAt: at });
-        result.inserted += 1;
       }
     }
     db.exec('COMMIT');
@@ -81,5 +71,5 @@ export function upsertTags(cortexName: string, tags: NewTag[]): TagWriteResult {
     try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
     throw err;
   }
-  return result;
+  return updated;
 }

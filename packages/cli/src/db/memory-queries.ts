@@ -348,6 +348,6 @@ export function findLiveMemoryIdsByPrefix(cortexName: string, prefix: string, li
   const db = getCortexDb(cortexName);
   const rows = db.prepare(
     `SELECT id FROM memories WHERE id >= ? AND id < ? AND deleted_at IS NULL ORDER BY id LIMIT ?`,
-  ).all(prefix, `${prefix}￿`, limit) as { id: string }[];
+  ).all(prefix, `${prefix}\uffff`, limit) as { id: string }[];
   return rows.map((r) => r.id);
 }

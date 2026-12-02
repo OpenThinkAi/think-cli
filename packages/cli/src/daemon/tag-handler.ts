@@ -8,7 +8,8 @@
  * only (D-10): there is nothing here to mark a memory negatively.
  *
  * Ids are resolved before anything is written:
- *   - an id (full or shortened) is a prefix of a live memory's id, looked up
+ *   - an id (full or shortened, any case) is a prefix of a live memory's id
+ *     (ids are lower case), looked up
  *     in every locally known cortex, the same set `think recall` searches;
  *   - a prefix that matches no memory fails the whole request (`unknown`);
  *   - a prefix that matches more than one memory fails the whole request and
@@ -32,8 +33,7 @@ import fs from 'node:fs';
 import { findLiveMemoryIdsByPrefix } from '../db/memory-queries.js';
 import { upsertTags, type NewTag } from '../db/tag-queries.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
-import { getConfig } from '../lib/config.js';
-import { listLocalBranches } from '../lib/git.js';
+import { accessibleCortexNames } from './recall.js';
 import { getIndexDbPath } from '../lib/paths.js';
 
 /** Ids are UUIDs; anything with other characters cannot name a memory. */
@@ -70,17 +70,10 @@ export type TagResult =
   | { ok: true; query: string; tagged: TaggedMemory[] }
   | { ok: false; query: string; unknown: string[]; invalid: string[]; ambiguous: AmbiguousId[] };
 
-/** The cortexes `think recall` searches by default: every locally known one with an index. */
+/** The cortexes `think recall` searches by default (its "accessible" scope), keeping those with an index. */
 function candidateCortexes(): string[] {
-  let names: string[];
-  try {
-    names = listLocalBranches();
-  } catch {
-    const active = getConfig().cortex?.active;
-    names = active ? [active] : [];
-  }
   const out: string[] = [];
-  for (const name of names) {
+  for (const name of accessibleCortexNames(undefined, 'think tag')) {
     try {
       if (fs.existsSync(getIndexDbPath(name))) out.push(name);
     } catch {
@@ -93,14 +86,14 @@ function candidateCortexes(): string[] {
 function parseParams(params: Record<string, unknown>): { query: string; ids: string[] } {
   const query = params['query'];
   if (typeof query !== 'string' || query.trim().length === 0) {
-    throw new Error("tag: 'query' must be the non-empty search text");
+    throw new Error('the search text is empty');
   }
   const ids = params['ids'];
   if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === 'string')) {
-    throw new Error("tag: 'ids' must be a non-empty list of memory ids");
+    throw new Error('give at least one memory id');
   }
   if (ids.length > MAX_TAG_IDS) {
-    throw new Error(`tag: at most ${MAX_TAG_IDS} ids per call, got ${ids.length}`);
+    throw new Error(`at most ${MAX_TAG_IDS} ids per call, got ${ids.length}`);
   }
   return { query, ids: ids as string[] };
 }
@@ -119,13 +112,18 @@ export async function handleTag(params: Record<string, unknown>): Promise<TagRes
       invalid.push(given);
       continue;
     }
+    // Ids are lower case and recall prints them so; an id typed in upper case
+    // is also looked up lower-cased (and as given, for any id stored otherwise).
+    const prefixes = [...new Set([given, given.toLowerCase()])];
     // One more than we show tells us whether there are more.
     const byId = new Map<string, string[]>();
     for (const cortex of cortexes) {
-      for (const id of findLiveMemoryIdsByPrefix(cortex, given, AMBIGUOUS_SHOWN + 1)) {
-        const holders = byId.get(id) ?? [];
-        holders.push(cortex);
-        byId.set(id, holders);
+      for (const prefix of prefixes) {
+        for (const id of findLiveMemoryIdsByPrefix(cortex, prefix, AMBIGUOUS_SHOWN + 1)) {
+          const holders = byId.get(id) ?? [];
+          if (!holders.includes(cortex)) holders.push(cortex);
+          byId.set(id, holders);
+        }
       }
     }
     if (byId.size === 0) {
@@ -175,8 +173,7 @@ export async function handleTag(params: Record<string, unknown>): Promise<TagRes
       createdAt,
     }));
     // One transaction per cortex.
-    const res = upsertTags(cortex, rows);
-    const updated = new Set(res.updatedMemoryIds);
+    const updated = new Set(upsertTags(cortex, rows));
     for (const [memoryId, given] of memories) {
       tagged.push({ cortex, id: memoryId, given, updated: updated.has(memoryId) });
     }
