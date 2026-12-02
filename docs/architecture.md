@@ -150,7 +150,7 @@ think reindex [<cortex>]                     # rebuild L2 from L1
 
 **`--since <ISO-datetime>`:** Accepts `2026-05-01` or `2026-05-01T00:00:00Z`; filters results to entries written after the given timestamp.
 
-**Recall output:** Each result includes the entry ID, kind, cortex provenance (when cross-cortex), and a 200-char content headline. IDs are always printed so `think tag` can be given them directly from recall output.
+**Recall output:** Each result includes the entry ID, kind, cortex provenance (when cross-cortex), and a 200-char content headline. IDs are always printed so they can be passed to `think tag` directly from recall output.
 
 **`think status` and `think daemon status`:** `think status [<cortex>]` is an alias for `think daemon status`; the optional cortex arg limits output to a single cortex. Both print daemon health, socket state, and last-sync timestamps per cortex.
 
