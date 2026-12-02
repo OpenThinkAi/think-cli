@@ -9,7 +9,7 @@
  *    answers; a config gap leaves the entry pending; skip reasons are stored;
  *    `enqueue` is idempotent.
  *  - Startup recovery: stale `running` / `deferred` / `queued` rows are
- *    cleared and the interrupted ones re-queued.
+ *    cleared to pending and none is re-queued (AGT-2853).
  *  - `compaction_retry` RPC: dry run writes nothing, filters select, a real
  *    run re-queues, and it refuses while compaction is disabled.
  */
@@ -321,68 +321,39 @@ describe('CompactionQueue outage handling (#120)', () => {
 // Startup recovery
 // ---------------------------------------------------------------------------
 
-describe('recoverInterruptedCompactions (#120)', () => {
+describe('resetInterruptedCompactions (#120, AGT-2853)', () => {
   beforeEach(() => setupThinkHome());
   afterEach(() => {
     vi.clearAllMocks();
     teardownThinkHome();
   });
 
-  it('clears stale running, deferred and queued rows and re-queues the interrupted ones', async () => {
-    const { CompactionQueue, recoverInterruptedCompactions } = await import('../../../src/daemon/compaction/queue.js');
+  it('clears stale running, deferred and queued rows to pending and re-queues none', async () => {
+    const { compactionQueue, resetInterruptedCompactions } = await import('../../../src/daemon/compaction/queue.js');
     const cortex = 'recover-test';
     await insertMemory(cortex, 'was-running', { status: 'running' });
+    await insertMemory(cortex, 'was-running-2', { status: 'running' });
     await insertMemory(cortex, 'was-deferred', { status: 'deferred' });
     await insertMemory(cortex, 'was-queued', { status: 'queued' });
     await insertMemory(cortex, 'done', { status: 'completed' });
     await insertMemory(cortex, 'skipped', { status: 'permanently_skipped', reason: 'content-fault' });
 
-    const queue = new CompactionQueue(); // not started: statuses stay as recovery left them
-    recoverInterruptedCompactions(queue, cortex);
+    expect(resetInterruptedCompactions(cortex)).toEqual({ running: 2, deferred: 1, queued: 1 });
 
-    // In progress when the daemon stopped → back in the queue.
-    expect((await statusOf(cortex, 'was-running')).status).toBe('queued');
-    expect((await statusOf(cortex, 'was-deferred')).status).toBe('queued');
-    expect(queue.isPending('was-running', cortex)).toBe(true);
-    expect(queue.isPending('was-deferred', cortex)).toBe(true);
-    // Merely queued → pending again, for the startup scan to pick up.
-    expect((await statusOf(cortex, 'was-queued')).status).toBeNull();
-    expect(queue.isPending('was-queued', cortex)).toBe(false);
+    for (const id of ['was-running', 'was-running-2', 'was-deferred', 'was-queued']) {
+      expect((await statusOf(cortex, id)).status).toBeNull();
+    }
+    expect(compactionQueue.getDepth(cortex)).toBe(0);
     // Finished states are untouched.
     expect(await statusOf(cortex, 'done')).toEqual({ status: 'completed', reason: null });
     expect(await statusOf(cortex, 'skipped')).toEqual({ status: 'permanently_skipped', reason: 'content-fault' });
-    expect(queue.getDepth(cortex)).toBe(2);
   });
 
-  it('re-queues at most the cap and leaves the rest pending, not stuck', async () => {
-    const { CompactionQueue, recoverInterruptedCompactions } = await import('../../../src/daemon/compaction/queue.js');
-    const cortex = 'recover-cap-test';
-    // What an index looks like after months of compactions refused for lack
-    // of consent, each of which used to leave its row `running`.
-    const ids = ['r1', 'r2', 'r3', 'r4', 'r5'];
-    for (const [i, id] of ids.entries()) {
-      await insertMemory(cortex, id, { status: 'running', ts: `2026-11-0${i + 1}T00:00:00.000Z` });
-    }
-
-    const queue = new CompactionQueue();
-    recoverInterruptedCompactions(queue, cortex, { mode: 'all', own: { author: null, peerId: null }, cap: 2 });
-
-    expect(queue.getDepth(cortex)).toBe(2);
-    const statuses = await Promise.all(ids.map(async (id) => (await statusOf(cortex, id)).status));
-    // Newest first: r5 and r4 are re-queued, the older three are pending.
-    expect(statuses).toEqual([null, null, null, 'queued', 'queued']);
-  });
-
-  it('does nothing when no row is stale', async () => {
-    const { CompactionQueue, recoverInterruptedCompactions, resetInterruptedCompactions } =
-      await import('../../../src/daemon/compaction/queue.js');
+  it('reports zeros when no row is stale', async () => {
+    const { resetInterruptedCompactions } = await import('../../../src/daemon/compaction/queue.js');
     const cortex = 'recover-clean-test';
     await insertMemory(cortex, 'done', { status: 'completed' });
-
-    const queue = new CompactionQueue();
-    recoverInterruptedCompactions(queue, cortex);
-    expect(queue.getDepth(cortex)).toBe(0);
-    expect(resetInterruptedCompactions(cortex)).toEqual({ running: 0, deferred: 0, queued: 0, interruptedIds: [] });
+    expect(resetInterruptedCompactions(cortex)).toEqual({ running: 0, deferred: 0, queued: 0 });
   });
 });
 

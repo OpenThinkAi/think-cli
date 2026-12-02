@@ -165,6 +165,44 @@ describe('sync handler (AGT-286)', () => {
     expect(row!.topics_json).toBe('[]');
   });
 
+  it('stores a memory and nothing else: no compaction queued, no model call (AGT-2853)', async () => {
+    // Any model call would go through the LLM router; make reaching it loud.
+    const llmSpy = vi.fn(() => {
+      throw new Error('a memory write must not call a model');
+    });
+    vi.doMock('../../src/lib/llm/router.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../src/lib/llm/router.js')>()),
+      getDefaultLlmClient: llmSpy,
+    }));
+    try {
+      const { compactionQueue } = await import('../../src/daemon/compaction/queue.js');
+      const enqueueSpy = vi.spyOn(compactionQueue, 'enqueue');
+      const { handleSync } = await import('../../src/daemon/sync-handler.js');
+      const { getCortexDb } = await import('../../src/db/engrams.js');
+
+      const result = await handleSync({
+        cortex: cortexName,
+        content: 'A memory that should only be stored',
+        kind: 'memory',
+      });
+      // Let any fire-and-forget work scheduled by the write run.
+      await new Promise((r) => setTimeout(r, 50));
+
+      expect(result.status).toBe('stored');
+      expect(enqueueSpy).not.toHaveBeenCalled();
+      expect(compactionQueue.getDepth(cortexName)).toBe(0);
+      expect(llmSpy).not.toHaveBeenCalled();
+
+      const row = getCortexDb(cortexName)
+        .prepare('SELECT compaction_status FROM memories WHERE id = ?')
+        .get(result.entry_id) as { compaction_status: string | null };
+      expect(row.compaction_status).toBeNull();
+      enqueueSpy.mockRestore();
+    } finally {
+      vi.doUnmock('../../src/lib/llm/router.js');
+    }
+  });
+
   it('stores a retro with topics in L1 and L2', async () => {
     const { handleSync } = await import('../../src/daemon/sync-handler.js');
     const { getCortexDb } = await import('../../src/db/engrams.js');

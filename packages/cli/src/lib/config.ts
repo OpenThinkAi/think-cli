@@ -758,10 +758,9 @@ export interface CompactionConfig {
    *            `think supersession list --proposed`.
    *   "off"    hide nothing and record nothing.
    *
-   * Applies to every compaction this machine runs: at write time, from the
-   * startup and designated passes, `think compaction retry` and
-   * `think compaction backfill`. The compacted entry is written the same way
-   * in all three. An unrecognised value is treated as "hold" and reported in
+   * Applies to every compaction this machine runs, all of them by hand:
+   * `think compaction retry` and `think compaction backfill`. The compacted
+   * entry is written the same way in all three modes. An unrecognised value is treated as "hold" and reported in
    * the daemon log. A team settings document can supply a default;
    * `resolveSupersedesMode()` in `lib/compaction-config.ts` applies
    * local-over-team precedence.
@@ -783,57 +782,19 @@ export interface CompactionConfig {
   glossaryPath?: string;
 
   /**
-   * Whose raw, never-compacted entries the daemon picks up by itself when it
-   * starts (think-cli#121):
-   *
-   *   "all"  every author's entries (the behaviour before this setting).
-   *          Compacting another author's entry writes the compacted entry to
-   *          the shared cortex under this machine's author, made with this
-   *          machine's model.
-   *   "own"  only entries written by this machine's author or peer id.
-   *   "off"  none. Entries written on this machine are still compacted as
-   *          they are written; a backlog is worked off with
-   *          `think compaction backfill`.
-   *
-   * An unrecognised value is treated as "off" and reported in the daemon log.
-   *
-   * A team settings document can supply a default for this key
-   * (think-cli#123); `resolveBackfillConfig()` in `lib/compaction-config.ts`
-   * takes it as its second argument and applies local-over-team precedence.
-   *
-   * Default: "all"
+   * The four backfill settings below no longer do anything (think 4.0,
+   * AGT-2853): the daemon picks nothing up for compaction by itself, not at
+   * start and not on a timer. They are kept so an existing config or team
+   * document still loads; the daemon logs once at start when one is set.
+   * `startupBackfill` is still shown by `think team show`
+   * (`resolveBackfillConfig()` in `lib/compaction-config.ts`).
    */
   startupBackfill?: 'own' | 'all' | 'off';
-
-  /**
-   * Most entries the startup backfill (and each designated-compactor pass)
-   * enqueues per cortex. Integer, 1 to 10000.
-   *
-   * Default: 100
-   */
+  /** No longer used (see `startupBackfill`). */
   startupBackfillCap?: number;
-
-  /**
-   * Make this peer the cortex's designated compactor (think-cli#121): besides
-   * its own writes, the daemon looks every `designatedIntervalMinutes` for raw
-   * entries by ANY author that still need compaction and enqueues up to
-   * `startupBackfillCap` of them, skipping a pass while the previous one is
-   * still draining.
-   *
-   * This is a per-machine setting a team agrees on, not a lock: nothing stops
-   * two peers from both setting it. Pair it with `compaction.enabled: false`
-   * (or `startupBackfill: "own"`) on the other peers so one machine and one
-   * model do the cortex's compaction.
-   *
-   * Default: false
-   */
+  /** No longer used (see `startupBackfill`). */
   designated?: boolean;
-
-  /**
-   * Minutes between designated-compactor passes. Integer, 1 to 1440.
-   *
-   * Default: 15
-   */
+  /** No longer used (see `startupBackfill`). */
   designatedIntervalMinutes?: number;
 }
 

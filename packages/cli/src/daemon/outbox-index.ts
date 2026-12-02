@@ -26,8 +26,7 @@ import { sanitizeName } from '../lib/paths.js';
 import { sanitizeForLog } from '../lib/sanitize.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { DELETE_BATCH_KIND, RESTORE_BATCH_KIND } from '../lib/delete-batches.js';
-import { sourceIdsJsonFromLine, validateEntryFields, type EntryKind } from '../lib/l1-entry.js';
-import { compactionQueue } from './compaction/queue.js';
+import { sourceIdsJsonFromLine, validateEntryFields } from '../lib/l1-entry.js';
 
 /** One pending outbox row, as read for indexing. */
 interface OutboxRow {
@@ -195,13 +194,10 @@ async function indexOneRow(
     kind === 'retro' ? 1 : null,
   );
 
-  // Mirrors handleSync: only kind=memory is compacted. The retro supersession
-  // worker is deliberately NOT scheduled here — it is an LLM round trip per
-  // entry and daemon startup is not the place for it; the retro is recallable
-  // either way and `think curate-retros` still folds duplicates later.
-  if ((kind as EntryKind) === 'memory') {
-    compactionQueue.enqueue(id, safeCortex);
-  }
+  // Mirrors handleSync: the entry is stored and nothing else — no compaction
+  // is queued (AGT-2853). The retro supersession worker is deliberately NOT
+  // scheduled here either — it is an LLM round trip per entry and daemon
+  // startup is not the place for it; the retro is recallable either way.
 
   return true;
 }

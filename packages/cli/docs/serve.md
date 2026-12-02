@@ -192,7 +192,7 @@ SLO = Service level objective
 
 The matching entries go to the curator in a delimited `<data source="glossary">` block, with the instruction that these are the only expansions it may use for those terms. The glossary is escaped the same way event content is, so a line in it cannot close the block.
 
-The daemon's write-time compaction uses the same file format: set `compaction.glossaryPath` in `config.json`, or leave it unset to use `THINK_CURATION_GLOSSARY` from the daemon's environment. Compaction applies the same limits and matching (against the new entry and the entries it is compared with) and re-reads the file when it changes. An unreadable file there does not stop anything: the daemon logs one warning and compacts without a glossary.
+The daemon's compaction (run by hand with `think compaction backfill` / `retry`) uses the same file format: set `compaction.glossaryPath` in `config.json`, or leave it unset to use `THINK_CURATION_GLOSSARY` from the daemon's environment. Compaction applies the same limits and matching (against the new entry and the entries it is compared with) and re-reads the file when it changes. An unreadable file there does not stop anything: the daemon logs one warning and compacts without a glossary.
 
 ### Notion connector and the canonical-page convention (AGT-395)
 

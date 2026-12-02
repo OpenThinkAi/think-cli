@@ -120,6 +120,24 @@ describe('indexPendingOutboxEntries', () => {
     expect(logLines.join('\n')).toContain('indexed 3');
   });
 
+  it('indexes a memory written while the daemon was stopped without queuing it for compaction (AGT-2853)', async () => {
+    await enqueue('omega', makeEntry({ id: 'e-offline', kind: 'memory', content: 'written with the daemon stopped' }));
+
+    const { compactionQueue } = await import('../../src/daemon/compaction/queue.js');
+    const enqueueSpy = vi.spyOn(compactionQueue, 'enqueue');
+    const { indexPendingOutboxEntries } = await import('../../src/daemon/outbox-index.js');
+    expect(await indexPendingOutboxEntries(['omega'], writeLine)).toBe(1);
+
+    expect(enqueueSpy).not.toHaveBeenCalled();
+    expect(compactionQueue.getDepth('omega')).toBe(0);
+    const { getCortexDb } = await import('../../src/db/engrams.js');
+    const row = getCortexDb('omega')
+      .prepare('SELECT compaction_status FROM memories WHERE id = ?')
+      .get('e-offline') as { compaction_status: string | null };
+    expect(row.compaction_status).toBeNull();
+    enqueueSpy.mockRestore();
+  });
+
   it('is idempotent — a second pass indexes nothing', async () => {
     await enqueue('beta', makeEntry({ id: 'e-1' }));
 

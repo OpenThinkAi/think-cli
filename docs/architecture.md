@@ -2,14 +2,14 @@
 
 ---
 
-# Architecture — resident daemon, vector recall, write-time compaction
+# Architecture — resident daemon, vector recall
 
 ## The reframe
 
-think's design used to be "local-first memory, sync via folder." It is now **"agent memory anchored in current intent, retrieved by topic in <100ms."** Three properties, all still true today, drove that redesign:
+think's design used to be "local-first memory, sync via folder." It is now **"agent memory anchored in current intent, retrieved by topic in <100ms."** Three properties drove that redesign; the first and third still hold:
 
 1. **Vector recall** — `recall` becomes a semantic similarity search, not FTS. The agent gets the right entries even when the query and the stored text don't share vocabulary.
-2. **Write-time compaction** — when a memory lands, the daemon folds its trajectory into a single self-contained line (an LLM call). Read time stays sub-100ms; the trajectory is already baked in.
+2. **Write-time compaction** — when a memory landed, the daemon folded its trajectory into a single self-contained line (an LLM call). Since think 4.0 writing a memory only stores it, and compaction runs only by hand.
 3. **Resident daemon** — a long-lived process holds the embedding model in memory. CLI calls talk to it over a Unix socket. No cold-start per `recall`.
 
 The point is not "search is faster." The point is that recall becomes **cheap enough to call implicitly on every agent turn**, which inverts the discipline: the agent no longer has to decide *when* to recall — the system recalls *always* and filters to relevance.
@@ -30,7 +30,7 @@ The point is not "search is faster." The point is that recall becomes **cheap en
 ┌─────────────────────────────────────────────────┐
 │  L3: Daemon (resident process)                  │
 │  Embedding model resident, vector search,       │
-│  write-time compaction queue, sync loops        │
+│  compaction worker (by hand only), sync loops   │
 └─────────────────────────────────────────────────┘
                        ↕
 ┌─────────────────────────────────────────────────┐
@@ -79,9 +79,9 @@ Two L1 line kinds are not entries: `delete-batch` and `restore-batch` name other
 
 ### Kinds
 
-| Kind | Semantics | Write-time compaction? | Supersession check? |
+| Kind | Semantics | Compaction? | Supersession check? |
 |---|---|---|---|
-| `memory` | Freeform observation, the sync stream | **Yes** (LLM rewrites with trajectory) | Implicit via compaction |
+| `memory` | Freeform observation, the sync stream | Only by hand (`think compaction backfill` / `retry`); never at write time | Implicit via compaction |
 | `retro` | Durable wisdom about a codebase | No (text preserved exactly) | Yes (LLM marks conflicts) |
 | `event` | Notable thing happened — milestone, decision, incident | No | No (events accumulate, don't conflict) |
 | `tombstone` | Not an entry: `think forget` erasure marker carrying only target `ids`. Peers delete the targeted rows and never re-ingest them. See [cortex-sync-protocol.md](cortex-sync-protocol.md#tombstones-in-l1-and-the-gitfs-adapters) | No | No |
@@ -159,7 +159,7 @@ think reindex [<cortex>]                     # rebuild L2 from L1
 
 Default recall output: top-8 entries, **headlines-by-default** (200-char truncation unless `--full`), grouped by kind, cortex provenance shown when cross-cortex. `--json` for machine-readable: one object, `{"search": "<search text>", "results": [...]}`. Default `--scope=accessible` (all locally-cloned cortexes).
 
-**CLI success messages:** `think sync` prints the entry ID and a human-readable status line (e.g., `stored · compaction queued`). The raw internal status string from the daemon is not exposed directly.
+**CLI success messages:** `think sync` prints the entry ID and a human-readable status line. The raw internal status string from the daemon is not exposed directly.
 
 ## Write path (kind=memory)
 
@@ -168,29 +168,27 @@ Default recall output: top-8 entries, **headlines-by-default** (200-char truncat
 1. CLI sends sync request to daemon over socket
 2. Daemon writes raw entry to L1 immediately (`compacted_from: null`)
 3. Daemon embeds raw entry, inserts L2 row with embedding + activity_seq
-4. Daemon returns: `{ entry_id, status: "stored_raw, compaction_queued" }`
+4. Daemon returns: `{ entry_id, status: "stored" }`
 5. CLI prints success to user
 
-**Asynchronous (daemon, ~1-2s later):**
+That is all a write does: nothing is queued for compaction and no model is called. A memory written while the daemon is stopped is indexed at the next daemon start (the L1 outbox replay) and likewise queued for nothing.
 
-1. Compaction queue picks up the entry
+**Compaction (by hand only):** `think compaction backfill` and `think compaction retry` put entries on the daemon's compaction queue. For each one:
+
+1. The worker picks up the entry
 2. Vector search L2 for top-K most similar entries (k=10, recency-weighted, threshold >= 0.6)
 3. **Triage gate:** if no candidates above threshold, skip the LLM call entirely — raw entry IS the current state. Saves ~70% of LLM calls.
 4. If candidates exist, LLM call (compaction prompt)
 5. Daemon writes a NEW entry to L1: `kind=memory, compacted_from=[raw_id], supersedes=[ids], topics=[...]`, content is the compacted line
 6. L2 updated; superseded entries marked, unless `compaction.supersedes` says otherwise: `hold` records each one in the local `supersession_proposals` table and `off` drops them, and in both the L1 line is written with an empty `supersedes`
 
-Default recall surfaces compacted entries; raw entries surface only when no compaction exists for them (in-flight window) or via `--full`.
+Default recall surfaces compacted entries; raw entries surface when no compaction exists for them or via `--full`.
 
 **What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two things recall uses to hide entries are local L2 state on the peer that compacted: `compaction_links` (hides the raw entry behind its compaction) and `superseded_at` / `superseded_by` (hides the entries the compaction replaced). No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones. The one place a peer does read a pulled `compacted_from` is the backfill scan, which will not compact a raw entry that some peer's compaction already covers.
 
-**Backfill.** Entries that were never compacted (written on a machine with no LLM, or during an outage) are picked up three ways, all through one scan (`lib/compaction-scan.ts`):
+**Backfill.** The daemon never picks up uncompacted entries by itself: not at start and not on a timer (`compaction.startupBackfill`, `startupBackfillCap`, `designated` and `designatedIntervalMinutes` no longer do anything). At start it only clears compaction statuses a stopped daemon left behind (`queued`, `running`, `deferred`) and re-queues none of them. Uncompacted entries are compacted only by hand with `think compaction backfill` (through `lib/compaction-scan.ts`), oldest first, with filters, a limit, a dry run that estimates tokens, and `--no-apply-supersedes`, which records proposed supersessions in the local `supersession_proposals` table instead of applying them.
 
-- at daemon start, the newest `compaction.startupBackfillCap` (default 100) per cortex. `compaction.startupBackfill` picks whose: `all` (default), `own`, or `off`. An unrecognised value means `off`.
-- on a designated compactor (`compaction.designated: true`), the same pass for every author every `compaction.designatedIntervalMinutes`, skipped while the queue still holds work.
-- by hand with `think compaction backfill`, oldest first, with filters, a limit, a dry run that estimates tokens, and `--no-apply-supersedes`, which records proposed supersessions in the local `supersession_proposals` table instead of applying them.
-
-An entry can only supersede entries with an earlier timestamp. At write time that is always true; the rule exists for backfill, where an old entry is compared against the whole index.
+An entry can only supersede entries with an earlier timestamp; backfill compares an old entry against the whole index, so the rule keeps it from hiding newer entries.
 
 ## Write path (kind=retro and kind=event)
 
@@ -244,8 +242,7 @@ shutdown                             → graceful stop
 - **Push**: on any L1 write, debounce 500ms, then `git commit && git push` per cortex
 - **Pull (polling)**: per cortex; active mode every 5-10s (recent CLI traffic), idle mode every 60-120s
 - **Pull (subscribe)**: WebSocket connection to think-serve proxy for near-realtime notifications; on notify, fetch immediately. Falls back to polling if disconnected.
-- **Compaction**: pulls from in-memory queue, runs prompts, writes results to L1, indexes into L2
-- **Designated compactor** (only with `compaction.designated: true`): every `compaction.designatedIntervalMinutes`, enqueues uncompacted entries by any author, up to the cap
+- **Compaction**: pulls from the in-memory queue (filled only by `think compaction backfill` / `retry`), runs prompts, writes results to L1, indexes into L2
 
 ## Embeddings + vector search
 

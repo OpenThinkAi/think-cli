@@ -1,6 +1,7 @@
 /**
- * `think compaction` — manage what write-time compaction left undone
- * (think-cli#120, #121).
+ * `think compaction` — compact entries by hand (think-cli#120, #121). Nothing
+ * else compacts: writing a memory queues nothing and the daemon picks nothing
+ * up by itself (think 4.0, AGT-2853).
  *
  *   think compaction retry     — re-queue entries compaction gave up on
  *   think compaction backfill  — compact a backlog of raw entries, in stages
@@ -152,6 +153,7 @@ the compacted entries to the cortex. Use --dry-run first.`,
       console.log(chalk.dim(`  ${result.over_limit} more match; run again, or raise --limit`));
     }
     console.log(chalk.dim('  the daemon compacts them in the background; `think doctor` shows what is left'));
+    console.log(chalk.dim('  a daemon restart drops what is still queued; `think compaction backfill` reaches it then'));
   });
 
 // ---------------------------------------------------------------------------
@@ -420,7 +422,7 @@ could not compact because the provider failed stay eligible for the next run.`,
   });
 
 export const compactionCommand = new Command('compaction')
-  .description('Retry and backfill write-time compaction');
+  .description('Compact entries by hand: retry and backfill');
 
 compactionCommand.addCommand(retrySubcommand);
 compactionCommand.addCommand(backfillSubcommand);

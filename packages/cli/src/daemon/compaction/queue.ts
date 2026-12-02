@@ -1,18 +1,17 @@
 /**
  * Compaction queue + worker loop — AGT-299, AGT-302
  *
- * In-memory FIFO queue that drains compaction jobs asynchronously after the
- * sync endpoint writes a new `kind=memory` entry to L1+L2. One or more worker
- * coroutines drain the queue, calling the compaction pipeline (AGT-298) with
- * exponential backoff on failure.
+ * In-memory FIFO queue of compaction jobs. Only work a person asks for by
+ * hand reaches it — `think compaction retry` (enqueue) and
+ * `think compaction backfill` (`runOne`). Writing a memory queues nothing,
+ * and the daemon picks nothing up at start or on a timer (think 4.0,
+ * AGT-2853). One worker coroutine drains the queue, calling the compaction
+ * pipeline (AGT-298) with exponential backoff on failure.
  *
  * Queue state is NOT persisted across daemon restarts. On daemon startup,
  * `resetInterruptedCompactions` clears the statuses a stopped daemon left
- * behind, and `scanAndEnqueueUncompacted` scans L1 for raw `kind=memory`
- * entries that still need compaction and re-enqueues them (cap: 100 per
- * cortex by default; `compaction.startupBackfill` picks whose entries),
- * excluding entries this machine has finished with (`completed`) or given up
- * on (`permanently_skipped`, AGT-302).
+ * behind and re-queues nothing; those entries are pending again and reached
+ * by `think compaction backfill`.
  *
  * AGT-301 wired the live apply path. AGT-302 added per-entry `compaction_status`
  * tracking and routes both retries-exhausted and content-fault failures to
@@ -32,11 +31,8 @@
 import { getCortexDb } from '../../db/engrams.js';
 import { sanitizeName } from '../../lib/paths.js';
 import { getConfig } from '../../lib/config.js';
-import { scanUncompacted, isOwnEntry, ownIdentityFromConfig, type OwnIdentity } from '../../lib/compaction-scan.js';
 import {
-  resolveBackfillConfig,
   resolveSupersedesMode,
-  type StartupBackfillMode,
   type SupersedesMode,
 } from '../../lib/compaction-config.js';
 import { appliedTeamSettings } from '../../lib/team-settings.js';
@@ -163,9 +159,9 @@ export class CompactionQueue {
 
   /**
    * Entries that are queued, deferred or being processed, keyed by
-   * `jobKey`. Makes `enqueue` idempotent, so the startup scan, the
-   * interrupted-row re-queue and `think compaction retry` cannot put the same
-   * entry in the queue twice (which would compact it twice).
+   * `jobKey`. Makes `enqueue` idempotent, so `think compaction retry` and a
+   * `runOne` from `think compaction backfill` cannot put the same entry in
+   * the queue twice (which would compact it twice).
    */
   private readonly pending = new Set<string>();
 
@@ -390,8 +386,9 @@ export class CompactionQueue {
 
         if (kind === 'config') {
           // Consent or provider configuration is missing — retrying won't
-          // help and the entry is not at fault. Clear the status so a config
-          // fix + daemon restart re-picks up the entry via backfill.
+          // help and the entry is not at fault. Clear the status so the entry
+          // is pending again and `think compaction backfill` reaches it once
+          // the config is fixed.
           setCompactionStatus(job.entry_id, job.cortex, null);
           log(
             `compaction not run, entry stays pending: the provider refused this machine's LLM configuration or request ` +
@@ -475,8 +472,8 @@ export class CompactionQueue {
     const prepared = prepareCompaction(job.entry_id, job.cortex);
 
     if (prepared.state === 'not-found') {
-      // Entry not found in L2 — skip (may have been deleted or L2 insert
-      // failed; backfill on next startup handles the reconciliation case).
+      // Entry not found in L2 — skip (it may have been deleted, or its L2
+      // insert failed).
       log(`compaction skipped: entry ${safeId} not found in L2 (cortex=${safeCortex})`);
       return { result: 'not-found' };
     }
@@ -737,20 +734,8 @@ function jobKey(entryId: string, cortex: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Startup backfill
+// Settings
 // ---------------------------------------------------------------------------
-
-/** How one backfill pass picks entries. */
-export interface BackfillPassOptions {
-  /** Whose entries to pick up. `off` enqueues nothing. */
-  mode: StartupBackfillMode;
-  /** Most entries enqueued per cortex. */
-  cap: number;
-  /** Whose entries count as this machine's own. */
-  own: OwnIdentity;
-  /** Which pass this is, for the log line. */
-  label: 'startup' | 'designated';
-}
 
 /** `compaction.supersedes`, local over team (think-cli#133). */
 export function supersedesModeFromConfig(): SupersedesMode {
@@ -758,105 +743,6 @@ export function supersedesModeFromConfig(): SupersedesMode {
     getConfig().compaction,
     appliedTeamSettings()?.settings.compaction?.supersedes,
   ).mode;
-}
-
-/** The pass settings from config: `compaction.startupBackfill` and its cap. */
-export function backfillPassFromConfig(): BackfillPassOptions {
-  const config = getConfig();
-  const resolved = resolveBackfillConfig(
-    config.compaction,
-    appliedTeamSettings()?.settings.compaction?.startupBackfill,
-  );
-  return {
-    mode: resolved.mode,
-    cap: resolved.cap,
-    own: ownIdentityFromConfig(),
-    label: 'startup',
-  };
-}
-
-/**
- * Scan each cortex for raw `kind=memory` L1 entries that still need
- * compaction and enqueue them, newest first, up to the cap per cortex. Runs
- * at daemon startup, and periodically on a designated compactor. Older
- * entries are reached by later passes or by `think compaction backfill`.
- *
- * What counts as "still needs compaction" is defined once, in
- * `lib/compaction-scan.ts`: a raw entry with no compaction (local link or an
- * L1 compaction line from any peer) that this machine has not finished with
- * (`completed`) or given up on (`permanently_skipped` — those come back only
- * through `think compaction retry`).
- *
- * `compaction.startupBackfill` (think-cli#121) decides whose entries are
- * picked up: every author's (`all`, the default), only this machine's own
- * (`own`), or none (`off`). Compacting another author's entry writes to the
- * shared cortex with this machine's model, so whenever that happens the pass
- * says so in the log, with the count per author.
- *
- * @param queue     The CompactionQueue to enqueue jobs into.
- * @param cortexes  List of cortex names to scan (from config.cortex.active or
- *                  an explicit list for multi-cortex support).
- * @param options   Pass settings. Defaults to the configured startup pass.
- * @returns How many entries were enqueued across all cortexes.
- */
-export function scanAndEnqueueUncompacted(
-  queue: CompactionQueue,
-  cortexes: string[],
-  options: BackfillPassOptions = backfillPassFromConfig(),
-): number {
-  if (options.mode === 'off') {
-    log(`${options.label} backfill: off (compaction.startupBackfill) — no uncompacted entries enqueued`);
-    return 0;
-  }
-
-  let total = 0;
-  for (const cortex of cortexes) {
-    let safeCortex: string;
-    try {
-      safeCortex = sanitizeName(cortex);
-    } catch {
-      // Invalid cortex name — skip silently
-      continue;
-    }
-
-    const scan = scanUncompacted(safeCortex, {
-      limit: options.cap,
-      keep: 'newest',
-      ...(options.mode === 'own' ? { ownOnly: options.own } : {}),
-    });
-
-    const othersByAuthor = new Map<string, number>();
-    let enqueued = 0;
-    for (const entry of scan.entries) {
-      if (!queue.enqueue(entry.id, safeCortex)) continue;
-      enqueued += 1;
-      if (!isOwnEntry(entry, options.own)) {
-        othersByAuthor.set(entry.author, (othersByAuthor.get(entry.author) ?? 0) + 1);
-      }
-    }
-    total += enqueued;
-    if (enqueued === 0) continue;
-
-    const logCortex = sanitizeForLog(safeCortex);
-    const capMsg = scan.totalMatching > scan.entries.length
-      ? ` (cap reached, ${scan.totalMatching - scan.entries.length} more waiting — run 'think compaction backfill' to work them off)`
-      : '';
-    log(`${options.label} backfill: enqueued ${enqueued} uncompacted entries for cortex '${logCortex}'${capMsg}`);
-
-    if (othersByAuthor.size > 0) {
-      const others = [...othersByAuthor.values()].reduce((a, b) => a + b, 0);
-      const authors = [...othersByAuthor.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([author, n]) => `${sanitizeForLog(author)}: ${n}`)
-        .join(', ');
-      log(
-        `${options.label} backfill: ${others} of those ${enqueued} entries in cortex '${logCortex}' were written by other authors ` +
-        `(${authors}). They will be compacted with this machine's model and the results written to the shared cortex. ` +
-        `Set compaction.startupBackfill to "own" or "off" to stop this.`,
-      );
-    }
-  }
-  return total;
 }
 
 /**
@@ -867,107 +753,34 @@ export function scanAndEnqueueUncompacted(
  * cannot belong to a live run: nothing is running yet. Left alone, a
  * `running` row stays `running` for good.
  *
- * `queued` rows are cleared (pending); the startup scan re-enqueues the ones
- * inside its cap. Rows that were actually in progress — `running` and
- * `deferred` — are returned so the caller can put them straight back in the
- * queue instead of leaving them to the cap.
+ * Every such row is cleared to pending (NULL). None is re-queued: the daemon
+ * no longer picks entries up for compaction by itself (AGT-2853); a pending
+ * entry is reached by `think compaction backfill`.
  *
- * Returns the counts cleared per status and the interrupted ids, newest
- * first. Never throws: an unavailable DB yields zeros.
+ * Returns the counts cleared per status. Never throws: an unavailable DB
+ * yields zeros.
  */
 export function resetInterruptedCompactions(cortexName: string): {
   running: number;
   deferred: number;
   queued: number;
-  interruptedIds: string[];
 } {
-  const none = { running: 0, deferred: 0, queued: 0, interruptedIds: [] as string[] };
+  const out = { running: 0, deferred: 0, queued: 0 };
   try {
     const db = getCortexDb(cortexName);
     const rows = db.prepare(
-      "SELECT id, compaction_status AS status FROM memories WHERE compaction_status IN ('queued', 'running', 'deferred') ORDER BY ts DESC",
-    ).all() as { id: string; status: string }[];
-    if (rows.length === 0) return none;
+      "SELECT compaction_status AS status, COUNT(*) AS n FROM memories WHERE compaction_status IN ('queued', 'running', 'deferred') GROUP BY compaction_status",
+    ).all() as { status: 'queued' | 'running' | 'deferred'; n: number }[];
+    if (rows.length === 0) return out;
 
     db.prepare(
       "UPDATE memories SET compaction_status = NULL WHERE compaction_status IN ('queued', 'running', 'deferred')",
     ).run();
 
-    const out = { ...none, interruptedIds: [] as string[] };
-    for (const row of rows) {
-      if (row.status === 'running') out.running += 1;
-      else if (row.status === 'deferred') out.deferred += 1;
-      else out.queued += 1;
-      if (row.status !== 'queued') out.interruptedIds.push(row.id);
-    }
+    for (const row of rows) out[row.status] = row.n;
     return out;
   } catch {
-    return none;
-  }
-}
-
-/**
- * Startup step for one cortex: clear stale statuses, then re-queue the
- * entries that were in progress when the daemon stopped. Entries that are
- * already compacted, deleted or gone are filtered out by the pipeline.
- *
- * The re-queue follows `compaction.startupBackfill` like every other
- * automatic pickup: `off` re-queues nothing (the statuses are still cleared,
- * so the entries are pending, not stuck), and `own` re-queues only this
- * machine's own entries.
- *
- * It is also held to `cap`, newest first. One daemon leaves at most a few
- * rows in progress, but versions through 3.5.0 left a row `running` every
- * time a compaction was refused for lack of consent, so an index can hold
- * thousands of them. Re-queueing all of those would start that many LLM calls
- * on the first start after an upgrade. The rest are cleared to pending and
- * reached by later starts or `think compaction backfill`.
- */
-export function recoverInterruptedCompactions(
-  queue: CompactionQueue,
-  cortexName: string,
-  options: Pick<BackfillPassOptions, 'mode' | 'own' | 'cap'> = backfillPassFromConfig(),
-): void {
-  const reset = resetInterruptedCompactions(cortexName);
-  const total = reset.running + reset.deferred + reset.queued;
-  if (total === 0) return;
-
-  let requeued = 0;
-  let capped = false;
-  if (options.mode !== 'off') {
-    const authorOf = makeAuthorLookup(cortexName);
-    for (const id of reset.interruptedIds) {
-      if (requeued >= options.cap) {
-        capped = true;
-        break;
-      }
-      if (options.mode === 'own') {
-        const entry = authorOf(id);
-        if (entry === null || !isOwnEntry(entry, options.own)) continue;
-      }
-      if (queue.enqueue(id, cortexName)) requeued += 1;
-    }
-  }
-  log(
-    `startup: cleared stale compaction status on ${total} entries in cortex '${sanitizeForLog(cortexName)}' ` +
-    `(running=${reset.running}, deferred=${reset.deferred}, queued=${reset.queued}); re-queued ${requeued} interrupted` +
-    (capped
-      ? ` (cap ${options.cap}; the rest are pending — later starts or 'think compaction backfill' work them off)`
-      : ''),
-  );
-}
-
-function makeAuthorLookup(
-  cortexName: string,
-): (id: string) => { author: string; originPeerId: string | null } | null {
-  try {
-    const stmt = getCortexDb(cortexName).prepare('SELECT author, origin_peer_id FROM memories WHERE id = ?');
-    return (id) => {
-      const row = stmt.get(id) as { author: string; origin_peer_id: string | null } | undefined;
-      return row === undefined ? null : { author: row.author, originPeerId: row.origin_peer_id };
-    };
-  } catch {
-    return () => null;
+    return { running: 0, deferred: 0, queued: 0 };
   }
 }
 
@@ -1065,8 +878,9 @@ function log(msg: string): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Process-global compaction queue instance. Imported by the sync handler
- * (to enqueue after L1+L2 write) and the status handler (to read queue depth).
+ * Process-global compaction queue instance. Imported by the compaction
+ * handlers (to enqueue a retry or run one backfill entry) and the status
+ * handler (to read queue depth).
  *
  * The singleton is created at module load time. The daemon calls
  * `compactionQueue.start()` during startup (after socket bind).

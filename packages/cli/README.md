@@ -16,7 +16,7 @@
 
 Local-first CLI that gives AI agents persistent, searchable memory.
 
-`@openthink/think` — **vector recall**, **write-time compaction**, **resident daemon**. The core reframe: recall is cheap enough to call implicitly on every agent turn. Vectors come from a resident `bge-small-en-v1.5` embedding model, so the right entry comes back even when the vocabulary doesn't overlap. Compaction folds each new memory into a single self-contained line via an LLM call, so read time stays sub-100ms. The daemon holds the model in memory and serves CLI calls over a Unix socket — no cold start per recall. A Claude Code `UserPromptSubmit` hook and an MCP server both talk to that same daemon, giving you automatic per-prompt orientation and agent-initiated mid-turn recall. Full design: [docs/architecture.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/architecture.md).
+`@openthink/think` — **vector recall**, **resident daemon**. The core reframe: recall is cheap enough to call implicitly on every agent turn. Vectors come from a resident `bge-small-en-v1.5` embedding model, so the right entry comes back even when the vocabulary doesn't overlap. Writing a memory only stores it and embeds it locally: no model is called. The daemon holds the model in memory and serves CLI calls over a Unix socket — no cold start per recall. A Claude Code `UserPromptSubmit` hook and an MCP server both talk to that same daemon, giving you automatic per-prompt orientation and agent-initiated mid-turn recall. Full design: [docs/architecture.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/architecture.md).
 
 ## Install
 
@@ -118,23 +118,9 @@ Supported, over the git backend — it's what the daemon's push-debouncer, pull 
 
 #### Who compacts what on a shared cortex
 
-Compaction runs on the machine that wrote the entry, with that machine's model. A compacted entry is written to the cortex and syncs to every peer. The supersessions it applies (which older entries it hides from recall) are local to the machine that compacted: each peer's index keeps its own.
+Writing a memory only stores it: `think sync` queues nothing for compaction and makes no model call. The daemon does not pick entries up for compaction by itself either, not when it starts and not on a timer, so `compaction.startupBackfill`, `startupBackfillCap`, `designated` and `designatedIntervalMinutes` no longer do anything (the daemon log says so at start when one is set). A compaction runs only when someone asks for it by hand, on the machine they ask on, with that machine's model. A compacted entry is written to the cortex and syncs to every peer. The supersessions it applies (which older entries it hides from recall) are local to the machine that compacted: each peer's index keeps its own.
 
-Three things decide whether a machine also compacts entries other people wrote:
-
-```jsonc
-// ~/.config/think/config.json
-"compaction": {
-  "startupBackfill": "own",        // "all" (default) | "own" | "off"
-  "startupBackfillCap": 100,       // most entries picked up per daemon start, 1-10000
-  "designated": false,             // true: this machine compacts for the whole cortex
-  "designatedIntervalMinutes": 15  // how often a designated machine looks, 1-1440
-}
-```
-
-- **`startupBackfill`** is what the daemon picks up by itself when it starts. `all` takes the newest uncompacted entries by any author, and the daemon log names the other authors and how many entries each. `own` takes only entries written by this machine's author or peer id. `off` takes none. A value think does not recognise is treated as `off` and reported in the daemon log.
-- **`designated`** makes one machine the cortex's compactor: on top of its own writes, it looks every `designatedIntervalMinutes` for uncompacted entries by any author and takes up to `startupBackfillCap`, skipping a pass while the previous one is still running. Set `compaction.enabled` to `false` on the other machines and they need no LLM key for compaction. This is a setting the team agrees on, not a lock: two machines that both set it will both compact.
-- **`think compaction backfill`** works a backlog off by hand, oldest first:
+`think compaction backfill` works a backlog off by hand, oldest first:
 
 ```bash
 think compaction backfill --dry-run                    # what would run, and a token estimate
@@ -150,7 +136,7 @@ think supersession apply --all                         # or: apply <id>, discard
 
 #### Stopping compaction from hiding entries
 
-When a compaction decides its new entry replaces older ones, it hides those older entries from recall on the machine that compacted. `compaction.supersedes` controls that for every compaction a machine runs: as entries are written, the startup and designated passes, `think compaction retry` and `think compaction backfill`.
+When a compaction decides its new entry replaces older ones, it hides those older entries from recall on the machine that compacted. `compaction.supersedes` controls that for every compaction a machine runs: `think compaction retry` and `think compaction backfill`.
 
 ```bash
 think config set compaction.supersedes off   # apply (default) | hold | off
@@ -444,7 +430,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think supersession revert` | `<id>` | Clear a supersession link, restoring the entry to active recall on this machine |
 | `think supersession apply` | `[id]` | Apply proposed supersessions: hide the entries on this machine |
 | `think supersession discard` | `[id]` | Discard proposed supersessions without hiding anything |
-| `think compaction` |  | Retry and backfill write-time compaction |
+| `think compaction` |  | Compact entries by hand: retry and backfill |
 | `think compaction retry` |  | Re-queue entries that compaction permanently skipped |
 | `think compaction backfill` |  | Compact raw entries that were never compacted, oldest first |
 | `think export` |  | Export entries as a sync bundle (file-based sync) |

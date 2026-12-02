@@ -66,9 +66,9 @@ export interface CortexStatusEntry {
   compaction_queue_depth: number;
   /**
    * Number of entries whose compaction has permanently failed (AGT-302).
-   * These entries stay raw and are excluded from daemon-startup backfill on
-   * restart. There is currently no automatic recovery path — operator action
-   * is required to revisit them.
+   * These entries stay raw and are skipped by `think compaction backfill`.
+   * There is no automatic recovery path — `think compaction retry` re-queues
+   * them.
    */
   compaction_permanently_skipped: number;
   /**

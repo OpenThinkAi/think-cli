@@ -9,9 +9,9 @@
  *   3. Build the unified L1 entry object.
  *   4. Append to the active L1 JSONL page (rotate at 1000 entries).
  *   5. Embed content via embed().
- *      NOTE: if embed() throws here, L1 has the entry but L2 does not.
- *      AGT-299 compaction replay is responsible for reconciling L1 → L2
- *      on the next daemon start.
+ *      NOTE: if embed() throws here, nothing has been written (neither the
+ *      L2 row nor the outbox row that becomes the L1 line), and the caller
+ *      sees the error.
  *   6. INSERT into L2 (memories table) with embedding + assignNextSeq.
  *      `kind` and `topics` ARE persisted to L2: the insert below writes the
  *      `kind` and `topics_json` columns (migration 14), so kind-filtered and
@@ -20,10 +20,8 @@
  *      already completed.)
  *   7. Return { entry_id, status, warnings }.
  *
- * NOT in this ticket:
- *   - Compaction queue (AGT-299)
- *   - Push-to-remote debounce (AGT-309)
- *   - Retro supersession check (AGT-305)
+ * A memory write only stores the memory (think 4.0, AGT-2853): nothing is
+ * queued for compaction and no model is called for `kind=memory`.
  */
 
 import fs from 'node:fs';
@@ -33,7 +31,6 @@ import { getIndexDbPath, sanitizeName } from '../lib/paths.js';
 import { getCortexDb } from '../db/engrams.js';
 import { assignNextSeq } from '../db/activity-seq.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
-import { compactionQueue } from './compaction/queue.js';
 import { pushDebouncer } from './push-debouncer.js';
 import { runSupersessionWorker } from './supersession/worker.js';
 import { searchVectors } from '../lib/search-vectors.js';
@@ -75,8 +72,7 @@ export interface SyncParams {
  *   `supersession_scheduled` is also true, this status reflects the initial
  *   write only; the entry may be tombstoned shortly after by the async
  *   duplicate check.
- * - `status: 'queued'` — reserved for AGT-299 (L1 written, L2 pending
- *   compaction replay); not yet returned by this implementation.
+ * - `status: 'queued'` — reserved; never returned by this implementation.
  * - `supersession_scheduled` — present and `true` for every `kind=retro` entry.
  *   An async check was scheduled regardless of whether there are candidates.
  *   The entry MAY be tombstoned as a duplicate. There is no completion signal;
@@ -368,11 +364,8 @@ export async function handleSync(params: Record<string, unknown>): Promise<SyncR
     throw err;
   }
 
-  // Fire-and-forget: enqueue compaction job after L1+L2 write completes.
-  // Only `kind=memory` entries are compacted (retro/event are not — per v3 design).
-  if (kind === 'memory') {
-    compactionQueue.enqueue(id, safeCortex);
-  }
+  // Writing a memory only stores it: nothing is queued for compaction and no
+  // model is called (think 4.0, AGT-2853).
 
   // --- async supersession worker for retros (AGT-304) ---
   // Fire-and-forget: vector search + LLM call happens after the sync response
