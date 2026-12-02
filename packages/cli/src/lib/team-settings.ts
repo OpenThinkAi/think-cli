@@ -14,7 +14,10 @@
  *    `think team trust` for that cortex (`cortex.team.trusted` in local
  *    config). Trust covers the settings below, not the addendum.
  *  - **Allow-list schema.** Only the keys in `parseTeamDocument` are read.
- *    Unknown keys are ignored and reported. A key that could carry a
+ *    Unknown keys are ignored and reported; keys a release retired (the
+ *    `compaction` block and the `compaction` / `supersession` operations,
+ *    think 4.0) are ignored and listed as retired, never refused, so a
+ *    document written for 3.x still applies. A key that could carry a
  *    credential, an endpoint, a command or a path, or that touches consent,
  *    rejects the whole document. A document-chosen endpoint could send every
  *    memory to a server of the writer's choosing, so the document may only
@@ -40,19 +43,12 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  resolveBackfillConfig,
-  resolveSupersedesMode,
-  STARTUP_BACKFILL_MODES,
-  SUPERSEDES_MODES,
-  type StartupBackfillMode,
-  type SupersedesMode,
-} from './compaction-config.js';
 import { getConfig, saveConfig, type LlmConfig } from './config.js';
 import { readFileFromBranch } from './git.js';
 import { hasLlmConsent } from './llm-consent.js';
 import { ALL_OPERATIONS, resolveRegistry, type ResolvedProvider } from './llm/router.js';
 import { getThinkDir, sanitizeName } from './paths.js';
+import { RETIRED_OPERATIONS } from './retired-settings.js';
 import { comparePrecedence, parseVersion } from './semver-compare.js';
 import { readPackageVersion } from './version.js';
 
@@ -87,7 +83,6 @@ export interface TeamLlmSettings {
 export interface TeamSettings {
   minimumThinkVersion?: string;
   llm?: TeamLlmSettings;
-  compaction?: { startupBackfill?: StartupBackfillMode; supersedes?: SupersedesMode };
   /** Agent guidance for the managed block. Applied only after per-machine acceptance. */
   addendum?: string;
 }
@@ -100,6 +95,12 @@ export interface TeamDocumentParse {
   errors: string[];
   /** Keys that were present but are not part of the schema; ignored. */
   ignored: string[];
+  /**
+   * Keys think 4.0 retired that the document still sets; ignored, never a
+   * reason to refuse the document (AGT-2858). Listed apart from `ignored` so
+   * they read as retired, not as typos.
+   */
+  retired: string[];
 }
 
 /**
@@ -218,10 +219,11 @@ function parseAddendum(value: unknown, errors: string[]): string | undefined {
 
 /**
  * Validate a team document. Never throws. `ok: false` means nothing from the
- * document may be applied; `ignored` lists keys that were skipped.
+ * document may be applied; `ignored` lists keys that were skipped and
+ * `retired` the retired ones among them.
  */
 export function parseTeamDocument(raw: string): TeamDocumentParse {
-  const fail = (message: string): TeamDocumentParse => ({ ok: false, settings: {}, errors: [message], ignored: [] });
+  const fail = (message: string): TeamDocumentParse => ({ ok: false, settings: {}, errors: [message], ignored: [], retired: [] });
 
   if (Buffer.byteLength(raw, 'utf8') > MAX_TEAM_DOCUMENT_BYTES) {
     return fail(`the document is larger than ${MAX_TEAM_DOCUMENT_BYTES} bytes`);
@@ -252,6 +254,7 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
 
   const errors: string[] = [];
   const ignored: string[] = [];
+  const retired: string[] = [];
   const settings: TeamSettings = {};
 
   for (const [key, value] of Object.entries(doc)) {
@@ -285,6 +288,10 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
             const known = new Set<string>(ALL_OPERATIONS);
             const operations: Record<string, TeamProviderSelector> = {};
             for (const [op, selector] of Object.entries(llmValue)) {
+              if (Object.hasOwn(RETIRED_OPERATIONS, op)) {
+                retired.push(safeLabel(`llm.operations.${op}`));
+                continue;
+              }
               if (!known.has(op)) {
                 ignored.push(safeLabel(`llm.operations.${op}`));
                 continue;
@@ -301,27 +308,14 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
         break;
       }
       case 'compaction': {
+        // Compaction was removed in think 4.0. Whatever the block holds, it
+        // is listed as retired and the rest of the document still applies
+        // (AGT-2858); a bad value in it no longer refuses the document.
         if (!isPlainObject(value)) {
-          errors.push('compaction must be an object');
+          retired.push('compaction');
           break;
         }
-        for (const [compactionKey, compactionValue] of Object.entries(value)) {
-          if (compactionKey === 'startupBackfill') {
-            if (!(STARTUP_BACKFILL_MODES as readonly unknown[]).includes(compactionValue)) {
-              errors.push(`compaction.startupBackfill must be one of: ${STARTUP_BACKFILL_MODES.join(', ')}`);
-            } else {
-              settings.compaction = { ...settings.compaction, startupBackfill: compactionValue as StartupBackfillMode };
-            }
-          } else if (compactionKey === 'supersedes') {
-            if (!(SUPERSEDES_MODES as readonly unknown[]).includes(compactionValue)) {
-              errors.push(`compaction.supersedes must be one of: ${SUPERSEDES_MODES.join(', ')}`);
-            } else {
-              settings.compaction = { ...settings.compaction, supersedes: compactionValue as SupersedesMode };
-            }
-          } else {
-            ignored.push(safeLabel(`compaction.${compactionKey}`));
-          }
-        }
+        for (const compactionKey of Object.keys(value)) retired.push(safeLabel(`compaction.${compactionKey}`));
         break;
       }
       case 'addendum': {
@@ -336,8 +330,8 @@ export function parseTeamDocument(raw: string): TeamDocumentParse {
 
   // One bad value refuses the document: a half-applied document would leave
   // each machine guessing which half the team meant.
-  if (errors.length > 0) return { ok: false, settings: {}, errors, ignored };
-  return { ok: true, settings, errors: [], ignored };
+  if (errors.length > 0) return { ok: false, settings: {}, errors, ignored, retired };
+  return { ok: true, settings, errors: [], ignored, retired };
 }
 
 /** A starter document for `think team init`. */
@@ -353,11 +347,9 @@ export function starterTeamDocument(): string {
             // a starter that moved content off machines would be a bad one to
             // publish unread. Replace the model id with the one your machines serve.
             summary: { kind: 'openai', model: 'qwen3' },
-            supersession: { kind: 'openai', model: 'qwen3' },
           },
           fallback: 'skip',
         },
-        compaction: { startupBackfill: 'own' },
         addendum: '',
       },
       null,
@@ -766,27 +758,6 @@ export function describeEffectiveSettings(settings: Omit<TeamSettings, 'addendum
   }
   rows.push(...resolveEffectiveLlm(config?.cortex?.llm, settings.llm, hasLlmConsent()).rows);
 
-  const teamBackfill = settings.compaction?.startupBackfill;
-  if (teamBackfill !== undefined) {
-    // The one definition of this precedence is `resolveBackfillConfig`: a
-    // local value wins, and an invalid local value means off, not the team's.
-    const localSet = config?.compaction?.startupBackfill !== undefined;
-    rows.push({
-      key: 'compaction.startupBackfill',
-      teamValue: teamBackfill,
-      effective: resolveBackfillConfig(config?.compaction, teamBackfill).mode,
-      source: localSet ? 'local' : 'team',
-    });
-  }
-  const teamSupersedes = settings.compaction?.supersedes;
-  if (teamSupersedes !== undefined) {
-    rows.push({
-      key: 'compaction.supersedes',
-      teamValue: teamSupersedes,
-      effective: resolveSupersedesMode(config?.compaction, teamSupersedes).mode,
-      source: config?.compaction?.supersedes !== undefined ? 'local' : 'team',
-    });
-  }
   return rows;
 }
 
@@ -940,6 +911,12 @@ export function applyTeamSettings(options: ApplyOptions = {}): ApplyReport {
   }
   for (const key of parsed.ignored) {
     base.warnings.push(`The team settings document has a key this think does not know and ignored: ${key}.`);
+  }
+  if (parsed.retired.length > 0) {
+    base.notes.push(
+      `The team settings document sets ${parsed.retired.join(', ')}, retired in think 4.0; ` +
+        `${parsed.retired.length === 1 ? 'it is' : 'they are'} ignored and the rest of the document applies.`,
+    );
   }
 
   const { addendum: documentAddendum, ...settings } = parsed.settings;

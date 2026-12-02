@@ -34,6 +34,7 @@ import { getConfig, type LocalLlmConfig, type LlmConfig, type LlmProviderConfig 
 import { getThinkConfigDir } from '../paths.js';
 import path from 'node:path';
 import { hasLlmConsent } from '../llm-consent.js';
+import { RETIRED_OPERATIONS } from '../retired-settings.js';
 import { effectiveLlmConfig } from '../team-settings.js';
 import {
   type LlmClient,
@@ -77,22 +78,13 @@ export const OP_RETRO_DEDUPE = 'retro-dedupe';
 export const OP_SUMMARY = 'summary';
 export const OP_DASHBOARD = 'dashboard';
 export const OP_LONG_TERM = 'long-term';
-/**
- * Retro supersession (the write-time retro dedupe check) was removed in think
- * 4.0 (AGT-2859): writing a retro calls no model. The name stays accepted so
- * a 3.x config that routed it does not get a typo warning, but it routes
- * nothing and has no default model.
- */
-export const OP_SUPERSESSION = 'supersession';
-/**
- * Compaction was removed in think 4.0 (AGT-2854). The name stays accepted so
- * a 3.x config that routed it does not get a typo warning, but it routes
- * nothing and has no default model — the same as `curation`, `event-detection`
- * and `episode`.
- */
-export const OP_COMPACTION = 'compaction';
 
-/** Every operation name, for validation and `think config` help output. */
+/**
+ * Every operation name, for validation and `think config` help output. The
+ * operations think 4.0 retired (`compaction`, `supersession`) are not here:
+ * they are in RETIRED_OPERATIONS (lib/retired-settings.ts), which accepts
+ * them with a "retired" note.
+ */
 export const ALL_OPERATIONS = [
   OP_CURATION,
   OP_EVENT_DETECTION,
@@ -102,8 +94,6 @@ export const ALL_OPERATIONS = [
   OP_SUMMARY,
   OP_DASHBOARD,
   OP_LONG_TERM,
-  OP_SUPERSESSION,
-  OP_COMPACTION,
 ] as const;
 
 /**
@@ -302,6 +292,10 @@ const warnedOperationKeys = new Set<string>();
  * `long-term` produces no error and no routing, so the user believes an
  * operation is pinned to a provider it never reaches. That is the single most
  * likely config mistake here, and the whole point of the block is precision.
+ *
+ * An operation think 4.0 retired (`compaction`, `supersession`; see
+ * RETIRED_OPERATIONS in lib/retired-settings.ts) is not a typo: it gets a
+ * one-line "retired" note instead (AGT-2858).
  */
 function warnUnknownOperationKeys(
   cfg: LlmConfig | undefined,
@@ -309,7 +303,17 @@ function warnUnknownOperationKeys(
 ): void {
   const known = new Set<string>(ALL_OPERATIONS);
   for (const key of Object.keys(cfg?.operations ?? {})) {
-    if (known.has(key) || warnedOperationKeys.has(key)) continue;
+    if (warnedOperationKeys.has(key)) continue;
+    const retiredWhy = Object.hasOwn(RETIRED_OPERATIONS, key) ? RETIRED_OPERATIONS[key] : undefined;
+    if (retiredWhy !== undefined) {
+      warnedOperationKeys.add(key);
+      warn(
+        `[think] cortex.llm.operations."${key}" was retired in think 4.0 (${retiredWhy}) and is ignored. ` +
+          'Safe to delete.',
+      );
+      continue;
+    }
+    if (known.has(key)) continue;
     warnedOperationKeys.add(key);
     warn(
       `[think] cortex.llm.operations."${key}" is not a known operation and will be ignored. ` +

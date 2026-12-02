@@ -124,6 +124,8 @@ describe('think team (think-cli#123)', () => {
     out = [];
     await run('show');
     expect(output()).toContain('cortex.llm.operations.dashboard  openai/big-model');
+    // Compaction was removed in 4.0: listed as retired, not refused (AGT-2858).
+    expect(output()).toContain('ignored (retired in think 4.0): compaction.startupBackfill');
     expect(output()).toContain('Not applied on this machine.');
     expect(output()).toContain('`think team decline` dismisses it');
     expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toBeUndefined();
@@ -132,6 +134,7 @@ describe('think team (think-cli#123)', () => {
     await run('trust');
     expect(output()).toContain('are now applied on this machine');
     expect(output()).toContain('Applied team settings from cortex "engineering".');
+    expect(output()).toContain('sets compaction.startupBackfill, retired in think 4.0; it is ignored and the rest of the document applies.');
     const llm = effectiveLlmConfig(getConfig().cortex?.llm);
     const registry = resolveRegistry(llm);
     expect(selectProviderName('dashboard', llm, registry, () => {})).toBe('big');
@@ -143,7 +146,7 @@ describe('think team (think-cli#123)', () => {
     err = [];
     await run('show');
     expect(output()).toContain('cortex.llm.operations.dashboard  big  from team settings');
-    expect(output()).toContain('compaction.startupBackfill  own  from team settings');
+    expect(output()).not.toContain('compaction.startupBackfill  own');
     expect(output()).toContain('not accepted');
 
     // The addendum is on show but not in any file until accepted with its hash.

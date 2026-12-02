@@ -1,32 +1,26 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { getConfig, saveConfig, MAX_ABOUT_LIMIT, type Config, type LlmProviderConfig } from '../lib/config.js';
-import { SUPERSEDES_MODES } from '../lib/compaction-config.js';
+import { getConfig, saveConfig, retiredKeysNotedThisProcess, MAX_ABOUT_LIMIT, type Config, type LlmProviderConfig } from '../lib/config.js';
+import { RETIRED_CONFIG_KEYS, retiredConfigKey, retiredKeyNote } from '../lib/retired-settings.js';
 import { isValidProxyUrl } from '../lib/proxy-url.js';
 
 /**
- * Keys think-3 (AGT-1303) stopped reading when the engram write tier was
- * removed. Every one was read only by `think curate` or its prompt assembler.
+ * Keys nothing reads any more: the engram tier's (think 3, AGT-1303), and
+ * compaction's and hiding's (think 4.0, AGT-2858). The list and the note for
+ * each live in lib/retired-settings.ts.
  *
  * They stay settable on purpose: a script or shell history that still sets one
- * must keep exiting 0 (AC6 — note, don't fail). ALLOWED_KEYS is *derived* from
+ * must keep exiting 0 (note, don't fail). ALLOWED_KEYS is *derived* from
  * this set below rather than repeating the names, because a key listed here
  * but missing there would be rejected with "Unknown config key" before the
- * advisory could run — turning AC6's "note, don't fail" into exactly the
- * failure it forbids. Deriving makes that drift unrepresentable; the
- * behaviour for every key is pinned in tests/commands/config-retired-keys.test.ts.
+ * advisory could run — turning "note, don't fail" into exactly the failure it
+ * forbids. A retired key takes any value: nothing reads it, so there is
+ * nothing to validate it against. Any `compaction.<name>` counts as retired
+ * too, not only these (`retiredConfigKey`), as it does when config.json is
+ * loaded. The behaviour for every key is pinned in
+ * tests/commands/config-retired-keys.test.ts.
  */
-const RETIRED_KEYS = new Set([
-  'cortex.curateEveryN',
-  'cortex.engramTTLDays',
-  'cortex.curatorPromptCharCap',
-  'cortex.selectivity',
-  'cortex.granularity',
-  'cortex.maxMemoriesPerRun',
-  'cortex.confirmBeforeCommit',
-  'cortex.idleWindowMinutes',
-  'cortex.staleWindowMinutes',
-]);
+const RETIRED_KEYS = new Set(RETIRED_CONFIG_KEYS.keys());
 
 /** Keys something still reads. */
 const LIVE_KEYS = [
@@ -45,9 +39,6 @@ const LIVE_KEYS = [
   'paused',
   'proxy.url',
   'search.engine',
-  // Whether a compaction hides the entries it replaces (think-cli#133). The
-  // daemon reads it on every compaction, so no restart is needed.
-  'compaction.supersedes',
   // `think about` (AGT-2845): the most memories it returns, and how close a
   // past search must be for its tags to count. The daemon reads both on
   // every call, so no restart is needed.
@@ -64,7 +55,6 @@ const ALLOWED_KEYS = new Set([...LIVE_KEYS, ...RETIRED_KEYS]);
 /** Keys whose values must be one of a known enum. Checked at set time. */
 const ENUM_KEYS: Record<string, string[]> = {
   'search.engine': ['brute-force', 'sqlite-vec'],
-  'compaction.supersedes': [...SUPERSEDES_MODES],
 };
 
 /**
@@ -394,7 +384,8 @@ configCommand.addCommand(new Command('get')
       return;
     }
 
-    if (!ALLOWED_KEYS.has(key)) {
+    const retired = retiredConfigKey(key);
+    if (!ALLOWED_KEYS.has(key) && !retired) {
       console.error(chalk.red(`Unknown config key: ${key}`));
       console.error(chalk.dim(`Allowed keys: ${[...ALLOWED_KEYS].join(', ')}`));
       process.exit(1);
@@ -404,13 +395,15 @@ configCommand.addCommand(new Command('get')
     const value = getNestedValue(config as unknown as Record<string, unknown>, key);
     if (value === undefined) {
       console.log(chalk.dim(`${key} is not set`));
-      return;
+    } else {
+      console.log(JSON.stringify(value, null, 2));
     }
-    console.log(JSON.stringify(value, null, 2));
+    // Unless getConfig's note for the whole file already named it.
+    if (retired && !retiredKeysNotedThisProcess().has(key)) process.stderr.write(`${retiredKeyNote(retired)}\n`);
   }));
 
 configCommand.addCommand(new Command('set')
-  .argument('<key>', 'Config key (e.g., cortex.author, compaction.supersedes, cortex.llm.providers.<name>.model, cortex.llm.fallback)')
+  .argument('<key>', 'Config key (e.g., cortex.author, about.limit, cortex.llm.providers.<name>.model, cortex.llm.fallback)')
   .argument('<value>', 'Value to set')
   .description('Set a configuration value')
   .action((key: string, value: string) => {
@@ -422,7 +415,8 @@ configCommand.addCommand(new Command('set')
       return;
     }
 
-    if (!ALLOWED_KEYS.has(key)) {
+    const retired = retiredConfigKey(key);
+    if (!ALLOWED_KEYS.has(key) && !retired) {
       console.error(chalk.red(`Unknown config key: ${key}`));
       console.error(chalk.dim(`Allowed keys: ${[...ALLOWED_KEYS].join(', ')}`));
       process.exit(1);
@@ -470,9 +464,8 @@ configCommand.addCommand(new Command('set')
     saveConfig(config);
 
     console.log(chalk.green('✓') + ` ${key} = ${JSON.stringify(parsed)}`);
-    if (RETIRED_KEYS.has(key)) {
-      process.stderr.write(`think: ${key} is no longer used — the engram tier was removed in think 3.\n`);
-    }
+    // Unless getConfig's note for the whole file already named it.
+    if (retired && !retiredKeysNotedThisProcess().has(key)) process.stderr.write(`${retiredKeyNote(retired)}\n`);
     if (DAEMON_RESTART_KEYS.has(key)) {
       console.log(chalk.dim('  Restart the daemon for this change to take effect (`think daemon restart`).'));
     }

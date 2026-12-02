@@ -16,7 +16,6 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { recordBlockWrite } from '../../src/lib/block-registry.js';
 import { buildBlock, upsertBlock, WORKLOG_UPSERT } from '../../src/commands/init.js';
-import { resolveBackfillConfig } from '../../src/lib/compaction-config.js';
 import { saveConfig, getConfig, type Config, type LlmConfig } from '../../src/lib/config.js';
 import { hasLlmConsent } from '../../src/lib/llm-consent.js';
 import { getBlockRegistryPath, getRepoPath } from '../../src/lib/paths.js';
@@ -59,9 +58,9 @@ const LOCAL_LLM: LlmConfig = {
 let fsRoot: string;
 let workDir: string;
 
-/** The startup-backfill mode the daemon would use: local config over the applied team default. */
-function backfillMode(): string {
-  return resolveBackfillConfig(getConfig().compaction, appliedTeamSettings()?.settings.compaction?.startupBackfill).mode;
+/** The applied team minimum version, as a probe for "is the document in force". */
+function appliedMinimum(): string {
+  return appliedTeamSettings()?.settings.minimumThinkVersion ?? 'none';
 }
 
 function writeConfig(overrides: { llm?: LlmConfig; llmConsent?: boolean; compaction?: Config['compaction']; trusted?: string[] } = {}): void {
@@ -124,13 +123,13 @@ describe('parseTeamDocument: allow-list schema', () => {
           operations: { dashboard: { kind: 'openai', model: 'qwen3' } },
           fallback: 'skip',
         },
-        compaction: { startupBackfill: 'own' },
         addendum: 'Log decisions with think event.\r\n',
       }),
     );
     expect(parsed.ok).toBe(true);
     expect(parsed.errors).toEqual([]);
     expect(parsed.ignored).toEqual([]);
+    expect(parsed.retired).toEqual([]);
     expect(parsed.settings).toEqual({
       minimumThinkVersion: '3.5.0',
       llm: {
@@ -138,7 +137,6 @@ describe('parseTeamDocument: allow-list schema', () => {
         operations: { dashboard: { kind: 'openai', model: 'qwen3' } },
         fallback: 'skip',
       },
-      compaction: { startupBackfill: 'own' },
       addendum: 'Log decisions with think event.',
     });
   });
@@ -149,17 +147,50 @@ describe('parseTeamDocument: allow-list schema', () => {
         version: 1,
         recall: { limit: 99 },
         llm: { temperature: 2, operations: { 'made-up-op': { kind: 'anthropic' }, summary: { kind: 'anthropic', tier: 'x' } } },
-        compaction: { startupBackfill: 'off', triageThreshold: 0 },
       }),
     );
     expect(parsed.ok).toBe(true);
     expect(parsed.ignored.sort()).toEqual(
-      ['compaction.triageThreshold', 'llm.operations.made-up-op', 'llm.operations.summary.tier', 'llm.temperature', 'recall'].sort(),
+      ['llm.operations.made-up-op', 'llm.operations.summary.tier', 'llm.temperature', 'recall'].sort(),
     );
+    expect(parsed.retired).toEqual([]);
     expect(parsed.settings).toEqual({
       llm: { operations: { summary: { kind: 'anthropic' } } },
-      compaction: { startupBackfill: 'off' },
     });
+  });
+
+  it('lists compaction keys and retired operations as retired, never refusing the document for them (AGT-2858)', () => {
+    const parsed = parseTeamDocument(
+      JSON.stringify({
+        version: 1,
+        minimumThinkVersion: '3.5.0',
+        llm: {
+          operations: {
+            summary: { kind: 'anthropic' },
+            compaction: { kind: 'openai', model: 'qwen3' },
+            supersession: 'not even a selector',
+          },
+        },
+        // A value 3.x would have refused the whole document for.
+        compaction: { startupBackfill: 'everything', supersedes: 'off', triageThreshold: 0 },
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.ignored).toEqual([]);
+    expect(parsed.retired).toEqual([
+      'llm.operations.compaction',
+      'llm.operations.supersession',
+      'compaction.startupBackfill',
+      'compaction.supersedes',
+      'compaction.triageThreshold',
+    ]);
+    expect(parsed.settings).toEqual({ minimumThinkVersion: '3.5.0', llm: { operations: { summary: { kind: 'anthropic' } } } });
+
+    // A compaction value that is not even an object is retired too.
+    const odd = parseTeamDocument(JSON.stringify({ version: 1, compaction: 'off' }));
+    expect(odd.ok).toBe(true);
+    expect(odd.retired).toEqual(['compaction']);
   });
 
   it.each([
@@ -211,11 +242,10 @@ describe('parseTeamDocument: allow-list schema', () => {
 
   it('refuses the whole document on one bad value', () => {
     const parsed = parseTeamDocument(
-      JSON.stringify({ version: 1, compaction: { startupBackfill: 'everything' }, minimumThinkVersion: '3.5.0' }),
+      JSON.stringify({ version: 1, llm: { fallback: { kind: 'bedrock' } }, minimumThinkVersion: '3.5.0' }),
     );
     expect(parsed.ok).toBe(false);
     expect(parsed.settings).toEqual({});
-    expect(parsed.errors[0]).toMatch(/startupBackfill must be one of: own, all, off/);
 
     expect(parseTeamDocument(JSON.stringify({ version: 1, llm: { default: { kind: 'bedrock' } } })).ok).toBe(false);
     expect(parseTeamDocument(JSON.stringify({ version: 1, llm: { default: { kind: 'openai', model: 'a b; rm -rf' } } })).ok).toBe(false);
@@ -355,7 +385,7 @@ describe('applyTeamSettings: opt-in per machine', () => {
   const DOC = {
     version: 1,
     llm: { operations: { dashboard: { kind: 'openai', model: 'qwen3' } } },
-    compaction: { startupBackfill: 'own' },
+    minimumThinkVersion: '1.0.0',
   };
 
   it('applies nothing until the machine trusts the cortex, and says a document is waiting', () => {
@@ -367,7 +397,7 @@ describe('applyTeamSettings: opt-in per machine', () => {
     expect(report.warnings[0]).toMatch(/not applied on this machine/);
     expect(readCortexTeamState(CORTEX)).toEqual({});
     expect(appliedTeamSettings()).toBeNull();
-    expect(backfillMode()).toBe('all');
+    expect(appliedMinimum()).toBe('none');
     expect(effectiveLlmConfig({ providers: LOCAL_LLM.providers })).toEqual({ providers: LOCAL_LLM.providers });
   });
 
@@ -383,16 +413,16 @@ describe('applyTeamSettings: opt-in per machine', () => {
     expect(report.status).toBe('applied');
     expect(appliedTeamSettings()?.settings).toEqual({
       llm: { operations: { dashboard: { kind: 'openai', model: 'qwen3' } } },
-      compaction: { startupBackfill: 'own' },
+      minimumThinkVersion: '1.0.0',
     });
-    expect(backfillMode()).toBe('own');
+    expect(appliedMinimum()).toBe('1.0.0');
     expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toEqual({ dashboard: 'qwen' });
     expect(applyTeamSettings().status).toBe('unchanged');
 
     // Untrust takes effect before any apply runs.
     setTeamTrusted(CORTEX, false);
     expect(appliedTeamSettings()).toBeNull();
-    expect(backfillMode()).toBe('all');
+    expect(appliedMinimum()).toBe('none');
     expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toBeUndefined();
     expect(applyTeamSettings().status).toBe('untrusted');
     expect(readCortexTeamState(CORTEX)).toEqual({});
@@ -416,7 +446,7 @@ describe('applyTeamSettings: opt-in per machine', () => {
     expect(applyTeamSettings().warnings).toHaveLength(1);
     expect(applyTeamSettings().warnings).toHaveLength(1);
 
-    writeDocument({ ...DOC, minimumThinkVersion: '3.5.0' });
+    writeDocument({ ...DOC, minimumThinkVersion: '1.5.0' });
     expect(applyTeamSettings({ channel: 'update' }).warnings).toHaveLength(1);
     expect(applyTeamSettings({ channel: 'update' }).warnings).toEqual([]);
     expect(appliedTeamSettings()).toBeNull();
@@ -426,13 +456,13 @@ describe('applyTeamSettings: opt-in per machine', () => {
     writeConfig({ trusted: [CORTEX] });
     writeDocument(DOC);
     applyTeamSettings();
-    expect(backfillMode()).toBe('own');
+    expect(appliedMinimum()).toBe('1.0.0');
 
     expect(setTeamDeclined(CORTEX, true)).toBe(true);
     expect(isTeamDeclined(CORTEX)).toBe(true);
     expect(isTeamTrusted(CORTEX)).toBe(false);
     expect(getConfig().cortex?.team).toEqual({ trusted: [], declined: [CORTEX] });
-    expect(backfillMode()).toBe('all');
+    expect(appliedMinimum()).toBe('none');
 
     for (const channel of ['update', 'daemon', undefined] as const) {
       const report = applyTeamSettings({ channel });
@@ -441,60 +471,25 @@ describe('applyTeamSettings: opt-in per machine', () => {
     }
     expect(readCortexTeamState(CORTEX).applied).toBeUndefined();
 
-    writeDocument({ ...DOC, compaction: { startupBackfill: 'off' } });
+    writeDocument({ ...DOC, minimumThinkVersion: '1.1.0' });
     const changed = applyTeamSettings({ channel: 'update' });
     expect(changed.warnings).toHaveLength(1);
     expect(changed.warnings[0]).toMatch(/which you declined on this machine, has changed/);
     expect(applyTeamSettings({ channel: 'update' }).warnings).toEqual([]);
-    expect(backfillMode()).toBe('all');
+    expect(appliedMinimum()).toBe('none');
 
     // Trusting clears the decline.
     setTeamTrusted(CORTEX, true);
     expect(getConfig().cortex?.team).toEqual({ trusted: [CORTEX], declined: [] });
     expect(applyTeamSettings({ channel: 'update' }).status).toBe('applied');
-    expect(backfillMode()).toBe('off');
+    expect(appliedMinimum()).toBe('1.1.0');
     expect(readCortexTeamState(CORTEX).noticed).toBeUndefined();
-  });
-
-  it('an invalid local startupBackfill still means off, and shows as a local override', () => {
-    writeConfig({ trusted: [CORTEX], compaction: { startupBackfill: 'mine' as never } });
-    writeDocument(DOC);
-    applyTeamSettings();
-    expect(backfillMode()).toBe('off');
-    const row = describeEffectiveSettings(appliedTeamSettings()!.settings).find((r) => r.key === 'compaction.startupBackfill');
-    expect(row).toMatchObject({ teamValue: 'own', effective: 'off', source: 'local' });
-  });
-
-  it('compaction.supersedes: the team value is the default, and a local value wins (#133)', () => {
-    const parsed = parseTeamDocument(JSON.stringify({ version: 1, compaction: { startupBackfill: 'own', supersedes: 'off' } }));
-    expect(parsed.ok).toBe(true);
-    expect(parsed.settings).toEqual({ compaction: { startupBackfill: 'own', supersedes: 'off' } });
-    const bad = parseTeamDocument(JSON.stringify({ version: 1, compaction: { supersedes: 'never' } }));
-    expect(bad.ok).toBe(false);
-    expect(bad.errors[0]).toMatch(/supersedes must be one of: apply, hold, off/);
-
-    writeConfig({ trusted: [CORTEX] });
-    writeDocument({ ...DOC, compaction: { supersedes: 'off' } });
-    applyTeamSettings();
-    const row = () => describeEffectiveSettings(appliedTeamSettings()!.settings).find((r) => r.key === 'compaction.supersedes');
-    expect(row()).toMatchObject({ teamValue: 'off', effective: 'off', source: 'team' });
-
-    writeConfig({ trusted: [CORTEX], compaction: { supersedes: 'apply' } });
-    applyTeamSettings();
-    expect(row()).toMatchObject({ teamValue: 'off', effective: 'apply', source: 'local' });
   });
 
   it('trust is per cortex', () => {
     writeConfig({ trusted: ['some-other-cortex'] });
     writeDocument(DOC);
     expect(applyTeamSettings().status).toBe('untrusted');
-  });
-
-  it('local compaction.startupBackfill overrides the team value', () => {
-    writeConfig({ trusted: [CORTEX], compaction: { startupBackfill: 'all' } });
-    writeDocument(DOC);
-    applyTeamSettings();
-    expect(backfillMode()).toBe('all');
   });
 
   it('never grants LLM consent, whatever the document says', () => {
@@ -526,7 +521,7 @@ describe('applyTeamSettings: opt-in per machine', () => {
     const report = applyTeamSettings();
     expect(report.status).toBe('invalid');
     expect(report.warnings[0]).toMatch(/was refused: .*may never carry.*The settings applied earlier stay in force/);
-    expect(backfillMode()).toBe('own');
+    expect(appliedMinimum()).toBe('1.0.0');
   });
 
   it('clears the snapshot when the document is removed', () => {
@@ -547,10 +542,27 @@ describe('applyTeamSettings: opt-in per machine', () => {
     expect(applyTeamSettings().warnings.join(' ')).toMatch(/does not know and ignored: futureSetting/);
   });
 
+  it('still applies a document that sets compaction keys, listing them as retired (AGT-2858 AC3)', () => {
+    writeConfig({ trusted: [CORTEX], llm: { providers: LOCAL_LLM.providers }, compaction: { supersedes: 'off', designated: true } });
+    writeDocument({ ...DOC, compaction: { startupBackfill: 'own', supersedes: 'hold' } });
+    const report = applyTeamSettings();
+    expect(report.status).toBe('applied');
+    expect(report.warnings).toEqual([]);
+    expect(report.notes.join(' ')).toContain(
+      'The team settings document sets compaction.startupBackfill, compaction.supersedes, retired in think 4.0; they are ignored and the rest of the document applies.',
+    );
+    expect(appliedTeamSettings()?.settings).toEqual({
+      llm: { operations: { dashboard: { kind: 'openai', model: 'qwen3' } } },
+      minimumThinkVersion: '1.0.0',
+    });
+    expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toEqual({ dashboard: 'qwen' });
+    expect(describeEffectiveSettings(appliedTeamSettings()!.settings).map((r) => r.key)).toEqual(['cortex.llm.operations.dashboard']);
+  });
+
   it('refuses a team.json that is a symbolic link', () => {
     writeConfig({ trusted: [CORTEX] });
     const secret = path.join(workDir, 'secret.json');
-    fs.writeFileSync(secret, JSON.stringify({ version: 1, compaction: { startupBackfill: 'off' } }));
+    fs.writeFileSync(secret, JSON.stringify({ version: 1, minimumThinkVersion: '1.1.0' }));
     fs.mkdirSync(path.join(fsRoot, CORTEX), { recursive: true });
     fs.symlinkSync(secret, path.join(fsRoot, CORTEX, 'team.json'));
 
@@ -582,11 +594,11 @@ describe('minimum think version: warns, never blocks', () => {
 
   it('an old machine still gets the settings, with a warning', () => {
     writeConfig({ trusted: [CORTEX] });
-    writeDocument({ version: 1, minimumThinkVersion: '999.0.0', compaction: { startupBackfill: 'off' } });
+    writeDocument({ version: 1, minimumThinkVersion: '999.0.0' });
     const report = applyTeamSettings();
     expect(report.status).toBe('applied');
     expect(report.warnings.join(' ')).toMatch(/the team's minimum is 999\.0\.0/);
-    expect(backfillMode()).toBe('off');
+    expect(appliedMinimum()).toBe('999.0.0');
   });
 });
 
@@ -756,7 +768,7 @@ describe('publishing', () => {
     });
     expect(readTeamDocument(CORTEX).found).toBe(false);
 
-    const doc = JSON.stringify({ version: 1, compaction: { startupBackfill: 'own' } });
+    const doc = JSON.stringify({ version: 1, minimumThinkVersion: '1.0.0' });
     const result = publishTeamDocument(CORTEX, doc);
     expect(result).toEqual({ ok: true, backend: 'fs', location: path.join(fsRoot, CORTEX, 'team.json') });
     const read = readTeamDocument(CORTEX);
@@ -805,7 +817,7 @@ describe('publishing', () => {
       } as Config);
 
       expect(readTeamDocument(CORTEX).found).toBe(false);
-      const doc = JSON.stringify({ version: 1, compaction: { startupBackfill: 'off' } });
+      const doc = JSON.stringify({ version: 1, minimumThinkVersion: '1.1.0' });
       const result = publishTeamDocument(CORTEX, doc);
       expect(result).toEqual({ ok: true, backend: 'git', location: `origin/${CORTEX}:${CORTEX}/team.json` });
 
@@ -827,7 +839,7 @@ describe('publishing', () => {
 
       setTeamTrusted(CORTEX, true);
       expect(applyTeamSettings().status).toBe('applied');
-      expect(backfillMode()).toBe('off');
+      expect(appliedMinimum()).toBe('1.1.0');
     } finally {
       fs.rmSync(remote, { recursive: true, force: true });
       fs.rmSync(repo, { recursive: true, force: true });

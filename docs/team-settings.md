@@ -44,7 +44,6 @@ JSON, at most 32 KiB.
     },
     "fallback": "skip"
   },
-  "compaction": { "startupBackfill": "own", "supersedes": "off" },
   "addendum": "Record decisions with `think event`.\n"
 }
 ```
@@ -56,8 +55,6 @@ JSON, at most 32 KiB.
 | `llm.default` | a provider selector | Default for `cortex.llm.default`. |
 | `llm.operations.<operation>` | a provider selector | Default for `cortex.llm.operations.<operation>`. Operation names are the ones in [Choosing which model runs what](../README.md#choosing-which-model-runs-what). |
 | `llm.fallback` | `"skip"` or a provider selector | Default for `cortex.llm.fallback`. |
-| `compaction.startupBackfill` | `"own"`, `"all"` or `"off"` | Default for `compaction.startupBackfill`, which no longer does anything: the daemon picks nothing up for compaction at start. Still accepted, so an existing document is not refused. |
-| `compaction.supersedes` | `"apply"`, `"hold"` or `"off"` | Default for `compaction.supersedes`, which no longer does anything: think 4.0 removed compaction. Still accepted, so an existing document is not refused. |
 | `addendum` | Markdown, at most 4,000 characters, no HTML comments | Agent guidance. Written to files only after per-machine acceptance; see [The addendum](#the-addendum). |
 
 A **provider selector** is `{ "kind": "openai" | "anthropic", "model": "<model id>" }`. It does not define a provider. It picks one this machine already has in its own `cortex.llm.providers`: the one with that kind and model. `model` may be left out when the machine has exactly one provider of that kind.
@@ -65,6 +62,7 @@ A **provider selector** is `{ "kind": "openai" | "anthropic", "model": "<model i
 ### What the document cannot carry
 
 - A key that is not in the table is ignored and reported by `think team validate`, `think team show` and `think doctor`.
+- A key think 4.0 retired is ignored and listed as retired, never refused, so a document written for 3.x still applies: the whole `compaction` block (`compaction.startupBackfill`, `compaction.supersedes` and any other key in it, whatever its value) and `llm.operations.compaction` / `llm.operations.supersession`. `think team show`, `think team apply` (and `think update`, daemon start) and `think doctor` list them.
 - A key that names a credential, an endpoint, a command, a path or consent (`endpoint`, `baseUrl`, `apiKey`, `apiKeyEnv`, `headers`, `command`, `path`, `providers`, `llmConsent`, `offMachine` and similar), anywhere in the document, refuses the whole document.
 - One invalid value refuses the whole document.
 
@@ -79,8 +77,6 @@ Local config wins, key for key.
 | `cortex.llm.default` | not used |
 | `cortex.llm.operations.<op>` | not used for that operation |
 | `cortex.llm.fallback` | not used |
-| `compaction.startupBackfill` | not used |
-| `compaction.supersedes` | not used |
 
 A team `llm.operations.<op>` does apply on a machine whose only local setting is `cortex.llm.default`, because it is the more specific key. To keep an operation where it is, set `cortex.llm.operations.<op>` locally. `THINK_LLM_PROVIDER` still overrides everything, as it does without team settings.
 

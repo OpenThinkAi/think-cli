@@ -76,14 +76,12 @@ describe('think compaction is removed (AGT-2854 AC2)', () => {
 });
 
 describe('nothing routes or checks compaction any more (AGT-2854 AC3/AC4)', () => {
-  it('the model-routing table has no compaction model; the name is accepted and inert', () => {
+  it('the model-routing table has no compaction model, and compaction is not a live operation', () => {
     expect(Object.keys(OPERATION_DEFAULT_MODELS)).not.toContain('compaction');
-    // Kept accepted, like the operations 3.0 retired, so a 3.x config that
-    // routed it gets no "not a known operation" typo warning.
-    expect(ALL_OPERATIONS as readonly string[]).toContain('compaction');
+    expect(ALL_OPERATIONS as readonly string[]).not.toContain('compaction');
   });
 
-  it('a config routing compaction gets no unknown-operation warning, and compaction routes nothing', () => {
+  it('a config routing compaction gets a retired note, not an unknown-operation warning, and routes nothing (AGT-2858 AC4)', () => {
     resetOperationKeyWarnings();
     const llm = {
       providers: { claude: { kind: 'anthropic' as const }, qwen: { kind: 'openai' as const, endpoint: 'http://127.0.0.1:8000/v1', model: 'q' } },
@@ -93,7 +91,9 @@ describe('nothing routes or checks compaction any more (AGT-2854 AC3/AC4)', () =
     const warnings: string[] = [];
     const chosen = selectProviderName(OP_SUMMARY, llm, resolveRegistry(llm), (m) => warnings.push(m));
     expect(chosen).toBe('claude');
-    expect(warnings).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('"compaction" was retired in think 4.0');
+    expect(warnings[0]).not.toMatch(/not a known operation/);
   });
 
   it('think doctor has no compaction backlog check', () => {

@@ -19,8 +19,6 @@ import {
   OP_CURATION,
   OP_SUMMARY,
   OP_DASHBOARD,
-  OP_SUPERSESSION,
-  OP_COMPACTION,
   OP_RETRO_DEDUPE,
   OP_EPISODE,
   OP_TERMINAL_EVENT,
@@ -67,8 +65,6 @@ describe('operation name registry', () => {
       OP_SUMMARY,
       OP_DASHBOARD,
       OP_LONG_TERM,
-      OP_SUPERSESSION,
-      OP_COMPACTION,
     ];
     expect([...ALL_OPERATIONS].sort()).toEqual(exported.sort());
   });
@@ -96,7 +92,7 @@ describe('per-operation provider selection', () => {
     expect(selectProviderName(OP_LONG_TERM, cfg, registry)).toBe('qwen');
     expect(selectProviderName(OP_SUMMARY, cfg, registry)).toBe('claude');
     // Unmapped ops fall to the default rather than erroring.
-    expect(selectProviderName(OP_SUPERSESSION, cfg, registry)).toBe('claude');
+    expect(selectProviderName(OP_DASHBOARD, cfg, registry)).toBe('claude');
   });
 
   it('sends an operation to its mapped provider and NOT to the default', async () => {
@@ -161,6 +157,18 @@ describe('unknown operation keys are surfaced, not swallowed', () => {
     expect(warnings[0]).toMatch(/long-term/);
   });
 
+  it('notes a retired operation (supersession) as retired, not as a typo (AGT-2858)', () => {
+    resetOperationKeyWarnings();
+    const cfg: LlmConfig = { ...TWO_PROVIDERS, operations: { supersession: 'qwen', compaction: 'qwen' } };
+    const warnings: string[] = [];
+    selectProviderName(OP_SUMMARY, cfg, resolveRegistry(cfg), (m) => warnings.push(m));
+    selectProviderName(OP_LONG_TERM, cfg, resolveRegistry(cfg), (m) => warnings.push(m));
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('"supersession" was retired in think 4.0');
+    expect(warnings[1]).toContain('"compaction" was retired in think 4.0');
+    expect(warnings.join('\n')).not.toMatch(/not a known operation/);
+  });
+
   it('does not warn for valid keys', () => {
     resetOperationKeyWarnings();
     const cfg: LlmConfig = { ...TWO_PROVIDERS, operations: { [OP_LONG_TERM]: 'qwen' } };
@@ -214,7 +222,7 @@ describe('legacy cortex.local stays scoped to curation', () => {
     process.env.THINK_LOCAL_ENDPOINT = 'http://127.0.0.1:8000/v1';
     process.env.THINK_LOCAL_MODEL = 'q';
     process.env.THINK_LLM_PROVIDER = 'local';
-    expect(getDefaultLlmClient(OP_SUPERSESSION).name).toBe('anthropic');
+    expect(getDefaultLlmClient(OP_DASHBOARD).name).toBe('anthropic');
     expect(getDefaultLlmClient(OP_SUMMARY).name).toBe('anthropic');
   });
 
