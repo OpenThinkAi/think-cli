@@ -362,6 +362,8 @@ Override the data directory with `$THINK_HOME`.
 
 `think update` installs `@openthink/think@latest` and crosses majors, so a machine on 2.x reaches 3.0 with no extra step.
 
+A machine on a release candidate (for example `4.0.0-rc.1`) follows its channel: `think update` installs the next candidate (`4.0.0-rc.2`) when that is the newest version, and the full release once one is published. A machine on a full release is never moved onto a release candidate; install one by hand with `npm install -g @openthink/think@rc`.
+
 ### Removed, and what to use instead
 
 Each removed flag or command exits non-zero with a one-line pointer to its replacement rather than being quietly ignored or reported as a generic unknown command.
