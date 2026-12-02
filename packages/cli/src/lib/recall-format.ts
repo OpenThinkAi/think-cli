@@ -460,3 +460,20 @@ export function formatRecallResponse(
   if (opts.forAgent && entries.length > 0) parts.push(formatTagLine(query));
   return parts.join('\n\n');
 }
+
+// ---------------------------------------------------------------------------
+// JSON response — AGT-2840
+// ---------------------------------------------------------------------------
+
+/**
+ * The `think recall --json` response (daemon and keyword-search paths alike):
+ * one object carrying the search text with the results.
+ *
+ *   {"search": "<search text>", "results": [<entry>, ...]}
+ *
+ * Each entry keeps the fields it had in the bare array the response used to
+ * be; only the envelope changed (think 4.0, breaking).
+ */
+export function formatRecallJson(query: string, results: readonly unknown[]): string {
+  return JSON.stringify({ search: query, results });
+}

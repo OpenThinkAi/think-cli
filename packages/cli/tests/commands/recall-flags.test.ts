@@ -2,7 +2,7 @@
  * Tests for AGT-319: think recall --full, --json, --limit flags.
  *
  * All tests run against the FTS path (no daemon). Verifies:
- *  1. --json emits valid JSON array to stdout with stable null fields
+ *  1. --json emits one {search, results} object to stdout with stable null fields (AGT-2840)
  *  2. --limit 3 returns at most 3 entries
  *  3. --limit foo exits with a clear error
  *  4. --limit 0 exits with a clear error
@@ -86,7 +86,7 @@ describe('think recall flags (AGT-319)', () => {
     process.exitCode = 0;
   });
 
-  it('--json emits a valid JSON array to stdout', async () => {
+  it('--json emits one object holding the search text and the results (AGT-2840)', async () => {
     insertMemory(CORTEX, { ts: '2026-05-01T00:00:00.000Z', author: 'tester', content: 'json output test memory' });
     closeAllCortexDbs();
 
@@ -95,8 +95,19 @@ describe('think recall flags (AGT-319)', () => {
 
     expect(stdoutWriteSpy).toHaveBeenCalled();
     const written = stdoutWriteSpy.mock.calls.flat().join('');
-    const parsed = JSON.parse(written.trim());
-    expect(Array.isArray(parsed)).toBe(true);
+    const parsed = JSON.parse(written.trim()) as { search: unknown; results: unknown };
+    expect(Object.keys(parsed).sort()).toEqual(['results', 'search']);
+    expect(parsed.search).toBe('json output test');
+    expect(Array.isArray(parsed.results)).toBe(true);
+    expect((parsed.results as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it('--json with no match still carries the search text, with an empty results list', async () => {
+    const prog = makeProgram();
+    await prog.parseAsync(['node', 'think', 'recall', '--json', 'zzz nothing matches this']);
+
+    const written = stdoutWriteSpy.mock.calls.flat().join('');
+    expect(JSON.parse(written.trim())).toEqual({ search: 'zzz nothing matches this', results: [] });
   });
 
   it('--json entries have all required fields with stable null values', async () => {
@@ -110,9 +121,12 @@ describe('think recall flags (AGT-319)', () => {
     await prog.parseAsync(['node', 'think', 'recall', '--json', '--no-embed', 'stable schema']);
 
     const written = stdoutWriteSpy.mock.calls.flat().join('');
-    const parsed = JSON.parse(written.trim()) as Record<string, unknown>[];
+    const parsed = (JSON.parse(written.trim()) as { results: Record<string, unknown>[] }).results;
     expect(parsed.length).toBeGreaterThan(0);
     const entry = parsed[0];
+    expect(Object.keys(entry).sort()).toEqual(
+      ['activity_seq', 'compacted_from', 'content', 'cortex', 'id', 'kind', 'similarity', 'supersedes', 'topics', 'ts'],
+    );
     expect(entry).toHaveProperty('id');
     expect(entry).toHaveProperty('ts');
     expect(entry).toHaveProperty('cortex', CORTEX);
@@ -139,7 +153,7 @@ describe('think recall flags (AGT-319)', () => {
     await prog.parseAsync(['node', 'think', 'recall', '--json', '--limit', '3', 'limit test memory']);
 
     const written = stdoutWriteSpy.mock.calls.flat().join('');
-    const parsed = JSON.parse(written.trim()) as unknown[];
+    const parsed = (JSON.parse(written.trim()) as { results: unknown[] }).results;
     expect(parsed.length).toBeLessThanOrEqual(3);
   });
 
@@ -162,7 +176,7 @@ describe('think recall flags (AGT-319)', () => {
     expect(errOutput).toMatch(/--limit must be a positive integer/);
   });
 
-  it('--json --full emits valid JSON array without error', async () => {
+  it('--json --full emits the JSON object without error', async () => {
     insertMemory(CORTEX, { ts: '2026-05-01T00:00:00.000Z', author: 'tester', content: 'full json compose test' });
     closeAllCortexDbs();
 
@@ -170,8 +184,9 @@ describe('think recall flags (AGT-319)', () => {
     await prog.parseAsync(['node', 'think', 'recall', '--json', '--full', 'full json compose']);
 
     const written = stdoutWriteSpy.mock.calls.flat().join('');
-    const parsed = JSON.parse(written.trim());
-    expect(Array.isArray(parsed)).toBe(true);
+    const parsed = JSON.parse(written.trim()) as { search: string; results: unknown };
+    expect(parsed.search).toBe('full json compose');
+    expect(Array.isArray(parsed.results)).toBe(true);
   });
 
   it('--full returns both raw and compacted entries in FTS mode', async () => {
@@ -200,7 +215,7 @@ describe('think recall flags (AGT-319)', () => {
     await prog.parseAsync(['node', 'think', 'recall', '--json', '--full', '--no-embed', 'compaction full test']);
 
     const written = stdoutWriteSpy.mock.calls.flat().join('');
-    const parsed = JSON.parse(written.trim()) as Record<string, unknown>[];
+    const parsed = (JSON.parse(written.trim()) as { results: Record<string, unknown>[] }).results;
     // FTS mode does not apply the compaction filter (that is a daemon/vector path concern per AGT-305).
     // Both raw and compacted entries should appear in --full mode.
     expect(parsed.length).toBeGreaterThanOrEqual(2);
@@ -277,8 +292,8 @@ describe('think recall flags (AGT-319)', () => {
 
     const written = stdoutWriteSpy.mock.calls.flat().join('');
     // JSON path outputs to stdout.write; should be parseable JSON with no tag wrapper.
-    const parsed = JSON.parse(written.trim());
-    expect(Array.isArray(parsed)).toBe(true);
+    const parsed = JSON.parse(written.trim()) as { results: unknown };
+    expect(Array.isArray(parsed.results)).toBe(true);
     // The raw JSON string should not contain recall-result tags.
     expect(written).not.toContain('<recall-result');
   });

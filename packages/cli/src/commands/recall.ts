@@ -13,7 +13,7 @@ import type { LongTermEventRow } from '../db/long-term-queries.js';
 import { closeCortexDb } from '../db/engrams.js';
 import type { RecallScope } from '../daemon/recall.js';
 import { NOTE_FTS_FALLBACK, NOTE_FTS_EXPLICIT, validateKind, validateSince, applyProvenanceFilters, deriveProvenance, validateSourceSelector, applyTrustTierFilters, deriveTrustTier, validateTrustTierValue, emitQuarantineDropNotice } from '../daemon/recall.js';
-import { formatRecallResponse, cortexSet, DEFAULT_RECALL_LIMIT } from '../lib/recall-format.js';
+import { formatRecallResponse, formatRecallJson, cortexSet, DEFAULT_RECALL_LIMIT } from '../lib/recall-format.js';
 import { detectWorkingContext, normalizeContext } from '../lib/working-context.js';
 
 export function printDecisions(m: MemoryRow): void {
@@ -227,7 +227,7 @@ export const recallCommand = new Command('recall')
   .option('--days <n>', 'Days of memories to include (only with --all)', '14')
   .option('--limit <n>', 'Max results to return (default: 8)', String(DEFAULT_RECALL_LIMIT))
   .option('--full', 'Return all entries including superseded and compacted-raw; lifts 200-char truncation')
-  .option('--json', 'Emit results as a JSON array (one object per entry; FTS path only); incompatible with --all')
+  .option('--json', 'Emit one JSON object: {"search": "<search text>", "results": [one object per entry]}; incompatible with --all')
   .option('--include-superseded', 'Include superseded entries but still hide compacted-raw memories')
   .option('--kind <kind>', 'Filter by entry kind: memory, retro, or event')
   .option('--topic <topic>', 'Filter by topic — case-insensitive exact match on the entry topics array')
@@ -365,6 +365,11 @@ Agent consumers:
                      to 'less' or a script that expects plain text).
 
   --json ignores --for-agent: JSON output is already a self-delimited envelope.
+
+JSON shape (think 4.0, AGT-2840; breaking):
+  --json prints one object: {"search": "<search text>", "results": [...]}.
+  Each result carries the same fields the bare array carried before 4.0.
+  An empty match prints {"search": "...", "results": []}.
 
 Response shape (AGT-2839):
   The response starts with the search text ("search: ...") and every entry
@@ -560,7 +565,7 @@ Response shape (AGT-2839):
             delete out['fts_fallback'];
             return out;
           });
-          process.stdout.write(JSON.stringify(jsonEntries) + '\n');
+          process.stdout.write(formatRecallJson(query, jsonEntries) + '\n');
           closeCortexDb(cortex);
           return;
         }
@@ -639,7 +644,7 @@ Response shape (AGT-2839):
         similarity: null,
         activity_seq: null,
       }));
-      process.stdout.write(JSON.stringify(jsonEntries) + '\n');
+      process.stdout.write(formatRecallJson(query, jsonEntries) + '\n');
       closeCortexDb(cortex);
       return;
     }
