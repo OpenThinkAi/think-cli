@@ -11,7 +11,7 @@
  *
  * WARN, NOT FAIL, WHEN A FALLBACK IS CONFIGURED. Pointing an operation at a
  * local server that is only sometimes up is a legitimate setup (the work Mac
- * runs compaction against a local model that is often down), and
+ * runs an operation against a local model that is often down), and
  * `cortex.llm.fallback` is precisely the user saying "I know, go elsewhere".
  * Failing that machine's `think doctor` would train people to ignore the exit
  * code. Without a fallback there is nowhere for the work to go, so it fails.
@@ -168,7 +168,7 @@ function safe(text: string): string {
   return sanitizeForLog(text).slice(0, 80);
 }
 
-/** `Models: compaction, supersession → sonnet (claude-sonnet-5-5); … → claude (claude-haiku-4-5, built-in).` */
+/** `Models: long-term, supersession → sonnet (claude-sonnet-5-5); … → claude (claude-haiku-4-5, built-in).` */
 export function describeTargets(targets: OperationTarget[]): string {
   const groups = new Map<string, ModelledOperation[]>();
   for (const t of targets) {

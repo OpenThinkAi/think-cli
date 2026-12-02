@@ -19,7 +19,6 @@ import {
   OP_CURATION,
   OP_SUMMARY,
   OP_DASHBOARD,
-  OP_COMPACTION,
   OP_SUPERSESSION,
   OP_RETRO_DEDUPE,
   OP_EPISODE,
@@ -67,7 +66,6 @@ describe('operation name registry', () => {
       OP_SUMMARY,
       OP_DASHBOARD,
       OP_LONG_TERM,
-      OP_COMPACTION,
       OP_SUPERSESSION,
     ];
     expect([...ALL_OPERATIONS].sort()).toEqual(exported.sort());
@@ -90,10 +88,10 @@ describe('per-operation provider selection', () => {
   it('routes each operation independently', () => {
     const cfg: LlmConfig = {
       ...TWO_PROVIDERS,
-      operations: { [OP_CURATION]: 'qwen', [OP_COMPACTION]: 'qwen', [OP_SUMMARY]: 'claude' },
+      operations: { [OP_CURATION]: 'qwen', [OP_LONG_TERM]: 'qwen', [OP_SUMMARY]: 'claude' },
     };
     expect(selectProviderName(OP_CURATION, cfg, registry)).toBe('qwen');
-    expect(selectProviderName(OP_COMPACTION, cfg, registry)).toBe('qwen');
+    expect(selectProviderName(OP_LONG_TERM, cfg, registry)).toBe('qwen');
     expect(selectProviderName(OP_SUMMARY, cfg, registry)).toBe('claude');
     // Unmapped ops fall to the default rather than erroring.
     expect(selectProviderName(OP_SUPERSESSION, cfg, registry)).toBe('claude');
@@ -119,9 +117,9 @@ describe('per-operation provider selection', () => {
 
   it('carries strictSchema and cacheSystem through to the selected provider', async () => {
     const qwen = recorder('qwen');
-    const cfg: LlmConfig = { ...TWO_PROVIDERS, operations: { [OP_COMPACTION]: 'qwen' } };
+    const cfg: LlmConfig = { ...TWO_PROVIDERS, operations: { [OP_SUPERSESSION]: 'qwen' } };
     const client = new RegistryLlmClient({
-      operation: OP_COMPACTION,
+      operation: OP_SUPERSESSION,
       registry: resolveRegistry(cfg),
       llm: cfg,
       clientFor: () => qwen,
@@ -214,7 +212,7 @@ describe('legacy cortex.local stays scoped to curation', () => {
     process.env.THINK_LOCAL_ENDPOINT = 'http://127.0.0.1:8000/v1';
     process.env.THINK_LOCAL_MODEL = 'q';
     process.env.THINK_LLM_PROVIDER = 'local';
-    expect(getDefaultLlmClient(OP_COMPACTION).name).toBe('anthropic');
+    expect(getDefaultLlmClient(OP_SUPERSESSION).name).toBe('anthropic');
     expect(getDefaultLlmClient(OP_SUMMARY).name).toBe('anthropic');
   });
 

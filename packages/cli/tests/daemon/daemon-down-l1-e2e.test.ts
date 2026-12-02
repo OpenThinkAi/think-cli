@@ -132,24 +132,10 @@ describe.skipIf(process.platform === 'win32')(
       expect(
         (db.prepare('SELECT COUNT(*) as n FROM memories').get() as { n: number }).n,
       ).toBe(0);
-      // A row a stopped 3.x daemon left mid-compaction. Starting used to
-      // re-queue it; now the status is cleared and nothing is queued (AGT-2853).
-      db.prepare(
-        `INSERT INTO memories (id, ts, author, content, source_ids, created_at, sync_version, kind, compaction_status)
-         VALUES ('stuck-running', '2026-01-01T00:00:00.000Z', 'e2e-author', 'left running', '[]',
-                 '2026-01-01T00:00:00.000Z', 1, 'memory', 'running')`,
-      ).run();
       closeAllCortexDbs();
 
       // ── 2. daemon start ──────────────────────────────────────────────────
       connectSpy.mockRestore();
-
-      // Keep the compaction worker off the LLM should anything reach it. Nothing
-      // should: neither indexing an offline memory nor starting the daemon
-      // queues anything for compaction (AGT-2853).
-      const { compactionQueue } = await import('../../src/daemon/compaction/queue.js');
-      compactionQueue._setPipelineForTest(async () => {});
-      const enqueueSpy = vi.spyOn(compactionQueue, 'enqueue');
 
       const { runDaemon } = await import('../../src/daemon/index.js');
       const socketPath = join(thinkHome, 'daemon.sock');
@@ -171,16 +157,8 @@ describe.skipIf(process.platform === 'win32')(
         // connect at all is already looking at an indexed L2.
         expect(logLines.join('')).toContain('outbox-index: indexed 3');
 
-        // Nothing was queued for compaction: not the offline memory, not the
-        // row left running, and no start-up scan.
-        expect(enqueueSpy).not.toHaveBeenCalled();
-        expect(compactionQueue.getDepth(CORTEX)).toBe(0);
-        expect(logLines.join('')).toContain('nothing re-queued');
+        // A retired compaction setting is noted once, not acted on.
         expect(logLines.join('')).toContain('compaction.designated no longer does anything');
-        const stuck = getCortexDb(CORTEX)
-          .prepare("SELECT compaction_status FROM memories WHERE id = 'stuck-running'")
-          .get() as { compaction_status: string | null };
-        expect(stuck.compaction_status).toBeNull();
 
         // ── 3. recall over the live daemon socket ──────────────────────────
         const client = await daemonClient.connectDaemon();
@@ -203,7 +181,6 @@ describe.skipIf(process.platform === 'win32')(
       } finally {
         process.emit('SIGTERM');
         await daemonPromise.catch(() => {});
-        compactionQueue._setPipelineForTest(undefined);
       }
     }, 30_000);
   },

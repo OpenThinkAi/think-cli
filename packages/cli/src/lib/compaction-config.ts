@@ -1,7 +1,9 @@
 /**
  * Compaction settings (think-cli#121, #133).
  *
- * `compaction.supersedes` is live: it governs every compaction run by hand.
+ * Compaction itself was removed in think 4.0 (AGT-2854), so none of these
+ * settings does anything any more. `compaction.supersedes` is still parsed
+ * and shown by `think team show` until AGT-2858 retires it with a note.
  *
  * The backfill settings — `startupBackfill`, `startupBackfillCap`,
  * `designated`, `designatedIntervalMinutes` — no longer do anything: the

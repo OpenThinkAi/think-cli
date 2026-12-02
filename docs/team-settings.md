@@ -39,7 +39,7 @@ JSON, at most 32 KiB.
   "llm": {
     "default": { "kind": "anthropic", "model": "claude-sonnet-4-6" },
     "operations": {
-      "compaction": { "kind": "openai", "model": "qwen3" },
+      "summary": { "kind": "openai", "model": "qwen3" },
       "supersession": { "kind": "openai", "model": "qwen3" }
     },
     "fallback": "skip"
@@ -57,7 +57,7 @@ JSON, at most 32 KiB.
 | `llm.operations.<operation>` | a provider selector | Default for `cortex.llm.operations.<operation>`. Operation names are the ones in [Choosing which model runs what](../README.md#choosing-which-model-runs-what). |
 | `llm.fallback` | `"skip"` or a provider selector | Default for `cortex.llm.fallback`. |
 | `compaction.startupBackfill` | `"own"`, `"all"` or `"off"` | Default for `compaction.startupBackfill`, which no longer does anything: the daemon picks nothing up for compaction at start. Still accepted, so an existing document is not refused. |
-| `compaction.supersedes` | `"apply"`, `"hold"` or `"off"` | Default for `compaction.supersedes`: whether a compaction hides the entries it replaces. |
+| `compaction.supersedes` | `"apply"`, `"hold"` or `"off"` | Default for `compaction.supersedes`, which no longer does anything: think 4.0 removed compaction. Still accepted, so an existing document is not refused. |
 | `addendum` | Markdown, at most 4,000 characters, no HTML comments | Agent guidance. Written to files only after per-machine acceptance; see [The addendum](#the-addendum). |
 
 A **provider selector** is `{ "kind": "openai" | "anthropic", "model": "<model id>" }`. It does not define a provider. It picks one this machine already has in its own `cortex.llm.providers`: the one with that kind and model. `model` may be left out when the machine has exactly one provider of that kind.

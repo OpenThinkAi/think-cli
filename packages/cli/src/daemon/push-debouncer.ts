@@ -64,8 +64,7 @@ export const _pushMetrics: PushDebouncerMetrics = {
 
 /**
  * Returns a snapshot of process-lifetime push-debouncer metrics. Counters
- * reset on daemon restart. Mirrors the `compactionQueue.getStats()` pattern
- * (see `daemon/compaction/queue.ts`).
+ * reset on daemon restart.
  */
 export function getPushDebouncerMetrics(): PushDebouncerMetrics {
   return { ..._pushMetrics };

@@ -21,9 +21,8 @@
  *    process.on('exit') provides last-ditch cleanup for unexpected exits.
  *  - AGT-286: sync RPC method writes to L1 and L2.
  *
- * The daemon picks up nothing for compaction: not at start, not on a timer
- * (think 4.0, AGT-2853). The compaction worker only runs entries a person
- * asks for by hand (`think compaction retry` / `think compaction backfill`).
+ * There is no compaction: think 4.0 removed the worker, its queue and the
+ * `compaction_*` methods (AGT-2853, AGT-2854).
  */
 
 import fs from 'node:fs';
@@ -44,13 +43,7 @@ import { handleAbout } from './about-handler.js';
 import { handleDeleteBatches, handleDeleteBulk, handleDeleteRestore } from './delete-bulk-handler.js';
 import { handleRetroMigrate } from './retro-migrate-handler.js';
 import { handleStatus } from './status.js';
-import { compactionQueue, resetInterruptedCompactions } from './compaction/queue.js';
-import { resolveSupersedesMode, retiredBackfillKeysSet } from '../lib/compaction-config.js';
-import {
-  handleCompactionBackfillPlan,
-  handleCompactionRetry,
-  handleCompactionRunOne,
-} from './compaction/handlers.js';
+import { retiredBackfillKeysSet } from '../lib/compaction-config.js';
 import { pushDebouncer } from './push-debouncer.js';
 import { indexPendingOutboxEntries } from './outbox-index.js';
 import { migrateStrandedEngrams } from '../lib/engram-migration.js';
@@ -403,8 +396,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   // Team settings (think-cli#123) — refresh the applied snapshot from the
   // active cortex's team document, if this machine trusted it. Reads local
   // state only (the remote-tracking ref as last fetched; no network), and is
-  // never fatal. Done before the compaction scan below so the startup-backfill
-  // mode it reads is the current one.
+  // never fatal.
   // ---------------------------------------------------------------------------
   try {
     const team = runTeamApply({ channel: 'daemon' });
@@ -523,16 +515,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   }
 
   // ---------------------------------------------------------------------------
-  // Compaction worker (AGT-299)
-  //
-  // Start the serial worker loop so an entry a person asks for by hand
-  // (`think compaction retry` / `think compaction backfill`) still runs. Nothing is enqueued
-  // automatically: no write, no start-up scan, no timer (AGT-2853).
-  // ---------------------------------------------------------------------------
-
-  compactionQueue.start();
-
-  // ---------------------------------------------------------------------------
   // L1 outbox replay on boot
   //
   // handleSync inserts L2 row + `l1_outbox` row transactionally; the
@@ -590,34 +572,16 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       const msg = backfillErr instanceof Error ? backfillErr.message : String(backfillErr);
       writeLine(`activity_seq backfill for cortex '${activeCortex}' failed (continuing without backfill): ${msg}`);
     }
-    // Clear the compaction statuses a previous daemon left behind
-    // (think-cli#120) so nothing reads as queued or running for good. Nothing
-    // is re-queued and nothing is scanned for: the daemon no longer picks up
-    // entries for compaction at start or on a timer (AGT-2853).
-    const reset = resetInterruptedCompactions(activeCortex);
-    const cleared = reset.running + reset.deferred + reset.queued;
-    if (cleared > 0) {
-      writeLine(
-        `startup: cleared stale compaction status on ${cleared} entries in cortex ` +
-        `'${sanitizeForLog(activeCortex)}'; nothing re-queued. ` +
-        'Compact them by hand with: think compaction backfill',
-      );
-    }
   }
 
-  // A bad `compaction.supersedes` (still live for hand-run compaction) is
-  // reported once, with what is used instead (think-cli#133). The backfill
-  // settings no longer do anything (AGT-2853); say so when one is set rather
-  // than let it turn off silently.
+  // The backfill settings no longer do anything (AGT-2853); say so when one
+  // is set rather than let it turn off silently. Compaction itself was
+  // removed in think 4.0 (AGT-2854).
   try {
     const compactionConfig = getConfig().compaction;
-    for (const problem of resolveSupersedesMode(compactionConfig).problems) {
-      writeLine(`[ERROR] config: ${problem}`);
-    }
     for (const key of retiredBackfillKeysSet(compactionConfig)) {
       writeLine(
-        `config: compaction.${key} no longer does anything (think 4.0); ` +
-        'the daemon compacts nothing by itself. Compact by hand with: think compaction backfill',
+        `config: compaction.${key} no longer does anything; compaction was removed in think 4.0`,
       );
     }
   } catch {
@@ -818,9 +782,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     ['forget', handleForget],
     ['tag', handleTag],
     ['about', handleAbout],
-    ['compaction_retry', handleCompactionRetry],
-    ['compaction_backfill_plan', handleCompactionBackfillPlan],
-    ['compaction_run_one', handleCompactionRunOne],
     ['retro_migrate', handleRetroMigrate],
     ['status', handleStatus],
   ]);

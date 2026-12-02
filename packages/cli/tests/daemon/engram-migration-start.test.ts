@@ -100,9 +100,6 @@ describe.skipIf(process.platform === 'win32')(
     it('migrates before pruning and before the bind, and the entries are recallable', async () => {
       await seedStrandedRows();
 
-      const { compactionQueue } = await import('../../src/daemon/compaction/queue.js');
-      compactionQueue._setPipelineForTest(async () => {});
-
       const daemonClient = await import('../../src/lib/daemon-client.js');
       const { runDaemon } = await import('../../src/daemon/index.js');
       const socketPath = join(thinkHome, 'daemon.sock');
@@ -157,7 +154,6 @@ describe.skipIf(process.platform === 'win32')(
       } finally {
         process.emit('SIGTERM');
         await daemonPromise.catch(() => {});
-        compactionQueue._setPipelineForTest(undefined);
       }
 
       // ── the expired rows survived to be migrated, and only then become

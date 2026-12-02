@@ -7,9 +7,7 @@
  *
  *   - `think serve` terminal-event curation (`THINK_CURATION_GLOSSARY`).
  *     Read once at boot; a set-but-unreadable path stops the proxy at boot.
- *   - write-time compaction in the daemon, whose own loader
- *     (`daemon/compaction/glossary.ts`) reads the file with `loadGlossaryFile`.
- *     This module calls nothing in compaction.
+ *   Compaction used it too, until think 4.0 removed compaction (AGT-2854).
  *
  * Only the entries whose TERM appears in the text being curated are sent
  * (whole-word, case-sensitive), so the prompt does not grow with the file.
