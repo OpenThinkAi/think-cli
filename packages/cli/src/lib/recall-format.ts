@@ -469,7 +469,9 @@ function formatTagLine(query: string, via: RecallResponseVia): string {
   if (via === 'mcp') {
     return `tag the memories that had real value: call think_tag with search ${quoteFor(query, via)} and their ids`;
   }
-  return `tag the memories that had real value: think tag ${quoteSearchText(query)} <id>...`;
+  // A search that starts with a dash reads as an option without the separator.
+  const separator = query.startsWith('-') ? '-- ' : '';
+  return `tag the memories that had real value: think tag ${separator}${quoteSearchText(query)} <id>...`;
 }
 
 /**
