@@ -300,19 +300,31 @@ export const updateCommand = new Command('update')
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const stderr = String((err as { stderr?: unknown } | null)?.stderr ?? '');
+      // npm's own error code (ENOTEMPTY, ETIMEDOUT, EACCES…) is the most
+      // useful single line of its output; show it when there is one.
+      const npmCode = `${stderr}\n${message}`.match(/npm (?:ERR!|error) code ([A-Z0-9_]+)/)?.[1];
       // A failed install can still have removed the old copy, which leaves
       // no `think` at all. Check, so that case is said out loud.
       const left = getInstalledVersion();
-      const lines = [chalk.red('✗') + ' Update failed: npm install did not complete.'];
+      const lines = [
+        chalk.red('✗') + ` Update failed: npm install did not complete${npmCode ? ` (${npmCode})` : ''}.`,
+      ];
       if (!left) {
-        lines.push(chalk.red('✗') + ' think is no longer installed: the failed install removed the previous copy.');
+        lines.push(
+          chalk.red('✗') +
+            (before
+              ? ' think is no longer installed: the failed install removed the previous copy.'
+              : ' think is not installed globally.'),
+        );
       } else if (left !== before) {
         lines.push(chalk.yellow('⚠') + ` The install was left part-way: @openthink/think@${left} is on disk.`);
       }
-      failUpdate(lines);
-      if (message.includes('EACCES')) {
-        console.error(chalk.dim('  You may need to run with sudo or fix npm permissions.'));
+      // Read before the recovery command: rerunning it as-is hits EACCES again.
+      if (message.includes('EACCES') || stderr.includes('EACCES')) {
+        lines.push(chalk.dim('  You may need to run with sudo or fix npm permissions.'));
       }
+      failUpdate(lines);
       return;
     }
 

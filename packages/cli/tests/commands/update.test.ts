@@ -802,9 +802,33 @@ describe.skipIf(process.platform === 'win32')('think update — install verifica
     await runUpdate();
 
     const err = errors.join('\n');
-    expect(err).toContain('Update failed: npm install did not complete');
+    expect(err).toContain('Update failed: npm install did not complete (ENOTEMPTY)');
     expect(err).toContain('think is no longer installed');
     expect(err).toContain(RECOVERY);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('a permissions failure puts the sudo hint before the recovery command', async () => {
+    install('2.6.0');
+    mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
+      const a = args ?? [];
+      if (a[0] === 'root' && a[1] === '-g') return npmRoot;
+      if (a[0] === 'view') return '2.6.1';
+      if (a[0] === 'install') {
+        throw Object.assign(new Error('Command failed: npm install -g'), {
+          stderr: 'npm error code EACCES\nnpm error syscall rename',
+        });
+      }
+      throw new Error(`unexpected execFileSync call: npm ${a.join(' ')}`);
+    });
+
+    await runUpdate();
+
+    const hint = errors.findIndex((l) => l.includes('fix npm permissions'));
+    const recovery = errors.findIndex((l) => l.includes(RECOVERY));
+    expect(errors.join('\n')).toContain('(EACCES)');
+    expect(hint).toBeGreaterThanOrEqual(0);
+    expect(hint).toBeLessThan(recovery);
     expect(process.exitCode).toBe(1);
   });
 
