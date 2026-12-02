@@ -34,7 +34,7 @@ function removedCommand(name: string, message: string): Command {
 
 export const curateCommand = removedCommand(
   'curate',
-  'think curate has been removed; `think curate-retros` is a different command and still exists',
+  'think curate has been removed; use `think recall` or `think memory` instead',
 );
 
 export const monitorCommand = removedCommand(
@@ -101,4 +101,17 @@ export const briefCommand = removedCommand(
 export const retroUsageCommand = removedCommand(
   'retro-usage',
   'think retro-usage was removed in 4.0; retros are ordinary memories and recall records no retro statistics',
+);
+
+// think 4.0 (AGT-2861): retros are ordinary memories now (AGT-2860), so the
+// passes that merged, promoted and relegated them, and the move that folded
+// per-repo cortices into a home cortex, have nothing left to work on.
+export const curateRetrosCommand = removedCommand(
+  'curate-retros',
+  'think curate-retros was removed in 4.0; retros are ordinary memories now, so there is nothing to curate',
+);
+
+export const retroMigrateCommand = removedCommand(
+  'retro-migrate',
+  'think retro-migrate was removed in 4.0; retros are ordinary memories now, so there is nothing to migrate',
 );

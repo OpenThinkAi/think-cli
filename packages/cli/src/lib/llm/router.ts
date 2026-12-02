@@ -74,14 +74,14 @@ export const OP_CURATION = 'curation';
 export const OP_EVENT_DETECTION = 'event-detection';
 export const OP_EPISODE = 'episode';
 export const OP_TERMINAL_EVENT = 'terminal-event';
-export const OP_RETRO_DEDUPE = 'retro-dedupe';
 export const OP_SUMMARY = 'summary';
 export const OP_DASHBOARD = 'dashboard';
 export const OP_LONG_TERM = 'long-term';
 
 /**
  * Every operation name, for validation and `think config` help output. The
- * operations think 4.0 retired (`compaction`, `supersession`) are not here:
+ * operations think 4.0 retired (`compaction`, `supersession`,
+ * `retro-dedupe`) are not here:
  * they are in RETIRED_OPERATIONS (lib/retired-settings.ts), which accepts
  * them with a "retired" note.
  */
@@ -90,7 +90,6 @@ export const ALL_OPERATIONS = [
   OP_EVENT_DETECTION,
   OP_EPISODE,
   OP_TERMINAL_EVENT,
-  OP_RETRO_DEDUPE,
   OP_SUMMARY,
   OP_DASHBOARD,
   OP_LONG_TERM,
@@ -104,7 +103,6 @@ export const ALL_OPERATIONS = [
  */
 export const OPERATION_DEFAULT_MODELS = {
   [OP_TERMINAL_EVENT]: 'claude-sonnet-4-6',
-  [OP_RETRO_DEDUPE]: 'claude-haiku-4-5',
   [OP_SUMMARY]: 'claude-haiku-4-5',
   [OP_DASHBOARD]: 'claude-haiku-4-5',
   [OP_LONG_TERM]: 'claude-sonnet-4-6',

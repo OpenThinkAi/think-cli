@@ -25,9 +25,7 @@ import { longTermCommand } from './commands/long-term.js';
 import { serveCommand } from './commands/serve.js';
 import { subscribeCommand } from './commands/subscribe.js';
 import { retroCommand } from './commands/retro.js';
-import { retroMigrateCommand } from './commands/retro-migrate.js';
 import { eventCommand } from './commands/event.js';
-import { curateRetrosCommand } from './commands/curate-retros.js';
 import { daemonCommand } from './commands/daemon.js';
 import { reindexCommand } from './commands/reindex.js';
 import { hookCommand } from './commands/hook.js';
@@ -36,7 +34,7 @@ import { dashboardCommand } from './commands/dashboard.js';
 import { doctorCommand } from './commands/doctor.js';
 import { teamCommand } from './commands/team.js';
 import { refreshBlocksInternalCommand } from './commands/refresh-blocks-internal.js';
-import { curateCommand, monitorCommand, curatorCommand, migrateDataCommand, logCommand, compactionCommand, supersessionCommand, expandCommand, briefCommand, retroUsageCommand } from './commands/removed-commands.js';
+import { curateCommand, monitorCommand, curatorCommand, migrateDataCommand, logCommand, compactionCommand, supersessionCommand, expandCommand, briefCommand, retroUsageCommand, curateRetrosCommand, retroMigrateCommand } from './commands/removed-commands.js';
 import { reportPendingHeal } from './lib/heal-summary.js';
 
 /**
@@ -81,9 +79,7 @@ export function buildProgram(): Command {
   program.addCommand(serveCommand);
   program.addCommand(subscribeCommand);
   program.addCommand(retroCommand);
-  program.addCommand(retroMigrateCommand);
   program.addCommand(eventCommand);
-  program.addCommand(curateRetrosCommand);
   program.addCommand(daemonCommand);
   program.addCommand(reindexCommand);
   program.addCommand(pastRecallsCommand);
@@ -111,6 +107,8 @@ export function buildProgram(): Command {
   program.addCommand(expandCommand, { hidden: true });
   program.addCommand(briefCommand, { hidden: true });
   program.addCommand(retroUsageCommand, { hidden: true });
+  program.addCommand(curateRetrosCommand, { hidden: true });
+  program.addCommand(retroMigrateCommand, { hidden: true });
 
   // AGT-1307 — the first interactive command after a self-heal prints its
   // one-time summary. Runs before every command's own action; see

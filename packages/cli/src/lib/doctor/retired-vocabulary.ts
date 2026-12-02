@@ -66,10 +66,10 @@ export const RETIRED_VOCABULARY_TERMS: RetiredVocabularyTerm[] = [
   },
   {
     term: 'think curate',
-    // Excludes `think curate-retros`, which is still live (retro curation
-    // never touched engrams and stays).
+    // Excludes `think curate-retros`, a different command (removed in 4.0
+    // with retros, but it never touched engrams, so it is not this term).
     pattern: /think curate\b(?!-retros)/g,
-    replacement: 'removed (retro curation is `think curate-retros`)',
+    replacement: 'removed — use `think recall` or `think memory`',
   },
   {
     term: 'think log',

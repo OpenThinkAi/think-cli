@@ -102,12 +102,10 @@ describe('removed commands print a one-line removal pointer, in-process (AGT-132
   // wrote local entries rather than engrams: it is the retired pre-cortex
   // write command.
   const cases: Array<{ label: string; cmd: Command; args: string[]; needles: string[] }> = [
-    // `curate` must explicitly name `curate-retros` as a different, surviving
-    // command (AC1) — the confusable case the ticket calls out by name. Args
-    // include a removed-flag muscle-memory invocation so the stub proves it
+    // Args include a removed-flag muscle-memory invocation so the stub proves it
     // swallows unknown options/args rather than tripping commander's own
     // "unknown option" error first.
-    { label: 'think curate', cmd: curateCommand, args: ['curate', '--episode', 'foo'], needles: ['removed', 'curate-retros'] },
+    { label: 'think curate', cmd: curateCommand, args: ['curate', '--episode', 'foo'], needles: ['removed', 'think recall', 'think memory'] },
     { label: 'think monitor', cmd: monitorCommand, args: ['monitor'], needles: ['removed', 'think recall', 'think memory'] },
     { label: 'think curator', cmd: curatorCommand, args: ['curator', 'show'], needles: ['removed', 'nothing to run'] },
     { label: 'think migrate-data', cmd: migrateDataCommand, args: ['migrate-data'], needles: ['removed', 'migrate-engrams'] },
@@ -140,7 +138,7 @@ describe.skipIf(!existsSync(DIST_INDEX))('removed commands vs. a real unknown co
 
   it('think --help lists none of the removed commands', () => {
     const { stdout } = runCli(['--help']);
-    // Anchored to the command column so `curate-retros` (which stays) and the
+    // Anchored to the command column so `curate-retros` and the
     // word "curate" inside a description cannot satisfy the assertion.
     for (const cmd of ['curate', 'monitor', 'curator', 'migrate-data', 'log']) {
       expect(stdout).not.toMatch(new RegExp(`^\\s+${cmd}(\\s|$)`, 'm'));
@@ -154,11 +152,10 @@ describe.skipIf(!existsSync(DIST_INDEX))('removed commands vs. a real unknown co
     }
   });
 
-  it('retro curation and the engram migration survive (AC4 / AC5)', () => {
-    // The two commands most easily deleted by accident alongside the tier:
-    // `curate-retros` never touched engrams, and `migrate-engrams` is the
-    // AGT-1302 rescue that has to outlive the tier it drains.
-    expect(runCli(['curate-retros', '--help']).status).toBe(0);
+  it('the engram migration survives (AC5)', () => {
+    // `migrate-engrams` is the AGT-1302 rescue that has to outlive the tier
+    // it drains. (`curate-retros` was also pinned here until think 4.0
+    // removed it with retros, AGT-2861.)
     expect(runCli(['migrate-engrams', '--help']).status).toBe(0);
   });
 });

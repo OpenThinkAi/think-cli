@@ -18,8 +18,8 @@
  *                       (the daemon-unreachable note still goes to stderr)
  *
  * v2 `think retro add` and `think retro recall` subcommands are removed
- * per AGT-294 AC #5 (clean break). The v2 retro-curator (`think curate-retros`)
- * may coexist but is not invoked by this path (AC #6).
+ * per AGT-294 AC #5 (clean break). The retro curator was removed in think 4.0
+ * (AGT-2861).
  *
  * Mirror of the `think sync` pattern in commands/log.ts (AGT-293).
  */

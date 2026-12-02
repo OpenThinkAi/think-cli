@@ -93,7 +93,7 @@ describe('checkRetiredVocabulary (AGT-1309)', () => {
     expect(hitLines).toHaveLength(1);
   });
 
-  it('AC1: does not match `think curate-retros`, which is still live', () => {
+  it('AC1: does not match `think curate-retros`, a different command', () => {
     const claudeMd = join(homeDir, 'CLAUDE.md');
     writeFileSync(claudeMd, 'run think curate-retros --cortex foo weekly\n', 'utf-8');
 

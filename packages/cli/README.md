@@ -28,7 +28,7 @@ npm install -g @openthink/think
 
 **Coming from 0.6.x?** Your existing store is read as-is — the first daemon launch reindexes it into the vector index (one-time, typically under a minute on a real-size corpus). See [Upgrading to 3.0](#upgrading-to-30) for what this release removed and what it repairs for you.
 
-> **Claude subscription.** think's LLM work — summaries, the dashboard, retro curation — defaults to Anthropic through the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), distributed under Anthropic's commercial terms, so a subscription is needed out of the box. Point those operations at your own model instead and nothing calls Anthropic — see [Choosing which model runs what](#choosing-which-model-runs-what). Recording and recall never call an LLM at all.
+> **Claude subscription.** think's LLM work — summaries, the dashboard, the long-term digest — defaults to Anthropic through the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), distributed under Anthropic's commercial terms, so a subscription is needed out of the box. Point those operations at your own model instead and nothing calls Anthropic — see [Choosing which model runs what](#choosing-which-model-runs-what). Recording and recall never call an LLM at all.
 
 ## The contract
 
@@ -58,8 +58,6 @@ think doctor                                          # what's broken on this ma
 ```
 
 The daemon starts itself on the first CLI call and stays resident. `think daemon start|stop|status` is there when you want to drive it by hand.
-
-Retros get one maintenance pass the others don't need: `think curate-retros` dedupes, promotes and relegates them, and never deletes. The daemon runs it on a schedule — run it yourself (`--dry-run` to preview) when you want the pass now.
 
 ### When the daemon is down
 
@@ -173,7 +171,7 @@ think init --yes --recall cli              # no hook, no MCP server: agents run 
 
 There is one template. think records every file it wrote a block into, so `think update` can refresh all of them and `think doctor` can enumerate them.
 
-Retros were retired in 4.0. Retros already stored became ordinary memories, and recall returns them as memories; a retro a teammate on 3.x writes is stored as a memory when it is pulled. `think retro "<text>"` is kept so instructions already in repos keep working: it writes a memory, text exactly as written, tagged `repo:<context>` with the git repo it runs in (or `--context <name>`), with no length floor and no near-duplicate check. `think init --retro` writes nothing and says so, and `think update` removes the retro block earlier versions wrote into a repo's `CLAUDE.md` or `AGENTS.md`, leaving the text around it as it was.
+Retros were retired in 4.0. Retros already stored became ordinary memories, and recall returns them as memories; a retro a teammate on 3.x writes is stored as a memory when it is pulled. `think retro "<text>"` is kept so instructions already in repos keep working: it writes a memory, text exactly as written, tagged `repo:<context>` with the git repo it runs in (or `--context <name>`), with no length floor and no near-duplicate check. `think init --retro` writes nothing and says so, and `think update` removes the retro block earlier versions wrote into a repo's `CLAUDE.md` or `AGENTS.md`, leaving the text around it as it was. Retro curation went with retros: the daemon no longer merges, promotes or relegates them on a schedule, and `think curate-retros` and `think retro-migrate` (which folded per-repo cortices into a home cortex) now only say they were removed in 4.0 and exit non-zero. Their settings, `cortex.curationIntervalHours`, `cortex.retroRelegateAfterRuns` and `cortex.retroValueSignal`, are accepted with a one-line note that they were retired, like the other retired keys.
 
 The block opens with one paragraph on recall. Every version of it says to run `think recall "<topic>"` at the start of a session and before anything significant; what it adds matches the machine:
 
@@ -211,7 +209,7 @@ With no configuration, everything runs on Anthropic.
     "claude":   { "kind": "anthropic" }
   },
   "default": "claude",
-  "operations": { "long-term": "qwen", "retro-dedupe": "qwen", "summary": "deepseek" },
+  "operations": { "long-term": "qwen", "terminal-event": "qwen", "summary": "deepseek" },
   "fallback": "claude"
 }
 ```
@@ -219,7 +217,7 @@ With no configuration, everything runs on Anthropic.
 An `anthropic` provider's `model` is the model every operation routed to it calls,
 whether it is routed there by name, by `default` or as the `fallback`. Leave `model`
 out and each operation uses its own built-in model: `claude-haiku-4-5` for
-`retro-dedupe`, `summary` and `dashboard`,
+`summary` and `dashboard`,
 `claude-sonnet-4-6` for `terminal-event` and `long-term`. `think doctor` prints the
 model each operation will call. Any model id works, including one released after your
 think: there is no list of supported models. Every model starts on the same request, and think
@@ -227,13 +225,13 @@ drops an optional setting a model refuses and tries again; `think doctor` shows 
 each model ended up on. The dashboard's ask box is the exception: it does not
 go through a provider and uses `dashboard.ask.model`, or `claude-haiku-4-5`.
 
-Operations you can assign: `terminal-event`, `retro-dedupe`, `summary`,
+Operations you can assign: `terminal-event`, `summary`,
 `dashboard`, `long-term`. Anything unassigned uses `default`. The names
 `curation`, `event-detection` and `episode` are still accepted so an older
 config doesn't error, but they route nothing — the work behind them was
-removed in 3.0. `compaction` and `supersession` route nothing since 4.0
-(writing a memory, an event or a retro calls no model): an entry for either
-is accepted with a one-line note that it was retired, instead of the
+removed in 3.0. `compaction`, `supersession` and `retro-dedupe` route
+nothing since 4.0 (writing a memory, an event or a retro calls no model, and
+nothing curates retros): an entry for any of them is accepted with a one-line note that it was retired, instead of the
 unknown-operation warning.
 
 **Moving everything to one model** is just `default` — you don't have to
@@ -298,7 +296,7 @@ into two tiers:
 
 | Tier | Operations | Behaviour |
 | --- | --- | --- |
-| Schema-assisted | `terminal-event`, `retro-dedupe` | Advisory on Anthropic (prompts are tuned to emit JSON unaided), enforced elsewhere. |
+| Schema-assisted | `terminal-event` | Advisory on Anthropic (prompts are tuned to emit JSON unaided), enforced elsewhere. |
 | Prose | `summary`, `dashboard`, `long-term` | No schema; output is prose or parsed leniently. |
 
 Not every OpenAI-compatible server implements `response_format`. Notably
@@ -348,7 +346,7 @@ Each removed flag or command exits non-zero with a one-line pointer to its repla
 | `think sync --context` | `think event` |
 | `think sync -e` / `--episode` | `think event` |
 | `think log` | `think sync` |
-| `think curate` (incl. `--episode`, `--consolidate`) | nothing — the tier it curated is gone. `think curate-retros` is a different command and stays. |
+| `think curate` (incl. `--episode`, `--consolidate`) | nothing — the tier it curated is gone. |
 | `think monitor` | `think recall` / `think memory` |
 | `think curator edit` / `show` | nothing — there is no curator prompt to guide. |
 | `think migrate-data` | `think doctor` reports anything still to migrate; `--fix` migrates it. |
@@ -451,9 +449,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think subscribe show` |  | Show the configured proxy URL (token is redacted) |
 | `think subscribe redact-set` | `<id> [paths...]` | Set per-subscription redact selectors on the proxy (e.g. `$.user.email`) |
 | `think retro` | `<content>` | Write a memory tagged with the repo you are in |
-| `think retro-migrate` |  | Fold legacy per-repo cortices into your home cortex (dry-run by default) |
 | `think event` | `<message>` | Record a notable event (milestone, deploy, decision, incident) |
-| `think curate-retros` |  | Run retro curator: dedupe, promote, and relegate retros (no deletion) |
 | `think daemon` |  | Manage the think resident daemon process |
 | `think daemon start` |  | Start the think daemon in the background (no-op if already running) |
 | `think daemon stop` |  | Send the shutdown RPC to the daemon and wait up to 5s for it to exit. |
