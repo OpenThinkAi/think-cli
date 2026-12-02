@@ -86,23 +86,43 @@ describe('think init — scoped marker block', () => {
     expect(content.indexOf(BEGIN_MARKER)).toBeLessThan(content.indexOf(END_MARKER));
   });
 
-  it('describes all three write verbs and auto-detects context (no baked cortex)', async () => {
+  it('describes the write verbs and auto-detects context (no baked cortex)', async () => {
     await run();
     const content = readClaude();
     expect(content).toContain('think sync "<content>"');
-    expect(content).toContain('think retro "<content>"');
     expect(content).toContain('think event "<content>"');
-    expect(content).toContain('think brief');
+    // think 4.0 (AGT-2851): retros and `think brief` are retired, so the
+    // block no longer teaches them.
+    expect(content).not.toContain('think retro');
+    expect(content).not.toContain('think brief');
     // The base block auto-detects the repo context — no baked cortex/context.
     expect(content).not.toContain('--context fx-tracker');
     expect(content).not.toContain('--cortex fx-tracker');
+  });
+
+  it('says when to recall and to tag few, not all, and never to run think about (AGT-2851)', async () => {
+    await run();
+    const content = readClaude();
+    const block = content.slice(content.indexOf(BEGIN_MARKER), content.indexOf(END_MARKER));
+    expect(block).toContain('Run `think recall "<topic>"` in a shell at the start of a session and before anything significant');
+    expect(block).toContain('think tag "<search text>" <id>...');
+    expect(block).toContain('the exact search text you recalled with and the ids the response printed');
+    expect(block).toContain('Tag few, not all: only the memories that had real value');
+    expect(block).not.toContain('think about');
+    expect(block.toLowerCase()).not.toContain('compaction');
+    expect(block.toLowerCase()).not.toContain('supersed');
+  });
+
+  it('the minimal template does not mention compaction either (AGT-2851)', async () => {
+    await initCommand.parseAsync(['--dir', projectDir, '--minimal'], { from: 'user' });
+    expect(readClaude().toLowerCase()).not.toContain('compaction');
   });
 
   it('orders sections hook/verbs → decision example → privacy inside the markers', async () => {
     await run();
     const content = readClaude();
     const headingIdx = content.indexOf('# Work Logging');
-    const verbsIdx = content.indexOf('Three verbs for writing');
+    const verbsIdx = content.indexOf('Writing:');
     const decisionIdx = content.indexOf('Log a decision with `think event`');
     const privacyIdx = content.indexOf('Privacy: what leaves the machine');
     expect(headingIdx).toBeGreaterThan(-1);
@@ -136,7 +156,7 @@ describe('think init — scoped marker block', () => {
     expect(content).not.toContain('stale body');
     // AGT-1300: WORKLOG_BLOCK collapsed onto the single (formerly "v3")
     // shape — hook/MCP recall note plus the three write verbs.
-    expect(content).toContain('Three verbs for writing');
+    expect(content).toContain('Writing:');
   });
 
   it('migrates a legacy unscoped block in place, writes a backup, and prints a notice', async () => {
@@ -533,18 +553,16 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
 
     const content = readClaude();
-    // AGT-1300: paragraph reframed to name what actually leaves the machine
-    // (compaction/supersession through the configured LLM provider), not
-    // "the curator".
+    // think 4.0 (AGT-2851): the paragraph names what stays on the machine;
+    // compaction is gone, so it is not described.
     expect(content).toContain('Privacy: what leaves the machine');
-    expect(content).toContain('Compaction');
-    expect(content).toContain('THINK_LLM_CONSENT');
-    expect(content).toContain('cortex.llmConsent');
+    expect(content).toContain('tags never leave it');
+    expect(content.toLowerCase()).not.toContain('compaction');
     // Reframed away from over-collection — old framing should be gone
     expect(content).not.toContain('this is not optional');
     expect(content).not.toContain('non-trivial tool-assisted action');
-    // New three-verbs framing should be present
-    expect(content).toContain('Three verbs for writing');
+    // The writing section should be present
+    expect(content).toContain('Writing:');
   });
 
   it('--minimal and --retro are mutually exclusive', async () => {
@@ -575,7 +593,7 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
 
     const content = readClaude();
-    expect(content).toContain('Three verbs for writing');
+    expect(content).toContain('Writing:');
     expect(content).not.toContain('this is not optional');
   });
 
@@ -601,7 +619,7 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     // the minimal header is replaced (not appended alongside).
     expect(content).not.toContain('# Work Logging (minimal)');
     expect(content).toContain('# Work Logging\n');
-    expect(content).toContain('Three verbs for writing');
+    expect(content).toContain('Writing:');
   });
 });
 
@@ -651,9 +669,9 @@ describe('think init — one template, --block-version removed (AGT-1300)', () =
     // present. (The recall paragraph varies with what is installed —
     // think-cli#126, covered in recall-mode.test.ts.)
     expect(content).toContain('think recall');
-    expect(content).toContain('kind=memory');
-    expect(content).toContain('kind=retro');
-    expect(content).toContain('kind=event');
+    expect(content).toContain('think tag');
+    expect(content).toContain('think sync');
+    expect(content).toContain('think event');
   });
 
   it('passing --block-version exits non-zero with a one-line note, not a generic unknown-option error, and writes nothing', async () => {
@@ -945,7 +963,7 @@ describe('think init — duplicate marker pairs collapse to one (AGT-1305)', () 
     expect(content).not.toContain('stale body two');
     expect((content.match(/think:begin/g) ?? []).length).toBe(1);
     expect((content.match(/think:end/g) ?? []).length).toBe(1);
-    expect(content).toContain('Three verbs for writing');
+    expect(content).toContain('Writing:');
   });
 
   it('three clean marker pairs collapse into one', async () => {

@@ -6,7 +6,10 @@
  * the `think_recall` MCP tool". On a machine that runs neither, that is wrong
  * three ways, and the one path that works there (`think recall` in a shell)
  * is the one the paragraph waved off. The paragraph now comes in four
- * variants, chosen by:
+ * variants, chosen by the rules below. Since think 4.0 every variant carries
+ * with the same instruction to run `think recall` at the start of a session
+ * and before anything significant; they differ in what they add about the
+ * hook and the MCP tool. The variant is chosen by:
  *
  *   1. `recall.mode` in config, when set: `hook`, `mcp` or `cli`. An explicit
  *      mode wins over what is installed, so a team can pick CLI recall on
@@ -33,9 +36,27 @@ export type RecallMode = (typeof RECALL_MODES)[number];
 /** Which recall paragraph a block carries. */
 export type RecallVariant = 'both' | RecallMode;
 
+// The instruction every variant carries (think 4.0, D-23): recall at the
+// start of a session and before anything significant. The variants differ
+// only in what they add about the hook and the MCP tool.
+const RECALL_INSTRUCTION =
+  'Run `think recall "<topic>"` in a shell at the start of a session and before anything significant: answering a question about a person, a ticket, a prior decision, or whether something shipped, or starting non-trivial work.';
+const HOOK_NOTE =
+  'The UserPromptSubmit hook adds memories tagged under searches already run in this session; it does not replace recall.';
+const MCP_NOTE = 'The `think_recall` MCP tool searches too.';
+const NOT_INJECTED = 'Nothing is injected automatically.';
+
 const PARAGRAPHS: Readonly<Record<RecallVariant, string>> = {
-  // Unchanged from the single paragraph every block carried before
-  // think-cli#126, so a machine with both integrations sees no rewrite.
+  both: `${RECALL_INSTRUCTION} ${HOOK_NOTE} ${MCP_NOTE}`,
+  hook: `${RECALL_INSTRUCTION} ${HOOK_NOTE}`,
+  mcp: `${NOT_INJECTED} ${RECALL_INSTRUCTION} ${MCP_NOTE}`,
+  cli: `${NOT_INJECTED} ${RECALL_INSTRUCTION}`,
+};
+
+// The 3.x paragraphs (think-cli#126 through 3.11). A block written by 3.x
+// still carries one of these; recognising it keeps a refresh's report of a
+// changed recall paragraph working across the upgrade to the 4.0 text.
+const PARAGRAPHS_3X: Readonly<Record<RecallVariant, string>> = {
   both:
     'Context is auto-injected via the UserPromptSubmit hook on every turn (additionalContext field); call the `think_recall` MCP tool mid-conversation when you need to drill into a specific topic. You don\'t need to manually run `think recall` unless you want to inspect what\'s stored.',
   hook:
@@ -51,10 +72,19 @@ export function recallParagraph(variant: RecallVariant): string {
   return PARAGRAPHS[variant];
 }
 
-/** Which variant's paragraph `text` contains, or null when it has none of them. */
+/**
+ * Which variant's paragraph `text` contains, or null when it has none of
+ * them. The current paragraphs are checked first, then the 3.x ones.
+ *
+ * Order matters: the hook paragraph is a prefix of the hook+MCP one, and the
+ * CLI paragraph a prefix of the MCP one, so the longer of each pair is tried
+ * first (key order of the tables above).
+ */
 export function identifyRecallVariant(text: string): RecallVariant | null {
-  for (const variant of Object.keys(PARAGRAPHS) as RecallVariant[]) {
-    if (text.includes(PARAGRAPHS[variant])) return variant;
+  for (const table of [PARAGRAPHS, PARAGRAPHS_3X]) {
+    for (const variant of Object.keys(table) as RecallVariant[]) {
+      if (text.includes(table[variant])) return variant;
+    }
   }
   return null;
 }
