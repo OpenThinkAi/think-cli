@@ -7,7 +7,7 @@
     },
     "packages/cli": {
       "name": "@openthink/think",
-      "version": "3.11.1",
+      "version": "4.0.0-rc.1",
       "bin": {
         "think": "dist/index.js",
       },
