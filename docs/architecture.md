@@ -66,7 +66,7 @@ Single unified L1 entry shape across all kinds:
   "origin_peer_id": "2220...",
   "kind": "memory",                 // memory | retro | event
   "content": "...",                 // for memory: compacted by daemon; for retro/event: preserved as-written
-  "topics": ["..."],                // LLM-extracted at write time; user can override via --topic
+  "topics": ["..."],                // from --topic (and `repo:<context>` for retros); no model adds topics since think 4.0
   "supersedes": [],                 // ids this entry replaced; set by compaction or the retro supersession check (both removed in think 4.0)
   "compacted_from": null,           // for memory only: raw entry ids this compaction folds; null = raw entry
   "deleted_at": null                // soft-delete tombstone (`think delete`)
