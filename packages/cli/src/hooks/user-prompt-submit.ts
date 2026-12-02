@@ -16,16 +16,21 @@
  *
  * What it never does:
  *   - search. It does not call recall, and the user's message is not a search
- *     text: the prompt is not read from the payload at all (D-16, D-17);
+ *     text (D-16, D-17). Only the message's length is used, to decide whether
+ *     it is substantial enough for the no-recall line (D-21);
  *   - write. It writes no tag and nothing else (D-16);
  *   - show a memory id. The injected text carries none, so an injected memory
  *     cannot be passed to `think tag`; tags come only from a recall an agent
  *     ran (D-20).
  *
- * With no searches in the session there is nothing to look up and nothing is
- * injected. That is every session's first message, until the agent's first
- * recall (D-42), and every message after a daemon restart, which forgets the
- * searches. The hook is optional: recall and tag work without it (D-22).
+ * With no searches in the session there is nothing to look up. That is every
+ * session's first message, until the agent's first recall (D-42), and every
+ * message after a daemon restart, which forgets the searches. On such a
+ * message, if it is substantial (at least NOTICE_MIN_PROMPT_LENGTH characters,
+ * trimmed), the hook injects one line saying no recall has run yet, at most
+ * once per session (D-21, AGT-2850); the daemon remembers, in memory only,
+ * which sessions have been told (`no_recall_notice`). Otherwise nothing is
+ * injected. The hook is optional: recall and tag work without it (D-22).
  *
  * Protocol ref: Claude Code hook protocol (UserPromptSubmit shape).
  *
@@ -33,7 +38,7 @@
  *   { hook_event_name: "UserPromptSubmit"; prompt: string; session_id: string;
  *     transcript_path: string; cwd: string }
  *
- * Only `session_id` is read.
+ * `session_id` is read, and `prompt` only for its trimmed length.
  *
  * Output (stdout, JSON):
  *   { hookSpecificOutput: { hookEventName: "UserPromptSubmit"; additionalContext: string } }
@@ -96,6 +101,17 @@ export const HOOK_MAX_SEARCHES = 20;
  * user's prompt.
  */
 export const HOOK_TIMEOUT_MS = 400;
+
+/**
+ * Shortest message, in trimmed characters, that counts as substantial for the
+ * no-recall line (D-21). Follow-ups like "ok", "yes go ahead" or "continue"
+ * are not told; a real request is.
+ */
+export const NOTICE_MIN_PROMPT_LENGTH = 20;
+
+/** The one line injected when no recall has run in the session (D-21). */
+export const NO_RECALL_LINE =
+  'think: no `think recall` has run in this session yet. Run one with what this work is about before anything significant.';
 
 // ---------------------------------------------------------------------------
 // Stdin reader
@@ -170,6 +186,7 @@ export async function main(
   // Only the session id is taken. The user's message is not a search text
   // (D-17), so it is not read.
   let sessionId: string;
+  let substantial = false;
   try {
     const raw = await readStdin(stdin);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -180,6 +197,9 @@ export async function main(
       return;
     }
     sessionId = id;
+    // The message is used for its length only (D-21), never as a search.
+    const prompt = parsed['prompt'];
+    substantial = typeof prompt === 'string' && prompt.trim().length >= NOTICE_MIN_PROMPT_LENGTH;
   } catch {
     // Malformed stdin — fail open, don't block the prompt.
     writeEmpty(stdout);
@@ -207,7 +227,19 @@ export async function main(
       await client.call('session_searches', { session_id: sessionId }, HOOK_TIMEOUT_MS),
     );
     if (searchTexts.length === 0) {
-      // No recall has run in this session: nothing to look up (D-42).
+      // No recall has run in this session: nothing to look up (D-42). On a
+      // substantial message, say so once per session (D-21).
+      if (substantial) {
+        const notice = (await client.call(
+          'no_recall_notice',
+          { session_id: sessionId },
+          Math.max(1, deadline - Date.now()),
+        )) as { say?: unknown } | null;
+        if (notice?.say === true) {
+          writeWithContext(NO_RECALL_LINE, stdout);
+          return;
+        }
+      }
       writeEmpty(stdout);
       return;
     }

@@ -51,7 +51,7 @@ think brief --context think-cli                       # task-start brief: your c
 
 # The daemon, and the two surfaces that talk to it
 think daemon status                                   # running state, pid, socket path, version
-think hook install                                    # Claude Code UserPromptSubmit hook → think about the session's searches on every prompt (nothing until the first recall)
+think hook install                                    # Claude Code UserPromptSubmit hook → think about the session's searches on every prompt (until the first recall, at most a one-line nudge to run one)
 think mcp install                                     # MCP server → agent-initiated recall mid-turn
 
 # Health
