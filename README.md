@@ -190,7 +190,7 @@ think delete --restore del-20261130-3f9a2c1b                                # un
 
 ## Instruction blocks for your agents
 
-`think init` writes a managed block into `CLAUDE.md` (and `AGENTS.md` if present) that teaches agents to log outcomes with `think sync` and decisions with `think event`, and to read and write retros.
+`think init` writes a managed block into `CLAUDE.md` (and `AGENTS.md` if present) that tells agents to run `think recall` at the start of a session and before anything significant, to run `think tag` with the search text and the ids of the few recalled memories that had real value (not all of them), and to log outcomes with `think sync` and decisions with `think event`.
 
 ```bash
 think init                                 # work-log block in ~/CLAUDE.md
@@ -202,14 +202,14 @@ think init --yes --recall cli              # no hook, no MCP server: agents run 
 
 There is one template. think records every file it wrote a block into, so `think update` can refresh all of them and `think doctor` can enumerate them.
 
-The block opens with one paragraph on how context reaches the agent, and that paragraph matches the machine:
+The block opens with one paragraph on recall. Every version of it says to run `think recall "<topic>"` at the start of a session and before anything significant; what it adds matches the machine:
 
-| What is registered | What the block tells agents |
+| What is registered | What the paragraph adds |
 |---|---|
-| hook and MCP server | context is injected on every turn; call the `think_recall` tool to drill in |
-| hook only | context is injected on every turn; run `think recall "<topic>"` in a shell to drill in |
-| MCP server only | nothing is injected; call the `think_recall` tool before answering or starting work |
-| neither | nothing is injected; run `think recall "<topic>"` in a shell before answering or starting work |
+| hook and MCP server | the hook adds memories tagged under searches already run, and does not replace recall; the `think_recall` tool searches too |
+| hook only | the hook adds memories tagged under searches already run, and does not replace recall |
+| MCP server only | nothing is injected; the `think_recall` tool searches too |
+| neither | nothing is injected |
 
 "Registered" is decided per block. A hook or MCP server counts for a block when it is in the global Claude Code files (`~/.claude/settings.json`, `~/.claude.json`) or in the project files beside that block: `.claude/settings.local.json` (what `think hook install --project` writes), `.claude/settings.json`, and `.mcp.json` (what `think mcp install --project` writes). So a repo with a project-scoped hook gets the hook paragraph while another repo on the same machine does not. A think entry counts even if it points at another build; `think doctor` reports that separately.
 

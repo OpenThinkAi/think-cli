@@ -33,34 +33,51 @@ import {
 import { currentRecall } from '../../src/lib/recall-resolve.js';
 import { buildAddendumBlock } from '../../src/lib/team-addendum.js';
 
-// The one paragraph every work-log block carried before think-cli#126.
+// The one paragraph every work-log block carried before think-cli#126, and
+// the hook+MCP paragraph until think 4.0.
 const LEGACY_PARAGRAPH =
   'Context is auto-injected via the UserPromptSubmit hook on every turn (additionalContext field); call the `think_recall` MCP tool mid-conversation when you need to drill into a specific topic. You don\'t need to manually run `think recall` unless you want to inspect what\'s stored.';
 
 const VARIANTS: RecallVariant[] = ['both', 'hook', 'mcp', 'cli'];
 
+// The 3.x paragraphs for the other variants (think-cli#126 through 3.11).
+const PARAGRAPHS_3X: Record<RecallVariant, string> = {
+  both: LEGACY_PARAGRAPH,
+  hook: 'Context is auto-injected via the UserPromptSubmit hook on every turn (additionalContext field). To drill into a specific topic mid-conversation, run `think recall "<topic>"` in a shell.',
+  mcp: 'Nothing is injected automatically. Call the `think_recall` MCP tool before answering a question about a person, a ticket, a prior decision, or whether something shipped, and before starting non-trivial work. You don\'t need to manually run `think recall` unless you want to inspect what\'s stored.',
+  cli: 'Nothing is injected automatically. Run `think recall "<topic>"` in a shell before answering a question about a person, a ticket, a prior decision, or whether something shipped, and before starting non-trivial work.',
+};
+
 const half = (registered: boolean) => ({ registered, problems: registered ? [] : ['missing'] });
 const state = (hook: boolean, mcp: boolean) => ({ hook: half(hook), mcp: half(mcp) });
 
 describe('recall paragraph variants', () => {
-  it('keeps the hook+MCP paragraph byte for byte', () => {
-    expect(recallParagraph('both')).toBe(LEGACY_PARAGRAPH);
-    expect(buildBlock(false, 'both')).toContain(`# Work Logging\n\n${LEGACY_PARAGRAPH}\n\nThree verbs for writing:`);
+  it('every variant says to recall at the start of a session and before anything significant (think 4.0)', () => {
+    for (const variant of VARIANTS) {
+      const paragraph = recallParagraph(variant);
+      expect(paragraph).toContain('Run `think recall "<topic>"` in a shell at the start of a session and before anything significant');
+      expect(paragraph).toContain('a person, a ticket, a prior decision, or whether something shipped, or starting non-trivial work');
+      // The 3.x wording that waved recall off is gone.
+      expect(paragraph).not.toContain('You don\'t need to manually run');
+      expect(paragraph).not.toContain('auto-injected');
+    }
+    expect(buildBlock(false, 'both')).toContain(`# Work Logging\n\n${recallParagraph('both')}\n\n`);
   });
 
   it('says what each variant needs to say', () => {
-    expect(recallParagraph('hook')).toContain('auto-injected via the UserPromptSubmit hook');
+    expect(recallParagraph('both')).toContain('UserPromptSubmit hook');
+    expect(recallParagraph('both')).toContain('`think_recall` MCP tool');
+
+    expect(recallParagraph('hook')).toContain('UserPromptSubmit hook adds memories tagged under searches');
+    expect(recallParagraph('hook')).toContain('it does not replace recall');
     expect(recallParagraph('hook')).not.toContain('think_recall');
-    expect(recallParagraph('hook')).toContain('think recall "<topic>"');
 
     expect(recallParagraph('mcp')).toContain('Nothing is injected automatically');
     expect(recallParagraph('mcp')).toContain('`think_recall` MCP tool');
+    expect(recallParagraph('mcp')).not.toContain('UserPromptSubmit');
 
     const cli = recallParagraph('cli');
     expect(cli).toContain('Nothing is injected automatically');
-    expect(cli).toContain('Run `think recall "<topic>"` in a shell');
-    expect(cli).toContain('a person, a ticket, a prior decision, or whether something shipped');
-    expect(cli).toContain('before starting non-trivial work');
     expect(cli).not.toContain('think_recall');
     expect(cli).not.toContain('UserPromptSubmit');
   });
@@ -68,10 +85,16 @@ describe('recall paragraph variants', () => {
   it('differs between variants in the recall paragraph only', () => {
     const base = buildBlock(false, 'both');
     for (const variant of VARIANTS) {
-      expect(buildBlock(false, variant)).toBe(base.replace(LEGACY_PARAGRAPH, recallParagraph(variant)));
+      expect(buildBlock(false, variant)).toBe(base.replace(recallParagraph('both'), recallParagraph(variant)));
       expect(identifyRecallVariant(buildBlock(false, variant))).toBe(variant);
     }
     expect(identifyRecallVariant('# Work Logging\n\nsomething hand-written\n')).toBeNull();
+  });
+
+  it('still recognises the 3.x paragraphs, so the upgrade can report a changed paragraph', () => {
+    for (const variant of VARIANTS) {
+      expect(identifyRecallVariant(`# Work Logging\n\n${PARAGRAPHS_3X[variant]}\n\nThree verbs for writing:\n`)).toBe(variant);
+    }
   });
 
   it('leaves the minimal template alone', () => {
@@ -336,7 +359,7 @@ describe('recall mode on a machine', () => {
     try {
       // Already on the cli paragraph, but behind the template elsewhere.
       const driftedPath = path.join(drifted, 'CLAUDE.md');
-      upsertBlock(driftedPath, buildBlock(false, 'cli').replace('Three verbs for writing:', 'Three verbs (old):'), WORKLOG_UPSERT);
+      upsertBlock(driftedPath, buildBlock(false, 'cli').replace('Writing:', 'Writing (old):'), WORKLOG_UPSERT);
       recordBlockWrite(driftedPath, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
       // Registered with a marker pair the current template no longer uses.
       const gonePath = path.join(gone, 'CLAUDE.md');
@@ -402,6 +425,48 @@ describe('recall mode on a machine', () => {
     expect(second.recall).toBeUndefined();
   });
 
+  it('think update rewrites a 3.x block on disk to the 4.0 recall and tag text (AGT-2851)', () => {
+    register({ hook: true, mcp: true });
+    const claudePath = path.join(projectDir, 'CLAUDE.md');
+    const body3x = [
+      '# Work Logging',
+      '',
+      PARAGRAPHS_3X.both,
+      '',
+      'Three verbs for writing:',
+      '',
+      '- `think retro "<content>"` — durable wisdom about a codebase; kind=retro.',
+      '',
+      '**Privacy: what leaves the machine.** Compaction (consolidating near-duplicate memories) and supersession (retro dedupe) later run through the configured LLM provider.',
+      '',
+    ].join('\n');
+    const outside = '# Mine\n\nkeep me\n\n';
+    writeFileSync(claudePath, `${outside}${WORKLOG_UPSERT.beginMarker}\n${body3x}${WORKLOG_UPSERT.endMarker}\n`, 'utf-8');
+    recordBlockWrite(claudePath, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
+
+    const result = refreshRegisteredBlocks();
+    expect(result.refreshed).toEqual([claudePath]);
+    expect(result.failures).toEqual([]);
+    // Same variant before and after, so no recall-change notice.
+    expect(result.recall).toBeUndefined();
+    const content = readFileSync(claudePath, 'utf-8');
+    expect(content).toBe(`${outside}${buildBlock(false, 'both')}`);
+    expect(content).toContain('at the start of a session and before anything significant');
+    expect(content).toContain('think tag "<search text>" <id>...');
+    expect(content).not.toContain('Compaction');
+    expect(content).not.toContain('think retro');
+  });
+
+  it('a 3.x paragraph that changes variant on upgrade is still reported', () => {
+    const claudePath = path.join(projectDir, 'CLAUDE.md');
+    const body3x = `# Work Logging\n\n${PARAGRAPHS_3X.mcp}\n\nThree verbs for writing:\n`;
+    writeFileSync(claudePath, `${WORKLOG_UPSERT.beginMarker}\n${body3x}${WORKLOG_UPSERT.endMarker}\n`, 'utf-8');
+    recordBlockWrite(claudePath, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
+    const result = refreshRegisteredBlocks();
+    expect(result.recall).toMatchObject([{ from: 'mcp', to: 'cli', paths: [claudePath] }]);
+    expect(readFileSync(claudePath, 'utf-8')).toBe(buildBlock(false, 'cli'));
+  });
+
   it('a dry run reports the same change and writes nothing', () => {
     const claudePath = plantBlock('both');
     const before = readFileSync(claudePath, 'utf-8');
@@ -427,7 +492,7 @@ describe('recall mode on a machine', () => {
     const claudePath = plantBlock('both');
     writeFileSync(
       claudePath,
-      readFileSync(claudePath, 'utf-8').replace('Three verbs for writing:', 'Three verbs for writing (old):'),
+      readFileSync(claudePath, 'utf-8').replace('Writing:', 'Writing (old):'),
       'utf-8',
     );
     const result = refreshRegisteredBlocks();

@@ -24,17 +24,16 @@ const END_MARKER = '<!-- think:end -->';
 const RETRO_BEGIN_MARKER = '<!-- think:retro:begin (managed by `think init --retro` — do not edit between markers) -->';
 const RETRO_END_MARKER = '<!-- think:retro:end -->';
 
-// Default work-log template (AGT-1300 / think-3). Before this, `think init`
-// probed the daemon socket and wrote one of two templates depending on
-// whether it answered — daemon down meant an older block that taught
-// `--decision` and `think curate`, both retired write paths. There is now
-// exactly one template regardless of daemon reachability, and user-facing
-// text doesn't say "v2"/"v3" — it's just think (think-3 design doc,
-// decision 5). Recall is implicit via the UserPromptSubmit hook + MCP
-// server; writing has three verbs (sync/retro/event, no `--decision` flag).
-// The privacy paragraph names what actually leaves the machine: compaction
-// and supersession, gated by THINK_LLM_CONSENT for off-machine providers —
-// not "the curator", which no longer exists as a write path.
+// Default work-log template. One template regardless of daemon
+// reachability (AGT-1300); user-facing text carries no version labels.
+//
+// Since think 4.0 (AGT-2851, D-23/D-24) the block tells agents two things
+// about memory: when to recall (the recall paragraph) and to tag the few
+// recalled memories that had real value. It does not tell them to run
+// `think about` after tagging: the tagged memories are already in that
+// agent's context. Retros and `think brief` are retired, so writing is
+// `think sync` and `think event`. The privacy paragraph names what stays on
+// the machine; there is no compaction to describe.
 //
 // The first paragraph is the recall paragraph (think-cli#126). It says how
 // context reaches the agent on THIS machine, so it is filled in per variant
@@ -43,13 +42,14 @@ const worklogBlock = (recall: RecallVariant): string => `# Work Logging
 
 ${recallParagraph(recall)}
 
-Three verbs for writing:
+When memories from a recall had real value for what you searched, tag them: run \`think tag "<search text>" <id>...\` with the exact search text you recalled with and the ids the response printed. Tag few, not all: only the memories that had real value, not everything recall returned and not everything relevant. You can tag straight away or later, while the response is still in context.
 
-- \`think sync "<content>"\` — work stream; kind=memory. Use after shipping a change (commit pushed, PR opened, deploy completed).
-- \`think retro "<content>"\` — durable wisdom about a codebase; kind=retro. Use when you notice a convention, invariant, gotcha, or prior decision worth preserving for the next agent in this repo. Text is preserved exactly as written.
-- \`think event "<content>"\` — notable thing happened; kind=event. Use for milestones, decisions, incidents. Events accumulate and are never superseded.
+Writing:
 
-\`think sync\` and \`think retro\` store on your home cortex (the active one, or \`-C <name>\`). \`think retro\` auto-tags the lesson with the repo you run it in (a \`repo:<basename>\` context) so \`think brief\` and recall surface it for that codebase — you don't pass a cortex per repo. Override the detected context with \`--context <name>\` when needed.
+- \`think sync "<content>"\` — work stream. Use after shipping a change (commit pushed, PR opened, deploy completed).
+- \`think event "<content>"\` — notable thing happened. Use for milestones, decisions, incidents.
+
+Both write to your home cortex (the active one, or \`-C <name>\`).
 
 Log a decision with \`think event\`, not narration inside \`think sync\`:
 
@@ -57,7 +57,7 @@ Log a decision with \`think event\`, not narration inside \`think sync\`:
 think event "Decided against X because Y" --silent
 \`\`\`
 
-**Privacy: what leaves the machine.** \`think sync\`, \`think retro\`, and \`think event\` write to your local cortex only — nothing is sent anywhere at write time. Compaction (consolidating near-duplicate memories) and supersession (retro dedupe) later run through the configured LLM provider; an off-machine provider (e.g. Anthropic) is only used once \`THINK_LLM_CONSENT=1\` (or \`cortex.llmConsent\` in \`~/.config/think/config.json\`) grants consent. An on-device provider needs no consent, and nothing leaves the machine.
+**Privacy: what leaves the machine.** \`think sync\` and \`think event\` write to your local cortex only — nothing is sent anywhere at write time. \`think recall\` and \`think tag\` run on this machine, and tags never leave it.
 `;
 
 // `--minimal` template: only explicit shipped outcomes, no decision example,
@@ -73,7 +73,7 @@ think sync "shipped X" --silent
 
 That's all. Don't run \`think sync\` for exploration, debugging, decisions that weren't acted on, or anything mid-conversation.
 
-**Privacy: what leaves the machine.** Entries write to your local cortex only — nothing is sent anywhere at write time. Compaction later runs through the configured LLM provider; an off-machine provider needs \`THINK_LLM_CONSENT=1\` (or \`cortex.llmConsent\`) before anything is sent. The minimal template keeps what's logged narrow by design — augment with the default template (\`think init --yes\`) if you want richer logging later.
+**Privacy: what leaves the machine.** Entries write to your local cortex only — nothing is sent anywhere at write time. The minimal template keeps what's logged narrow by design — augment with the default template (\`think init --yes\`) if you want richer logging later.
 `;
 
 // Fingerprint that identifies a pre-marker (legacy) think block written by an
@@ -104,18 +104,19 @@ export function buildBlock(minimal: boolean, recall: RecallVariant): string {
 // vocabulary/content directly instead of having to drive the TTY prompt
 // through readline end-to-end.
 export const DISCLOSURE_YELLOW_LINES: readonly string[] = [
-  'Heads up: this writes a CLAUDE.md block instructing Claude Code to run `think sync`/`think event` on shipped outcomes and decisions.',
-  'Entries write to your local cortex only. Compaction later runs through the configured LLM provider.',
-  'An off-machine provider needs `THINK_LLM_CONSENT=1` (or `cortex.llmConsent`) before anything is sent.',
+  'Heads up: this writes a CLAUDE.md block instructing Claude Code to run `think recall` before significant work, `think tag` on recalled memories that had real value, and `think sync`/`think event` on shipped outcomes and decisions.',
+  'Entries write to your local cortex only; nothing is sent anywhere at write time.',
+  '`think recall` and `think tag` run on this machine, and tags never leave it.',
 ];
 
 export const DISCLOSURE_DIM_LINES: readonly string[] = [
-  'This template (the non-minimal default) logs shipped outcomes + decisions, no conversational deliberation.',
+  'This template (the non-minimal default) has agents recall before significant work, tag the few memories that had real value, and log shipped outcomes + decisions, no conversational deliberation.',
   'To skip this prompt: `think init --yes` (this template) or `think init --minimal` (more conservative).',
 ];
 
-// Pre-write disclosure of the write → compaction/supersession → LLM provider
-// data flow for interactive sessions. Returns true if the user confirms;
+// Pre-write disclosure of what the block asks agents to do and what stays on
+// the machine (the same claims as the block's privacy paragraph), for
+// interactive sessions. Returns true if the user confirms;
 // false to abort. `--yes` and `--minimal` skip this entirely (non-interactive
 // bypass). Non-interactive sessions without a bypass flag refuse with
 // an actionable error before printing any disclosure text.
