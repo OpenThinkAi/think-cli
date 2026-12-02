@@ -8,7 +8,7 @@
 - **A local `tags` table in each cortex's index (think 4.0).** A tag is one row: a search text, its embedding and model, the id of one memory, when it was written, and whether it came from a live session or a backfill. A forward-only migration adds the table; an existing index upgrades in place and its memories are not changed. Tags never leave the machine: no sync path reads or writes the table, a tag write queues nothing for the cortex, and `think reindex --force` keeps the rows. Nothing writes tags yet.
 ### Changed
 
-- **Internal: code shared with compaction moved out of it.** The page reader bulk delete uses and the glossary loader `think serve` uses no longer live in compaction code, so compaction can be removed without touching them. No change in behaviour.
+- **Internal: code shared with compaction moved out of it.** The page reader used by bulk delete moved out of the compaction scan, and compaction's glossary loader moved out of the glossary module `think serve` uses, so compaction can be removed without touching either. No change in behaviour.
 
 ## [3.11.1] — 2026-12-01
 

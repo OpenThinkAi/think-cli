@@ -136,7 +136,8 @@ export function loadGlossaryFile(filePath: string): ParsedGlossary {
   return parseGlossary(text);
 }
 
-function describeFsError(err: unknown): string {
+/** Short reason for a failed read of the glossary file. */
+export function describeFsError(err: unknown): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') return 'no such file';
   if (code === 'EACCES' || code === 'EPERM') return 'permission denied';

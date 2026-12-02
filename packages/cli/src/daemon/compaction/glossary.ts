@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import {
   ENV_CURATION_GLOSSARY,
+  describeFsError,
   describeSkippedLines,
   loadGlossaryFile,
   type GlossaryEntry,
@@ -25,13 +26,6 @@ interface CompactionGlossaryCache {
 
 let compactionCache: CompactionGlossaryCache | null = null;
 let lastCompactionWarning: string | null = null;
-
-function describeStatError(err: unknown): string {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  if (code === 'ENOENT') return 'no such file';
-  if (code === 'EACCES' || code === 'EPERM') return 'permission denied';
-  return err instanceof Error ? err.message : String(err);
-}
 
 /**
  * Glossary entries for write-time compaction. `configPath` is
@@ -71,7 +65,7 @@ export function getCompactionGlossaryEntries(
   try {
     stat = fs.statSync(filePath);
   } catch (err) {
-    return fail(`cannot read ${filePath}: ${describeStatError(err)}`);
+    return fail(`cannot read ${filePath}: ${describeFsError(err)}`);
   }
   if (
     compactionCache &&
