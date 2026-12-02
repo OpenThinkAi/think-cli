@@ -38,6 +38,13 @@ export interface FormatOptions {
    * the memory to `think tag`. `think recall` sets this; `think brief` does not.
    */
   showIds?: boolean;
+  /**
+   * AGT-2870: for each entry id, the live memory ids next to it in id order
+   * across every cortex `think tag` resolves against. Short ids are lengthened
+   * until none of these shares the prefix either, so `think tag` never finds a
+   * printed id ambiguous. Without it, ids are unique within the result set only.
+   */
+  liveNeighbours?: ReadonlyMap<string, readonly string[]>;
 }
 
 // AGT-2839: minimum length of a displayed short id. Ids are 36-character
@@ -56,10 +63,15 @@ const UNSAFE_ID_PLACEHOLDER = '?';
 /**
  * Short id for every entry: the id's first eight characters, lengthened
  * (git-style, up to 36) until no other entry in the same result set shares
- * the prefix. Entries that share a full id (the same memory) share a short
- * id. An id with characters outside `[0-9A-Za-z-]` gets `?`.
+ * the prefix, and (AGT-2870) no other live memory in `liveNeighbours` shares
+ * it as given or lower-cased, the two ways `think tag` looks it up. Entries
+ * that share a full id (the same memory) share a short id. An id with
+ * characters outside `[0-9A-Za-z-]` gets `?`.
  */
-export function shortIds(entries: RecallEntry[]): Map<string, string> {
+export function shortIds(
+  entries: RecallEntry[],
+  liveNeighbours?: ReadonlyMap<string, readonly string[]>,
+): Map<string, string> {
   const ids = [...new Set(entries.map(e => e.id))];
   const out = new Map<string, string>();
   for (const id of ids) {
@@ -69,7 +81,10 @@ export function shortIds(entries: RecallEntry[]): Map<string, string> {
     }
     const max = Math.min(SHORT_ID_MAX, id.length);
     let len = Math.min(SHORT_ID_MIN, max);
-    while (len < max && ids.some(other => other !== id && other.startsWith(id.slice(0, len)))) {
+    const others = [...ids, ...(liveNeighbours?.get(id) ?? [])].filter(other => other !== id);
+    const clashes = (prefix: string): boolean =>
+      others.some(other => other.startsWith(prefix) || other.startsWith(prefix.toLowerCase()));
+    while (len < max && clashes(id.slice(0, len))) {
       len++;
     }
     out.set(id, id.slice(0, len));
@@ -141,7 +156,7 @@ export function formatRecallOutput(
 
   const multiCortex = cortexes.size > 1;
   const lines: string[] = [];
-  const sids = opts.showIds ? shortIds(entries) : null;
+  const sids = opts.showIds ? shortIds(entries, opts.liveNeighbours) : null;
 
   // Group entries by kind, preserving rank order within each group.
   const groups = new Map<string, RecallEntry[]>();
@@ -282,9 +297,15 @@ export function escapeAttr(value: string): string {
  *
  * @param formatted  Output of formatRecallOutput() — the full formatted string.
  * @param entries    The same RecallEntry[] that was passed to formatRecallOutput().
+ * @param liveNeighbours  The same `liveNeighbours` the formatter had, so the
+ *                   id-bearing prefixes are recomputed identically.
  * @returns          The formatted string with each entry's content body wrapped.
  */
-export function wrapForAgent(formatted: string, entries: RecallEntry[]): string {
+export function wrapForAgent(
+  formatted: string,
+  entries: RecallEntry[],
+  liveNeighbours?: ReadonlyMap<string, readonly string[]>,
+): string {
   if (entries.length === 0) return formatted;
 
   // The formatter always emits one line per entry in the shape:
@@ -311,7 +332,7 @@ export function wrapForAgent(formatted: string, entries: RecallEntry[]): string 
   let searchFrom = 0;
   // AGT-2839: the formatter may have put a short id after the date
   // (showIds). Recompute the same ids and try the id-bearing prefixes first.
-  const sids = shortIds(entries);
+  const sids = shortIds(entries, liveNeighbours);
 
   for (const entry of entries) {
     const day = entry.ts.slice(0, 10);
@@ -447,15 +468,17 @@ function formatTagLine(query: string): string {
  * The search line and the tag line are think's own text and sit outside the
  * `<recall-result>` wrappers that mark memory text as untrusted. The tag line
  * appears only in the agent-facing form and only when there are results.
+ * `opts.liveNeighbours` (AGT-2870) makes every short id unique across the
+ * cortexes `think tag` resolves against; see `recallIdNeighbours`.
  */
 export function formatRecallResponse(
   query: string,
   entries: RecallEntry[],
   cortexes: ReadonlySet<string>,
-  opts: { full?: boolean; forAgent?: boolean } = {},
+  opts: { full?: boolean; forAgent?: boolean; liveNeighbours?: ReadonlyMap<string, readonly string[]> } = {},
 ): string {
-  const formatted = formatRecallOutput(entries, cortexes, { full: opts.full, showIds: true });
-  const body = opts.forAgent ? wrapForAgent(formatted, entries) : formatted;
+  const formatted = formatRecallOutput(entries, cortexes, { full: opts.full, showIds: true, liveNeighbours: opts.liveNeighbours });
+  const body = opts.forAgent ? wrapForAgent(formatted, entries, opts.liveNeighbours) : formatted;
   const parts = [formatSearchLine(query), body];
   if (opts.forAgent && entries.length > 0) parts.push(formatTagLine(query));
   return parts.join('\n\n');

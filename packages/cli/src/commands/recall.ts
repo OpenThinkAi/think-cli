@@ -1,7 +1,7 @@
 import { Command, Option } from 'commander';
 import chalk from 'chalk';
 import { getConfig } from '../lib/config.js';
-import { searchMemories, getMemories } from '../db/memory-queries.js';
+import { searchMemories, getMemories, liveMemoryIdNeighbours } from '../db/memory-queries.js';
 import {
   searchLongTermEvents,
   getLongTermEventById,
@@ -11,8 +11,8 @@ import {
 import type { MemoryRow } from '../db/memory-queries.js';
 import type { LongTermEventRow } from '../db/long-term-queries.js';
 import { closeCortexDb } from '../db/engrams.js';
-import type { RecallScope } from '../daemon/recall.js';
-import { NOTE_FTS_FALLBACK, NOTE_FTS_EXPLICIT, validateKind, validateSince, applyProvenanceFilters, deriveProvenance, validateSourceSelector, applyTrustTierFilters, deriveTrustTier, validateTrustTierValue, emitQuarantineDropNotice } from '../daemon/recall.js';
+import type { RecallScope, RecallEntry } from '../daemon/recall.js';
+import { NOTE_FTS_FALLBACK, NOTE_FTS_EXPLICIT, validateKind, validateSince, applyProvenanceFilters, deriveProvenance, validateSourceSelector, applyTrustTierFilters, deriveTrustTier, validateTrustTierValue, emitQuarantineDropNotice, indexedAccessibleCortexNames } from '../daemon/recall.js';
 import { formatRecallResponse, formatRecallJson, cortexSet, DEFAULT_RECALL_LIMIT } from '../lib/recall-format.js';
 import { detectWorkingContext, normalizeContext } from '../lib/working-context.js';
 
@@ -145,6 +145,18 @@ export function renderPersonalAll(cortex: string, { days }: { days: number }): v
 
 
 /**
+ * AGT-2870: for each result id, the live memory ids next to it in id order in
+ * every cortex `think tag` resolves against (the same set: indexed accessible
+ * cortexes), so the formatter can lengthen each short id until `think tag`
+ * finds only that memory. A read of the memories in the index, two primary-key
+ * range reads per id per cortex; never the tags table, never a write (D-3).
+ */
+function recallIdNeighbours(entries: RecallEntry[]): Map<string, string[]> {
+  if (entries.length === 0) return new Map();
+  return liveMemoryIdNeighbours(indexedAccessibleCortexNames('think recall'), entries.map(e => e.id));
+}
+
+/**
  * AGT-318: Formatted FTS recall — maps searchMemories results to RecallEntry[]
  * and renders via the pure formatter (formatRecallResponse).
  * Called by the recall action when the daemon is unavailable (FTS degraded mode).
@@ -211,7 +223,12 @@ function runFormattedFtsRecall(
 
   // AGT-464: wrap in <recall-result> delimiters for agent consumers.
   // AGT-2839: search line, short ids and (agent form) the tag line.
-  console.log(formatRecallResponse(query, filteredEntries, cortexes, { full: opts.full, forAgent: opts.forAgent }));
+  // AGT-2870: short ids unique across the cortexes `think tag` resolves against.
+  console.log(formatRecallResponse(query, filteredEntries, cortexes, {
+    full: opts.full,
+    forAgent: opts.forAgent,
+    liveNeighbours: recallIdNeighbours(filteredEntries),
+  }));
 }
 
 export const recallCommand = new Command('recall')
@@ -591,7 +608,12 @@ Response shape (AGT-2839):
         const cortexes = recallEntries.length > 0 ? cortexSet(recallEntries) : new Set<string>([cortex]);
         // AGT-464: wrap in <recall-result> delimiters for agent consumers.
         // AGT-2839: search line, short ids and (agent form) the tag line.
-        const output = formatRecallResponse(query, recallEntries, cortexes, { full: opts.full, forAgent });
+        // AGT-2870: short ids unique across the cortexes `think tag` resolves against.
+        const output = formatRecallResponse(query, recallEntries, cortexes, {
+          full: opts.full,
+          forAgent,
+          liveNeighbours: recallIdNeighbours(recallEntries),
+        });
         process.stdout.write(output + '\n');
         closeCortexDb(cortex);
         return;

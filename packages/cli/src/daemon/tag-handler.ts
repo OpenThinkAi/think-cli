@@ -29,12 +29,10 @@
  * `{ ok: false, … }` and writes nothing; malformed params throw.
  */
 
-import fs from 'node:fs';
 import { findLiveMemoryIdsByPrefix } from '../db/memory-queries.js';
 import { upsertTags, type NewTag } from '../db/tag-queries.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
-import { accessibleCortexNames } from './recall.js';
-import { getIndexDbPath } from '../lib/paths.js';
+import { indexedAccessibleCortexNames } from './recall.js';
 
 /** Ids are UUIDs; anything with other characters cannot name a memory. */
 const ID_CHARS = /^[0-9A-Za-z-]+$/;
@@ -69,19 +67,6 @@ export interface TaggedMemory extends TagMatch {
 export type TagResult =
   | { ok: true; query: string; tagged: TaggedMemory[] }
   | { ok: false; query: string; unknown: string[]; invalid: string[]; ambiguous: AmbiguousId[] };
-
-/** The cortexes `think recall` searches by default (its "accessible" scope), keeping those with an index. */
-function candidateCortexes(caller: string): string[] {
-  const out: string[] = [];
-  for (const name of accessibleCortexNames(undefined, caller)) {
-    try {
-      if (fs.existsSync(getIndexDbPath(name))) out.push(name);
-    } catch {
-      // A branch whose name is not a valid cortex name has no index.
-    }
-  }
-  return out;
-}
 
 function parseParams(params: Record<string, unknown>): { query: string; ids: string[] } {
   const query = params['query'];
@@ -121,7 +106,7 @@ export interface IdResolution {
  * The caller decides what an unresolved id means; both commands fail whole.
  */
 export function resolveMemoryIds(ids: string[], caller: string): IdResolution {
-  const cortexes = candidateCortexes(caller);
+  const cortexes = indexedAccessibleCortexNames(caller);
 
   const unknown: string[] = [];
   const invalid: string[] = [];

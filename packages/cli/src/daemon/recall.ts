@@ -71,6 +71,7 @@
  *   string NOTE_FTS_FALLBACK is exported for callers to surface to the user.
  */
 
+import fs from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import embed from '../lib/embed.js';
 import { getCortexDb } from '../db/engrams.js';
@@ -81,7 +82,7 @@ import type { TrustTierRule, TrustTier } from '../lib/config.js';
 import { listLocalBranches } from '../lib/git.js';
 import { reindexingCortexes, reindexFailedCortexes } from './embed-model-check.js';
 import { recordSessionSearch } from './session-searches.js';
-import { sanitizeName } from '../lib/paths.js';
+import { sanitizeName, getIndexDbPath } from '../lib/paths.js';
 import { recordRetroSurfacings } from '../db/usage-db.js';
 import { bumpRecallStats } from '../db/retro-queries.js';
 
@@ -1729,6 +1730,24 @@ export function accessibleCortexNames(
     process.stderr.write(`${caller}: cortex enumeration failed (${msg}); falling back to active cortex\n`);
     return activeCortex ? [activeCortex] : [];
   }
+}
+
+/**
+ * The accessible cortexes that have an index on disk: the set a memory id is
+ * resolved against. `think tag` / `think untag` resolve ids against it, and
+ * `think recall` (AGT-2870) lengthens its short ids until they are unique
+ * across it, so the two always agree.
+ */
+export function indexedAccessibleCortexNames(caller: string): string[] {
+  const out: string[] = [];
+  for (const name of accessibleCortexNames(undefined, caller)) {
+    try {
+      if (fs.existsSync(getIndexDbPath(name))) out.push(name);
+    } catch {
+      // A branch whose name is not a valid cortex name has no index.
+    }
+  }
+  return out;
 }
 
 /**
