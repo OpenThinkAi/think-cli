@@ -395,8 +395,8 @@ export function wrapForAgent(
     const provAttr   = escapeAttr(provRaw);
     // AGT-466: add trust tier attribute to the envelope tag.
     const trustAttr  = escapeAttr(tierRaw);
-    // Issue #87: mark superseded entries (visible only via --include-superseded
-    // or --full) so a hidden record is distinguishable from an absent one.
+    // Issue #87: mark superseded entries (think 4.0 returns them like any
+    // other) so a replaced record is distinguishable from a current one.
     const supersededAttr = entry.superseded_by
       ? ` superseded_by="${escapeAttr(entry.superseded_by)}"`
       : '';
