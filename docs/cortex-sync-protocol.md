@@ -20,8 +20,8 @@ and it respects the same data-model invariants documented in
 
 **v1 carries memory lines only.** There is no separate write-tier kind to carry —
 that write tier was removed in `3.0.0`, and even before that, its entries never
-synced (enforced contract). Long-term events and retros ride their own push/pull paths
-in the git/fs adapters and are explicitly out of scope here; they can be added
+synced (enforced contract). Long-term events, and the retro rows written before think 4.0, ride their own
+push/pull paths in the git/fs adapters and are explicitly out of scope here; they can be added
 as parallel line-kinds in a later revision without changing the cursor
 mechanics below.
 
@@ -323,8 +323,8 @@ appends it to the peer's bucket file.
 
 The fixed `content` placeholder and `deleted_at` are there for peers older than
 3.3.0, which don't know the kind: their daemon treats the line as a soft-delete
-of `id` and hides the row from recall, and their adapters, reindex and
-compaction backfill skip any line with `deleted_at`. Nothing errors. Such a peer
+of `id` and hides the row from recall, and their adapters and reindex
+skip any line with `deleted_at`. Nothing errors. Such a peer
 keeps the text in its index until it upgrades and runs `think reindex`.
 
 Peers on 3.3.0 or later apply the line wherever they read it (daemon pull loop,
@@ -346,15 +346,16 @@ surface to another.
 `think forget <id>` (daemon required, like `think delete`):
 
 - removes the entry's row from the local index: text, embedding, full-text
-  index entry and compaction links (SQLite `secure_delete` is on for the
+  index entry and any compaction links left from think 3.x (SQLite
+  `secure_delete` is on for the
   delete; the WAL may hold old pages until its next checkpoint);
 - deletes the entry's tags in the same step. Tags are local and never synced,
   so each peer deletes its own when it applies the tombstone;
 - drops the entry's line from the outbox if it was never pushed, so it never
   leaves the machine;
 - queues the tombstone for every sync surface above;
-- lists any compacted entries that summarise the forgotten one. Those are
-  separate memories with their own text; forget them too if needed.
+- lists any entries a think 3.x compaction made from the forgotten one. Those
+  are separate memories with their own text; forget them too if needed.
 
 It does **not** rewrite history. The original line stays in the cortex's L1
 JSONL files, in the git remote's history and in every clone, and in fs-synced
@@ -423,7 +424,7 @@ made them. `think forget` is the deletion that reaches every sync surface.
 Peers on think 3.9.0 or earlier do not apply either line. Neither has a
 `content` field: the older pull loop ignores a line without one, older
 `think reindex` and both adapters read lines through a parser that requires
-one, and the older compaction scan skips any `kind` other than `memory`.
+one, and the compaction scan those versions ran skips any `kind` other than `memory`.
 Nothing errors and nothing is partly applied; the entries stay visible on that
 peer. Because the pull loop does not go back to a commit it has passed, such a
 peer applies a batch it pulled while it was older only when it runs `think

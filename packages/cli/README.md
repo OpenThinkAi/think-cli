@@ -16,7 +16,15 @@
 
 Local-first CLI that gives AI agents persistent, searchable memory.
 
-`@openthink/think` — **vector recall**, **resident daemon**. The core reframe: recall is cheap enough to call implicitly on every agent turn. Vectors come from a resident `bge-small-en-v1.5` embedding model, so the right entry comes back even when the vocabulary doesn't overlap. Writing a memory only stores it and embeds it locally: no model is called. The daemon holds the model in memory and serves CLI calls over a Unix socket — no cold start per recall. A Claude Code `UserPromptSubmit` hook and an MCP server both talk to that same daemon, giving you automatic per-prompt orientation and agent-initiated mid-turn recall. Full design: [docs/architecture.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/architecture.md).
+`@openthink/think` — **vector recall**, **tags**, **resident daemon**. Writing a memory only stores it and embeds it on your machine: no model is called, and no memory is ever rewritten, replaced or hidden. Three commands do the reading:
+
+| Command | Who runs it | What it does |
+| --- | --- | --- |
+| `think recall` | an agent | Searches all memories. Read-only. |
+| `think tag` | an agent | Records which recalled memories had real value for that search. |
+| `think about` | the hook, or an agent | Returns the memories tagged under similar searches. Reads tags only. |
+
+Vectors come from a resident `bge-small-en-v1.5` embedding model, so the right entry comes back even when the vocabulary doesn't overlap. The daemon holds the model in memory and serves CLI calls over a Unix socket, so there is no cold start per recall. A Claude Code `UserPromptSubmit` hook and an MCP server both talk to that same daemon. Full design: [docs/architecture.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/architecture.md).
 
 ## Install
 
@@ -26,7 +34,7 @@ Requires **Node 22.5+** (uses `node:sqlite`).
 npm install -g @openthink/think
 ```
 
-**Coming from 0.6.x?** Your existing store is read as-is — the first daemon launch reindexes it into the vector index (one-time, typically under a minute on a real-size corpus). See [Upgrading to 3.0](#upgrading-to-30) for what this release removed and what it repairs for you.
+**Upgrading?** `think update` moves any earlier version to the current one. [Upgrading to 4.0](#upgrading-to-40) lists what 4.0 removed and what it changes for you without being asked; [Upgrading to 3.0](#upgrading-to-30) covers the release before it. A store from 0.6.x is read as-is: the first daemon launch reindexes it into the vector index (one-time, typically under a minute on a real-size corpus).
 
 > **Claude subscription.** think's LLM work — summaries, the dashboard, the long-term digest — defaults to Anthropic through the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), distributed under Anthropic's commercial terms, so a subscription is needed out of the box. Point those operations at your own model instead and nothing calls Anthropic — see [Choosing which model runs what](#choosing-which-model-runs-what). Recording and recall never call an LLM at all.
 
@@ -34,24 +42,26 @@ npm install -g @openthink/think
 
 > **Every write is a memory or an event, and every one of them goes through the resident daemon.** There is no other write tier.
 
-Two kinds, three write commands (`think retro` writes a memory tagged with its repo). Reads go through the same daemon, so a write is recallable as soon as it is indexed.
+Two kinds, three write commands (`think retro` writes a memory with its repo as a topic). Reads go through the same daemon, so a write can be recalled as soon as it is indexed.
 
 ```bash
 # Writes
 think sync "shipped the auth fix"                     # memory — something you did
 think event "Decided to drop the Redis cache"         # event — a decision, deploy, incident, milestone
-think retro "hub tests need TEST_DATABASE_URL set"    # memory, tagged repo:<this repo> (retros are retired)
+think retro "hub tests need TEST_DATABASE_URL set"    # memory, with the topic repo:<this repo>
 
 # Reads
-think recall "auth token rotation"                    # semantic search across memories and events
-think tag "auth token rotation" 019a3f2c 019a41d7     # mark the recalled memories that had real value
+think recall "auth token rotation"                    # search all memories and events
+think about "auth token rotation"                     # the memories tagged under similar searches
+
+# Tags (local to this machine)
+think tag "auth token rotation" 019a3f2c 019a41d7     # these two recalled memories had real value
 think untag 019a3f2c                                  # remove a memory's tags (--all clears the cortex's)
-think about "auth token rotation"                     # the memories tagged under similar searches (reads tags only)
 
 # The daemon, and the two surfaces that talk to it
 think daemon status                                   # running state, pid, socket path, version
-think hook install                                    # Claude Code UserPromptSubmit hook → think about the session's searches on every prompt (until the first recall, at most a one-line nudge to run one); also runs after a compaction, so what the session saw can be injected again
-think mcp install                                     # MCP server → agent-initiated recall mid-turn
+think hook install                                    # Claude Code hook → on every prompt, the memories tagged under the session's searches
+think mcp install                                     # MCP server → recall, tag and about as tools
 
 # Health
 think doctor                                          # what's broken on this machine, and what --fix can repair
@@ -69,9 +79,25 @@ The daemon starts itself on the first CLI call and stays resident. `think daemon
 
 If even that write is impossible, the command exits non-zero rather than reporting a write that didn't happen.
 
+## Recall, tag, about
+
+**`think recall "<search text>"` searches.** It ranks every memory and event by similarity to the search text and by recency relative to the other candidates, and returns the top 8 (`--limit`). Nothing is left out: no memory is hidden, and recall does not read tags. The response starts with a `search: "..."` line and shows a short id after each entry's date. Piped output (what an agent sees) wraps each entry in `<recall-result>` delimiters and ends with the `think tag` command for that search, ready to fill in. `--json` prints `{"search": "...", "results": [...]}`.
+
+**`think tag "<search text>" <id>...` records what was worth finding.** An agent runs it after a recall, with the same search text and the ids of the few memories that had real value: not everything returned, and not everything relevant. A tag is one row in a local table: the search text, its embedding, one memory id and the time. Ids may be shortened as recall prints them. Every id must match exactly one live memory, or the command fails and writes nothing. Tagging the same memory under the same search text again refreshes that tag. There is no negative mark; `think untag <id>...` removes a memory's tags (`--search "<text>"` narrows it to one search, `--all` clears the cortex's tags).
+
+**`think about "<search text>"` brings tagged memories back without a search.** It embeds the search text, finds past searches close to it (similarity 0.75 or more), and returns the memories those searches tagged: at most five, the ones tagged by more similar searches first, newer first between equals. It never searches the memories themselves, so a memory nobody tagged is not returned; `think recall` is always the full search. Both numbers are settings (`think config set about.limit <1-50>`, `think config set about.threshold <n>`) and flags. Its output carries no ids, so what it returns cannot be tagged. With nothing to return it prints nothing.
+
+**Tags never leave the machine.** They live in the cortex's local index, are never synced, and survive `think reindex --force`. Each person's tags reflect their own work, and if they go wrong you can clear them (`think untag --all`) and start again from the memories, which tags never change. `think forget` deletes a memory's tags with it.
+
+**The hook runs `think about`, never recall.** With `think hook install`, every prompt in Claude Code looks up the searches the agent has already run in that session and injects the memories tagged under similar ones: up to five, without ids, and never one the session has already seen. Before the agent's first recall there is nothing to look up, so the hook stays silent, apart from one line, once per session, saying no recall has run yet (only on a message of 20 characters or more). When Claude Code compacts the session's context, the seen-list resets, since the agent has lost what it had. If the daemon is not running the hook returns at once with nothing. The message you type is never used as a search. The hook is optional: without it, recall and tag work from the instruction block alone.
+
+**The MCP server** (`think mcp install`) offers the same things as tools: `think_recall`, `think_tag`, `think_about` and `think_sync`.
+
+A table that starts empty returns nothing, so 4.0 comes with a one-off way to tag existing memories from past Claude Code sessions: [docs/backfill-tagging.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/backfill-tagging.md).
+
 ## Cortex — where your AI's memory lives
 
-A cortex is one memory workspace: a local SQLite index holding memories, events, retros and sync state, plus a backend that propagates entries to the other machines reading the same cortex.
+A cortex is one memory workspace: a local SQLite index holding memories, events and sync state (and, on this machine only, tags), plus a backend that propagates entries to the other machines reading the same cortex.
 
 ```bash
 # A synced folder
@@ -113,13 +139,19 @@ Supported, over the git backend — it's what the daemon's push-debouncer, pull 
 
 `think pull <cortex>` prints what another cortex has already synced into your local store, without switching to it.
 
-#### No compaction on a shared cortex
+#### Teammates on older versions
 
-Writing a memory only stores it: `think sync` makes no model call, and nothing compacts memories, on any machine. think 4.0 removed compaction along with `think compaction`, which now only says it was removed. The settings that steered it (every key under `compaction`, such as `compaction.supersedes`) were retired with it: a `config.json` or team document that still sets one loads and applies as before, think prints one line saying the key was retired in 4.0, and `think config set` accepts it with the same note. Compacted entries an older version wrote stay in the cortex and are still searched.
+A team does not have to upgrade together. A 4.0 machine writes memories of the same shape as before, and reads what a 3.x machine writes:
+
+- A rewrite a 3.x machine's compaction produces arrives as one more memory, next to the original it was made from. Recall returns both.
+- A retro written on 3.x is stored as a memory. A `think retro` written on 4.0 reaches a 3.x machine as a memory too, so that machine's recall finds it but its retro-only views do not.
+- By default a 3.x machine compacts other people's entries as well as its own, so near-duplicate pairs keep arriving until that machine upgrades.
+
+Tags are not shared, so nothing about tagging depends on what teammates run.
 
 #### Team settings
 
-A shared cortex can carry one settings document, so a team does not need its own install script to keep machines alike. It can set which of each machine's own LLM providers runs which operation, the startup-backfill mode, a minimum think version, and an optional addendum of agent guidance.
+A shared cortex can carry one settings document, so a team does not need its own install script to keep machines alike. It can set which of each machine's own LLM providers runs which operation, a minimum think version, and an optional addendum of agent guidance.
 
 ```bash
 think team init team.json && think team publish team.json   # whoever maintains it
@@ -145,7 +177,7 @@ think delete --id <id>   # soft delete: hidden on every peer, text kept
 think forget <id>        # erase: text and embedding removed on every up-to-date peer and hub
 ```
 
-To take back many entries at once, select them instead of naming them. A bulk delete only ever selects live memories, never retros or events:
+To take back many entries at once, select them instead of naming them. A bulk delete only ever selects live memories, never events:
 
 ```bash
 think delete --author proxy --source github: --until 2026-10-31 --dry-run   # counts by author and month, a sample, no change
@@ -171,7 +203,7 @@ think init --yes --recall cli              # no hook, no MCP server: agents run 
 
 There is one template. think records every file it wrote a block into, so `think update` can refresh all of them and `think doctor` can enumerate them.
 
-Retros were retired in 4.0. Retros already stored became ordinary memories, and recall returns them as memories; a retro a teammate on 3.x writes is stored as a memory when it is pulled. `think retro "<text>"` is kept so instructions already in repos keep working: it writes a memory, text exactly as written, tagged `repo:<context>` with the git repo it runs in (or `--context <name>`), with no length floor and no near-duplicate check. `think init --retro` writes nothing and says so, and `think update` removes the retro block earlier versions wrote into a repo's `CLAUDE.md` or `AGENTS.md`, leaving the text around it as it was. Retro curation went with retros: the daemon no longer merges, promotes or relegates them on a schedule, and `think curate-retros` and `think retro-migrate` (which folded per-repo cortices into a home cortex) now only say they were removed in 4.0 and exit non-zero. Their settings, `cortex.curationIntervalHours`, `cortex.retroRelegateAfterRuns` and `cortex.retroValueSignal`, are accepted with a one-line note that they were retired, like the other retired keys.
+Retros were retired in 4.0, and the block no longer mentions them. `think retro "<text>"` is kept so instructions already in repos keep working: it writes an ordinary memory, text exactly as written, with the topic `repo:<context>` for the git repo it runs in (or `--context <name>`). `think init --retro` writes nothing and says so, and `think update` removes the retro block earlier versions wrote into a repo's `CLAUDE.md` or `AGENTS.md`, leaving the text around it as it was. See [docs/retro-locality.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/retro-locality.md).
 
 The block opens with one paragraph on recall. Every version of it says to run `think recall "<topic>"` at the start of a session and before anything significant; what it adds matches the machine:
 
@@ -322,7 +354,7 @@ JSON back means the server enforces schemas. Prose back means it doesn't.
 
 ## Data
 
-- **Cortex index:** `~/.think/index/<cortex>.db` — memories, events, retros, long-term events and sync state, plus the vector index, in one SQLite file per cortex.
+- **Cortex index:** `~/.think/index/<cortex>.db` — memories, events, long-term events and sync state, plus the vector index, in one SQLite file per cortex. The same file holds the cortex's tags, which exist only here: they are not in the canonical store and are never synced.
 - **Canonical store:** `~/.think/repo/` — the git-backed log the index is rebuilt from (`think reindex`).
 - **Daemon:** `~/.think/daemon.sock`, `~/.think/daemon.pid`.
 - **Config:** `~/.config/think/config.json` (under a custom `THINK_HOME`, `<THINK_HOME>/config/config.json`).
@@ -330,13 +362,64 @@ JSON back means the server enforces schemas. Prose back means it doesn't.
 
 Override the data directory with `$THINK_HOME`.
 
+## Upgrading to 4.0
+
+4.0 removes compaction and hiding, and retires retros. Tags take their place. It is a major version because it removes documented commands and changes what recall returns.
+
+`think update` installs `@openthink/think@latest` and crosses majors. While 4.0 is in release candidates, install one by hand with `npm install -g @openthink/think@rc`. A machine on a release candidate (for example `4.0.0-rc.1`) then follows that channel: `think update` installs the next candidate when it is the newest version, and the full release once one is published. A machine on a full release is never moved onto a release candidate.
+
+### What changes without being asked
+
+Nothing here needs a decision from you, and no memory is deleted.
+
+- **Every hide is reverted.** The first time 4.0 opens a cortex's index, memories that 3.x marked as replaced are visible again, and hide proposals held for review are discarded. Entries hidden for more than 14 days had lost their embeddings; the daemon embeds them again in the background after it starts.
+- **Stored retros become memories.** Content and topics are untouched.
+- **Recall returns more.** An original and the rewrite a compaction made from it both come back, as do entries that were hidden. Compacted entries written by earlier versions stay as ordinary memories.
+- **Instruction blocks are rewritten.** `think update` refreshes every managed block to the recall-and-tag text and removes the retro block from repos.
+- **The hook changes job.** It injects memories tagged under the session's searches where it used to run recall on your message. Run `think hook install` once more so the hook is also registered for the after-compaction event; `think doctor` warns until you do.
+- **Nothing calls a model when you write.** `think sync`, `think event` and `think retro` store and embed locally. Summaries, the dashboard and the long-term digest are the LLM work that remains.
+
+### Removed in 4.0, and what to use instead
+
+Each removed command exits non-zero with one line saying it was removed.
+
+| Removed | Use instead |
+| --- | --- |
+| `think compaction` (incl. `retry`, `backfill`) | nothing: no memory is compacted. `think tag` and `think about` do the job of bringing the right memories back. |
+| `think supersession` | nothing: no memory is hidden, so there is nothing to list or revert. |
+| `think expand` and the `think_expand` MCP tool | `think recall` |
+| `think brief` | `think recall "<repo> <topic>"`, or `think about "<topic>"` |
+| `think retro-usage` | nothing: recall keeps no retro statistics. |
+| `think curate-retros` | nothing: retros are ordinary memories, and nothing merges, promotes or relegates them. |
+| `think retro-migrate` | nothing: there are no retros to move. |
+| `think init --retro` | `think init`; the flag prints a note and writes nothing. |
+| `think recall --include-superseded` | `think recall`; the flag is accepted and does nothing. |
+
+### Breaking for scripts
+
+- `think recall --json` prints one object, `{"search": "...", "results": [...]}`, where it printed a bare list. Read `results`.
+- `think recall`'s text output gains a first line (`search: "..."`) and a short id on each entry line. `--full` only lifts the 200-character truncation now.
+- `think recall --kind retro` prints a note and searches memories; add `--topic repo:<context>` for one repo.
+- The `think_recall` MCP tool answers in the same form as `think recall` for agents, with ids, where it returned a bulleted list.
+- `think team show --json` no longer has `compaction` under `settings`; retired keys are listed under `retired`.
+- The daemon's `status` no longer reports the compaction queue.
+
+### Retired settings
+
+A retired setting is accepted, never refused: `config.json` loads, `think config set` writes it and exits 0, and a team document that sets one still applies. think prints one line saying the key was retired in 4.0.
+
+- every key under `compaction` (`enabled`, `supersedes`, `startupBackfill`, `designated` and the rest)
+- `cortex.pruneSupersededGraceDays`
+- `cortex.retroMinLength`, `cortex.retroNearDupThreshold`
+- `cortex.curationIntervalHours`, `cortex.retroRelegateAfterRuns`, `cortex.retroValueSignal`
+- `recall.qualityBoost`, `recall.qualityPenalty`
+- the model-routing operations `compaction`, `supersession` and `retro-dedupe`
+
 ## Upgrading to 3.0
 
-`think update` installs `@openthink/think@latest` and crosses majors, so a machine on 2.x reaches 3.0 with no extra step.
+`think update` crosses majors, so a machine on 2.x reaches the current version with no extra step. This section lists what 3.0 removed.
 
-A machine on a release candidate (for example `4.0.0-rc.1`) follows its channel: `think update` installs the next candidate (`4.0.0-rc.2`) when that is the newest version, and the full release once one is published. A machine on a full release is never moved onto a release candidate; install one by hand with `npm install -g @openthink/think@rc`.
-
-### Removed, and what to use instead
+### Removed in 3.0, and what to use instead
 
 Each removed flag or command exits non-zero with a one-line pointer to its replacement rather than being quietly ignored or reported as a generic unknown command.
 
@@ -409,7 +492,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think cortex status` |  | Show sync status for the active cortex |
 | `think cortex migrate` |  | Migrate cortex storage from git to a local folder |
 | `think cortex migrate-layout` | `[cortex]` | One-time: nest cortex files under <branch>/ for every branch |
-| `think recall` | `<query>` | Search memories, events and retros |
+| `think recall` | `<query>` | Search memories and events |
 | `think tag` | `<search-text> <ids...>` | Record which recalled memories had real value, under the search that found them |
 | `think untag` | `[ids...]` | Remove tags from memories, or every tag in the cortex |
 | `think about` | `<search-text>` | Return the memories tagged under searches similar to this one |
@@ -579,19 +662,19 @@ To tune this add to your config:
 
 See [SECURITY.md](https://github.com/OpenThinkAi/think-cli/blob/main/SECURITY.md) for the full threat model and vulnerability disclosure process. A few points worth surfacing up-front:
 
-- **Pulled entries from peers are untrusted content.** When you pull a cortex from another peer, the memories, retros and long-term events that land in your local DB were written by them. We escape `<data>` delimiters when feeding them to your Claude agent, and pattern-match a short list of common injection phrasings, but this is opportunistic warning, not a security boundary. A malicious peer can trivially bypass it with paraphrase, translation, or novel phrasing. **Treat a cortex peer with the same trust level you'd give any other source of data your AI agent will read — do not add a cortex peer you don't trust.**
+- **Pulled entries from peers are untrusted content.** When you pull a cortex from another peer, the memories, events and long-term events that land in your local DB were written by them. We escape `<data>` delimiters when feeding them to your Claude agent, and pattern-match a short list of common injection phrasings, but this is opportunistic warning, not a security boundary. A malicious peer can trivially bypass it with paraphrase, translation, or novel phrasing. **Treat a cortex peer with the same trust level you'd give any other source of data your AI agent will read — do not add a cortex peer you don't trust.**
 - **`cortex.repo` is security-sensitive configuration.** `think cortex setup` validates the URL shape on input, but if you edit `~/.config/think/config.json` by hand (or follow a tutorial that tells you to), a malformed URL can give an attacker code execution the next time you run a cortex-syncing command. Accepted prefixes: `https://` (preferred), `ssh://`, `git://`, `<user>@<host>:<path>` (ssh shortcut — any username and hostname, e.g. `git@github.com:org/repo.git` or `gitlab@self-hosted.example:group/repo.git`), and `http://` (permitted but not recommended — traffic is unencrypted).
 - **Upgrade compatibility note.** Prior versions did not validate `cortex.repo` on read. If you configured a `file://` URL or a bare filesystem path for local testing, you'll see a clear error on the next cortex operation after upgrading — those forms are no longer accepted. Re-run `think cortex setup` with one of the supported transports, or edit `config.json` to remove the `repo` field for offline-only mode.
 - **`THINK_NO_UPDATE_CHECK`** disables the once-per-24-hours `npm view @openthink/think` call that powers the update banner. Set to any of `1`, `true`, or `yes` (case-insensitive). Useful for air-gapped machines, privacy-sensitive environments, or CI where outbound network calls aren't desirable.
 
 ## Further reading
 
-- [docs/architecture.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/architecture.md) — the five layers, the entry model, write and read paths, daemon internals.
+- [docs/architecture.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/architecture.md) — the five layers, the entry model, tags, write and read paths, daemon internals.
 - [docs/backfill-tagging.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/backfill-tagging.md) — the one-off pass that tags existing memories from past Claude Code sessions: how an agent judges each past recall and writes backfilled tags.
-- [docs/retro-locality.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/retro-locality.md) — where retros live and how they are scoped at recall.
+- [docs/retro-locality.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/retro-locality.md) — what `think retro` writes now that retros are retired, and how the repo topic affects recall.
 - [docs/cortex-sync-protocol.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/cortex-sync-protocol.md) — the authenticated push/pull wire format for a cortex hub.
 - [docs/byo-hub-dogfood.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/byo-hub-dogfood.md) — running two peers against one self-hosted hub.
-- [docs/history/iterative-learning-v2.md](https://github.com/OpenThinkAi/think-cli/blob/main/docs/history/iterative-learning-v2.md) — the earlier retro design, kept for context; superseded on locality.
+- [docs/history/](https://github.com/OpenThinkAi/think-cli/blob/main/docs/history/) — the two retro design documents, kept as history. Retros were retired in 4.0.
 - [CONTRIBUTING.md](https://github.com/OpenThinkAi/think-cli/blob/main/CONTRIBUTING.md) · [SECURITY.md](https://github.com/OpenThinkAi/think-cli/blob/main/SECURITY.md) · [CHANGELOG.md](https://github.com/OpenThinkAi/think-cli/blob/main/CHANGELOG.md)
 
 ---

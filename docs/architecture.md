@@ -1,25 +1,49 @@
-> This is the design doc that drove the current architecture (originally built as a major redesign shipped in `@openthink/think@1.0.0-alpha.1`, then simplified further in `3.0.0` when the pre-daemon write tier was removed). Engineering details may have shifted slightly during and after the build — the canonical surface is the CLI itself; this captures intent and architecture. Historical file name: `docs/think-v3.md`.
+> This document describes how think is built as of 4.0: what the layers are, what an entry and a tag are, and what each command does to them. The CLI itself is the canonical surface; this captures the structure and the reasons. Earlier designs are in [`docs/history/`](history/).
 
 ---
 
-# Architecture — resident daemon, vector recall
+# Architecture — memories, tags, resident daemon
 
-## The reframe
+## The idea
 
-think's design used to be "local-first memory, sync via folder." It is now **"agent memory anchored in current intent, retrieved by topic in <100ms."** Three properties drove that redesign; the first and third still hold:
+think gives agents memory that is searched by meaning and answered in well under a second. Four properties hold it together:
 
-1. **Vector recall** — `recall` becomes a semantic similarity search, not FTS. The agent gets the right entries even when the query and the stored text don't share vocabulary.
-2. **Write-time compaction** — when a memory landed, the daemon folded its trajectory into a single self-contained line (an LLM call). think 4.0 removed compaction: writing a memory only stores it.
-3. **Resident daemon** — a long-lived process holds the embedding model in memory. CLI calls talk to it over a Unix socket. No cold-start per `recall`.
+1. **Writing only stores.** A write appends the entry, embeds it on the machine and indexes it. No model is called, and no memory is ever rewritten, replaced or hidden.
+2. **Recall is a search over everything.** It is semantic similarity search, weighted by relative recency. It is read-only.
+3. **Tags record what was worth finding.** After a recall, the agent that ran it says which of the returned memories had real value. Each such mark is a tag: one search attached to one memory, kept in a local table. `think about` reads only that table and returns the memories tagged under similar searches.
+4. **A resident daemon** holds the embedding model in memory. CLI calls talk to it over a Unix socket, so there is no cold start per call.
 
-The point is not "search is faster." The point is that recall becomes **cheap enough to call implicitly on every agent turn**, which inverts the discipline: the agent no longer has to decide *when* to recall — the system recalls *always* and filters to relevance.
+Three commands, one job each:
+
+| Command | Who runs it | Reads | Writes |
+|---|---|---|---|
+| `think recall` | an agent | all memories | nothing on disk |
+| `think tag` | an agent | the ids it is given | the tags table (the only writer; `think untag` removes) |
+| `think about` | the hook; an agent or skill on purpose | the tags table, then memories by id | nothing |
+
+Why tags and not a rewrite: what is limited is attention per question (a handful of results), not storage. Choosing a few entries per question loses nothing permanently. A rewrite that stands in for its original decides what matters once, before anyone has asked; think did that until 4.0 and it lost detail and hid entries that were not replacements. Most of a cortex is a log of things that happened, and a later event does not make an earlier one false.
+
+Tagged memories are a shortcut, never a replacement. `think recall` always searches all memories regardless of tags.
+
+## Words
+
+| Word | Meaning |
+|---|---|
+| memory | What `think sync` writes: what happened. |
+| event | What `think event` writes: a decision, deploy, incident or milestone. |
+| search text | The string an agent passes to `think recall`. It is not the message the user typed. |
+| tag | One row in a local table: one search attached to one memory. It holds the search text, its embedding, the memory id and the time. A memory can carry many tags. |
+
+Nothing is stored as a link between memories, and nothing is stored as a named tag. Two memories are connected when similar searches have tagged both.
+
+Two older senses of "tag" still appear in the code and CLI and are unrelated: a **topic** (`--topic`, and the `repo:<context>` topic `think retro` adds) is a label on an entry that syncs with it; a **provenance tag** says where a recalled entry came from.
 
 ## Architecture (five layers)
 
 ```
 ┌─────────────────────────────────────────────────┐
 │  L5: Agent integration                          │
-│  Claude Code UserPromptSubmit hook + MCP server │
+│  Claude Code hook + MCP server                  │
 └─────────────────────────────────────────────────┘
                        ↕
 ┌─────────────────────────────────────────────────┐
@@ -30,14 +54,14 @@ The point is not "search is faster." The point is that recall becomes **cheap en
 ┌─────────────────────────────────────────────────┐
 │  L3: Daemon (resident process)                  │
 │  Embedding model resident, vector search,       │
-│  sync loops                                     │
+│  sync loops, each session's searches            │
 └─────────────────────────────────────────────────┘
                        ↕
 ┌─────────────────────────────────────────────────┐
 │  L2: Local index (SQLite, per-cortex)           │
 │  ~/.think/index/<cortex>.db                     │
-│  Rows + embeddings + seq numbers + compaction   │
-│  links. Fully derivable from L1.                │
+│  Rows + embeddings + seq numbers, derivable     │
+│  from L1. Plus the tags table, which is not.    │
 └─────────────────────────────────────────────────┘
                        ↕
 ┌─────────────────────────────────────────────────┐
@@ -49,10 +73,12 @@ The point is not "search is faster." The point is that recall becomes **cheap en
 
 **Invariants:**
 
-- **L1 is the only source of truth for memories.** L2's copy of them is purely derived; deleting it rebuilds. The one exception is the `tags` table, which is local-only state beside the memories (see below): it is not in L1, so deleting the index file deletes the tags, and `think reindex --force` leaves them in place.
-- **L1 is the only thing that syncs.** Vectors are recomputed locally per peer.
+- **L1 is the only source of truth for memories.** L2's copy of them is purely derived; deleting it rebuilds. The one exception is the `tags` table, which is local-only state beside the memories: it is not in L1, so deleting the index file deletes the tags, and `think reindex --force` leaves them in place.
+- **L1 is the only thing that syncs.** Vectors are recomputed locally per peer. Tags never leave the machine.
+- **Memories are never changed by reading or tagging.** Recall writes nothing to disk and does not read the tags table. A tag never modifies the memory it points at.
+- **Nothing is hidden.** Recall leaves out only deleted entries (and quarantined sources, by the trust-tier policy).
 - **Per-cortex isolation** at both L1 (git branches) and L2 (separate SQLite files). Cross-cortex queries federate.
-- **Older JSONL stays readable.** The current schema only adds optional fields to L1; a peer running older code ignores fields it doesn't recognize.
+- **Older JSONL stays readable.** The schema only adds optional fields to L1; a peer running older code ignores fields it doesn't recognize.
 
 ## The entry model
 
@@ -65,10 +91,10 @@ Single unified L1 entry shape across all kinds:
   "author": "Matt",
   "origin_peer_id": "2220...",
   "kind": "memory",                 // memory | event (retro on lines written before think 4.0)
-  "content": "...",                 // for memory: compacted by daemon; for retro/event: preserved as-written
-  "topics": ["..."],                // from --topic (and `repo:<context>` for retros); no model adds topics since think 4.0
-  "supersedes": [],                 // ids this entry replaced; set by compaction or the retro supersession check (both removed in think 4.0)
-  "compacted_from": null,           // for memory only: raw entry ids this compaction folds; null = raw entry
+  "content": "...",                 // stored exactly as written
+  "topics": ["..."],                // from --topic, plus `repo:<context>` for `think retro`
+  "supersedes": [],                 // written by think 3.x; read and reported, never acted on
+  "compacted_from": null,           // written by think 3.x on a compacted entry; null otherwise
   "deleted_at": null                // soft-delete tombstone (`think delete`)
 }
 ```
@@ -79,19 +105,19 @@ Two L1 line kinds are not entries: `delete-batch` and `restore-batch` name other
 
 ### Kinds
 
-| Kind | Semantics | Compaction? | Supersession check? |
-|---|---|---|---|
-| `memory` | Freeform observation, the sync stream | No (removed in think 4.0) | No |
-| `retro` | Retired in think 4.0. Found only on L1 lines written earlier; every ingest path (pull loop, outbox replay, `think reindex`) and the daemon's `sync` store it as `memory`, topics kept | No | No |
-| `event` | Notable thing happened — milestone, decision, incident | No | No (events accumulate, don't conflict) |
-| `tombstone` | Not an entry: `think forget` erasure marker carrying only target `ids`. Peers delete the targeted rows and never re-ingest them. See [cortex-sync-protocol.md](cortex-sync-protocol.md#tombstones-in-l1-and-the-gitfs-adapters) | No | No |
+| Kind | Semantics |
+|---|---|
+| `memory` | Freeform observation, the sync stream. |
+| `event` | Notable thing happened: milestone, decision, incident. Events accumulate and do not conflict. |
+| `retro` | Retired in think 4.0. Found only on L1 lines written earlier; every ingest path (pull loop, outbox replay, `think reindex`) and the daemon's `sync` store it as `memory`, topics kept. |
+| `tombstone` | Not an entry: the erasure marker `think forget` writes, carrying only target `ids`. Peers delete the targeted rows and never re-ingest them. See [cortex-sync-protocol.md](cortex-sync-protocol.md#tombstones-in-l1-and-the-gitfs-adapters). |
 
 No sub-kinds. Topics carry orthogonal structure when needed.
 
-### L2 schema additions
+### L2 schema
 
 ```
-entries (
+memories (
   -- mirror of L1 fields:
   id, ts, author, origin_peer_id, kind, content, topics_json,
   supersedes_json, compacted_from_json, deleted_at,
@@ -102,133 +128,173 @@ entries (
   activity_seq INTEGER        -- stable position from ORDER BY ts ASC, id ASC
 )
 
-compaction_links (raw_id, compacted_id)   -- written by compaction (removed in think 4.0); nothing reads it
-sync_cursors (...)                         -- carried over from the pre-daemon tool
-
-tags (                                     -- local only; never synced, never in L1
+tags (                        -- local only; never synced, never in L1
   id INTEGER PRIMARY KEY,
-  query TEXT,                -- the search text
-  embedding BLOB,            -- the search text embedded once, as a whole
+  query TEXT,                 -- the search text
+  embedding BLOB,             -- the search text embedded once, as a whole
   embedding_model TEXT,
-  memory_id TEXT,            -- indexed; one row = one search attached to one memory
+  memory_id TEXT,             -- indexed; one row = one search attached to one memory
   created_at TEXT,
-  source TEXT                -- 'live' | 'backfill'
+  source TEXT                 -- 'live' | 'backfill'
 )
 ```
 
-A tag never modifies the memory it points at, and `think recall` does not read the `tags` table.
+The index also keeps tables and columns that think 3.x wrote and nothing reads any more (compaction links, superseded marks, the retro curator's tables). They are left in place; no migration drops them.
+
+## Tags
+
+A tag is one row: one search attached to one memory.
+
+- **The key is the agent's search text**, never the user's message. Agents word searches very differently from the question they were asked, so keeping one kind of key means lookups compare like with like.
+- **The search text is embedded once, as a whole.** One embedding per word would behave like several one-word recalls merged, and would lose the fact that the terms were asked together.
+- **Tags are positive only.** There is no way to mark a memory as bad. A memory with no tag may be poor, never seen, or seen by an agent that skipped the step.
+- **The agent that ran the recall judges.** It tags only the memories with real value for what it searched: not everything returned, and not everything relevant.
+- **One tag carries little weight.** A memory gains standing in what `think about` returns as more similar searches tag it. Removal (`think untag`) and relative recency are the counterweights.
+- **Tags are local.** No sync path reads or writes the table and a tag write queues nothing for the cortex. If tags go wrong they can be cleared and rebuilt from the memories, and each person's tagging stays their own.
+- **A deleted memory's tags go with it.** `think forget` deletes the tag rows in the same step as the memory, and a peer does the same when it applies a forget it pulled, so the search text does not stay behind. A soft delete (`think delete`) keeps the tags; they count again if the entry is restored.
+
+`source` says where a tag came from: `live` for one written in a session, `backfill` for one written by the one-off pass over past sessions ([backfill-tagging.md](backfill-tagging.md)). A backfill write never changes a live tag.
 
 ## CLI surface
 
 ```
 # Writes
 think sync "<content>" [--topic <t>]         # kind=memory
-think retro "<content>" [--topic <t>]        # kind=memory, plus topic repo:<git repo> (or --context)
 think event "<content>" [--topic <t>]        # kind=event
+think retro "<content>" [--topic <t>]        # kind=memory, plus topic repo:<git repo> (or --context)
 
 # Reads
-think recall "<query>" [--scope active|accessible|all]
-                       [--cortex <name>] [--kind k] [--topic <t>]
-                       [--limit n] [--full] [--since <ISO-datetime>] [--json]
-think status [<cortex>]                      # alias for `think daemon status`; cortex arg scopes to one cortex
+think recall "<search text>" [--scope active|accessible|all]
+                             [--kind k] [--topic <t>] [--limit n] [--full]
+                             [--since <ISO-date>] [--json]
+think about "<search text>" [--limit n] [--threshold n]
+
+# Tags
+think tag "<search text>" <id>... [--source live|backfill]
+think untag <id>... [--search "<text>"]
+think untag --all [--search "<text>"] [--source live|backfill]
 
 # Daemon lifecycle
-think daemon start|stop|status               # explicit control
-think daemon install                         # drops a user-level launch agent (macOS) or systemd user service (Linux); no sudo required
+think daemon start|stop|status
 
 # Maintenance
-think reindex [<cortex>]                     # rebuild L2 from L1
+think reindex [<cortex>]                     # rebuild L2 from L1 (tags are kept)
 ```
 
 **`--scope` values:**
 
 - `accessible` (default) — all locally-cloned cortexes (any cortex whose L1 repo branch exists locally)
-- `active` — cortexes with CLI activity in the last ~24h (heuristic: updated L1 timestamp within the window)
-- `all` — same as `accessible`; reserved for future cross-peer remote federation (currently equivalent)
+- `active` — the active cortex only
+- `all` — same as `accessible`; reserved for future cross-peer remote federation
 
-**`--topic`:** Multiple `--topic` flags are accepted; the entry is tagged with all supplied topics (e.g. `think sync "..." --topic cli --topic daemon`).
+**`--topic`:** Multiple `--topic` flags are accepted on a write; the entry carries all supplied topics (e.g. `think sync "..." --topic cli --topic daemon`).
 
-**`--since <ISO-datetime>`:** Accepts `2026-05-01` or `2026-05-01T00:00:00Z`; filters results to entries written after the given timestamp.
+**Recall output:** a first line `search: "<search text>"`, then the top 8 entries, grouped by kind, each with its date, a short id, kind, cortex provenance when cross-cortex, and a 200-character headline (`--full` lifts the truncation). A short id is the id's first eight characters, lengthened until no other live memory in any cortex `think tag` searches shares it, so every id printed can be passed to `think tag`. The agent-facing form (piped output, or `--for-agent`) wraps each entry in a `<recall-result>` envelope and ends with one line giving the `think tag` command with the search text filled in. The `search:` line and the tag line are think's own text and sit outside every envelope; the memory text inside is untrusted. `--json` prints one object, `{"search": "<search text>", "results": [...]}`.
 
-**Recall output:** Each result includes the entry ID, kind, cortex provenance (when cross-cortex), and a 200-char content headline. IDs are always printed so they can be passed to `think tag` directly from recall output.
-
-**`think status` and `think daemon status`:** `think status [<cortex>]` is an alias for `think daemon status`; the optional cortex arg limits output to a single cortex. Both print daemon health, socket state, and last-sync timestamps per cortex.
-
-**`think daemon install`** drops a **user-level** agent (macOS `~/Library/LaunchAgents/`, Linux `~/.config/systemd/user/`). No sudo required. The daemon runs as the current user on login/session start.
-
-Default recall output: top-8 entries, **headlines-by-default** (200-char truncation unless `--full`), grouped by kind, cortex provenance shown when cross-cortex. `--json` for machine-readable: one object, `{"search": "<search text>", "results": [...]}`. Default `--scope=accessible` (all locally-cloned cortexes).
+**About output:** the tagged memories, in the same form whoever runs it, with no ids. What `think about` returns cannot be tagged: tags come only from a recall an agent ran. With nothing to return it prints nothing and exits 0.
 
 **CLI success messages:** `think sync` prints the entry ID and a human-readable status line. The raw internal status string from the daemon is not exposed directly.
 
-## Write path (kind=memory)
+## Write path
 
-**Synchronous (CLI waits, ~10-30ms):**
+The same for `think sync`, `think event` and `think retro`. Synchronous; the CLI waits about 10-30ms:
 
-1. CLI sends sync request to daemon over socket
-2. Daemon writes raw entry to L1 immediately (`compacted_from: null`)
-3. Daemon embeds raw entry, inserts L2 row with embedding + activity_seq
-4. Daemon returns: `{ entry_id, status: "stored" }`
-5. CLI prints success to user
+1. CLI sends a `sync` request to the daemon over the socket.
+2. Daemon writes the entry to L1 immediately.
+3. Daemon embeds the entry and inserts the L2 row with its embedding and `activity_seq`.
+4. Daemon returns `{ entry_id, status: "stored" }`.
+5. CLI prints success.
 
-That is all a write does: no model is called. A memory written while the daemon is stopped is indexed at the next daemon start (the L1 outbox replay).
+That is all a write does. No model is called, nothing is queued for later work, and no other entry is touched. The push loop then carries the L1 line to the cortex's backend.
 
-**No compaction.** think 4.0 removed compaction: its queue, its model call, `think compaction` (which now only says it was removed) and its `think doctor` check. Compacted entries written by an older version stay in L1 and L2 as they were.
+A write made while the daemon is stopped goes to the cortex's L1 outbox and is indexed at the next daemon start.
 
-For those older entries, recall returns compacted entries and the raw entries they fold, side by side: since think 4.0 it hides nothing.
+`think retro` differs from `think sync` only in adding the `repo:<context>` topic. See [retro-locality.md](retro-locality.md).
 
-**What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two marks a compaction leaves are local L2 state on the peer that compacted: `compaction_links` (which raw entries a compaction folds, reported by recall as `compacted_from`) and `superseded_at` / `superseded_by` (which entries the compaction replaced, reported as `superseded_by`). Recall reports both and filters on neither. No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones.
+## Read path: recall
 
-**Retros become memories.** Migration v26 sets `kind = 'memory'` on every row stored as `retro`, once, locally, without bumping `sync_version`; content and topics are untouched.
+Recall is vector math, retrieval and rendering. **No LLM at read time, and nothing written to disk.**
 
-**Upgrading to 4.0.** Migration v25 clears `superseded_at` / `superseded_by` on every memory and empties `supersession_proposals`, once, locally, without bumping `sync_version`. Entries whose embeddings were cleared while hidden are embedded again by the daemon in the background (`daemon/embedding-backfill.ts`), which embeds every live memory that has no embedding after each start. The embedding-prune pass clears only deleted entries' embeddings.
+1. Daemon embeds the search text (~30ms via the resident model).
+2. Federate across accessible cortexes (one query per cortex L2 file).
+3. Per cortex: cosine similarity search ranked by `cosine x recency_weight`. Metadata filters (`--kind`, `--topic`, `--since`) constrain the candidates before ranking.
+4. Drop deleted entries, and entries from quarantined sources. Nothing else is left out: entries think 3.x marked superseded, compacted entries and the originals they were made from are all returned like any other.
+5. Entries with the `repo:<context>` topic of the repo the caller is in get a small additive boost.
+6. Merge results across cortexes, re-rank, truncate to `--limit`.
+7. If the request carries a session id, the daemon notes the search text and the ids returned against that session, in memory only (see [Sessions](#sessions)).
+8. Render to CLI.
 
-## Write path (kind=event, and `think retro`)
+Activity-based recency: `recency_weight = exp(-decay x (current_seq - entry_seq))`, where `seq` is the entry's stable position in `ORDER BY ts ASC, id ASC` within its cortex. Recency is relative to the other entries, not age measured against today: a project untouched for a year still returns its own newest memories first.
 
-Synchronous: same as memory but `compacted_from: null` permanently. Text never gets rewritten.
+Recall does not read the tags table. A new memory can therefore always surface in recall and be tagged, however often older memories have been tagged.
 
-No model is called. `think retro` writes a memory tagged `repo:<context>`; think 4.0 removed the retro supersession check, the retro length and junk-shape gate, and the 0.95-cosine near-duplicate fold, so nothing is checked, folded, marked superseded or deleted as a duplicate.
+## Read path: about
 
-Events accumulate.
+`think about` reads only the tags table, in two lookups:
 
-## Read path
+1. Embed the search text. Keep the tags whose own search text is at least as close as the threshold (cosine 0.75 by default, `about.threshold`), and collect the memory ids they point at.
+2. Fetch those memories by id.
 
-Recall is pure vector math + retrieval + structured rendering. **No LLM at read time.**
+It never searches the memories themselves, so a memory whose text matches but carries no tag is not returned.
 
-1. Daemon embeds the query (~30ms via resident model)
-2. Federate across accessible cortexes (parallel SQL queries per cortex L2 file)
-3. Per cortex: cosine similarity search ranked by `cosine x recency_weight`
-4. Filter: drop deleted. Superseded entries and raw entries folded into a compaction are returned like any other (think 4.0)
-5. Merge results across cortexes, re-rank, truncate to `--limit`
-6. Render to CLI
+Order: a memory tagged by more distinct similar searches comes first; ties go to the newer memory, relative to the others being returned, with no cutoff and no penalty on age; then the closer search. It returns at most five (`about.limit`, 1 to 50).
 
-Activity-based recency: `recency_weight = exp(-decay x (current_seq - entry_seq))`, where `seq` is the entry's stable position in `ORDER BY ts ASC, id ASC` within its cortex. Decay tunable; default chosen so the last ~20 entries on any topic always dominate regardless of wall-clock spread.
+Skipped without error: a tag whose memory has been deleted or is not in the index (deletions also arrive from other machines); a tag embedded with a different embedding model than the current one (tagging the memory again re-embeds it); a memory from a quarantined source.
+
+Nothing is written, and the search text given to `think about` is not noted against any session: only a recall an agent ran counts as a search.
+
+## Tag path
+
+`think tag "<search text>" <id>...` goes through the daemon, which embeds the search text.
+
+1. Resolve every id against the live memories of the cortexes recall searches. Ids may be shortened and in any case. Each must match exactly one memory: an unknown id, or a shortened id matching several, fails the whole command and writes nothing.
+2. Embed the search text once.
+3. Write one row per memory into the index of the cortex that holds that memory. A row for the identical search text and memory already there has its time moved to now.
+
+`think untag` deletes rows and needs no daemon. Neither command changes a memory or queues anything for sync.
+
+## Sessions
+
+The hook needs to know what the agent has searched for in the current session, and recall must not write to disk. So the daemon keeps a small record per session, in memory only:
+
+- **Searches.** A recall that carries a session id (the CLI and the `think_recall` tool pass Claude Code's) notes its exact search text and the ids it returned. `session_searches` returns them.
+- **Seen memories.** The ids recalls returned, plus the ids the hook injected (`session_seen`). `about` with a `session_id` leaves these out.
+- **Told once.** Which sessions have had the one-line "no recall has run yet" notice (`no_recall_notice`).
+
+A session's record is dropped after six idle hours, and the daemon holds at most 500 sessions of 200 searches each. A daemon restart, including the one `think update` does, loses the records; the hook then has nothing to look up until the agent's next recall. That is accepted.
 
 ## Daemon
 
 **Process model:**
 
-- Single global daemon per user; one process serves all cortexes via cortex parameter on every API call
+- Single global daemon per user; one process serves all cortexes via a cortex parameter on every call
 - Per-user socket at `~/.think/daemon.sock` (macOS/Linux) or localhost TCP on Windows
-- Auto-start on first CLI call (CLI spawns detached + unrefs; no daemon-management package needed)
+- Auto-start on first CLI call (CLI spawns detached and unrefs). The hook is the exception: it never starts the daemon
 - Stays alive (restart cost = 1-2s model load + ~500MB resident memory)
-- Optional `think daemon install` drops a launch-agent / systemd-user-service file
 
-**API surface (JSON-line over socket):**
+**Requests (JSON-line over the socket):**
 
 ```
-recall(cortex|scope, query, opts)    → entries[]
+recall(query, opts)                  → entries[]
 sync(cortex, content, kind, topics?) → { entry_id, status }
-fetch(cortex)                        → pull from remote
+tag(query, ids, source?)             → what was written
+about(query | queries, opts)         → memories tagged under similar searches
+delete / delete_bulk / delete_restore / delete_batches
+forget(id)                           → erase, and delete the memory's tags
+session_searches / session_seen / session_compacted / no_recall_notice
 status(cortex?)                      → health/state/last-sync
-reindex(cortex)                      → rebuild L2 from L1
-shutdown                             → graceful stop
+ping, shutdown
 ```
 
 **Background loops:**
 
-- **Push**: on any L1 write, debounce 500ms, then `git commit && git push` per cortex
-- **Pull (polling)**: per cortex; active mode every 5-10s (recent CLI traffic), idle mode every 60-120s
-- **Pull (subscribe)**: WebSocket connection to think-serve proxy for near-realtime notifications; on notify, fetch immediately. Falls back to polling if disconnected.
+- **Push**: on any L1 write, debounce 500ms, then commit and push per cortex
+- **Pull (polling)**: per cortex; more often while there is recent CLI traffic, less often when idle
+- **Pull (subscribe)**: WebSocket connection to a `think serve` proxy for near-realtime notifications; on notify, fetch immediately. Falls back to polling if disconnected.
+- **Embedding backfill**: after each start, embeds every live memory that has no embedding, one row at a time, stopping on shutdown and carrying on at the next start
+- **Embedding prune**: clears the embeddings of deleted entries
+
+No loop calls a model.
 
 ## Embeddings + vector search
 
@@ -243,11 +309,12 @@ Two surfaces, both talk to the same daemon:
 
 1. **Claude Code `UserPromptSubmit` hook** — fires on every prompt and runs `think about` with the searches the agent has run in the session. It asks the daemon for the session's searches (the exact search text of each `think recall`, held in the daemon's memory), asks for the memories tagged under similar searches, and injects up to five of them via `hookSpecificOutput`, without ids, so an injected memory cannot be tagged. It does not search: it never calls recall, the user's message is not used as a search text, and it writes no tag. With no searches in the session, which is every session's first message, it has nothing to look up: on a substantial message (20 characters or more, trimmed) it injects one line saying no `think recall` has run yet, at most once per session (the daemon's `no_recall_notice` request remembers, in memory only, which sessions it has told), and otherwise nothing. The message is read only for its length. It never injects a memory the session has already seen: one a recall in the session returned, or one it injected earlier. It passes the session id to `about`, which leaves those out, then notes what it injected with the daemon's `session_seen` request; the seen-list lives in the daemon's memory beside the session's searches. When nothing new is found it injects nothing. The seen-list resets when the session's context is compacted, since the agent has then lost what it had: `think hook install` also registers the same script for Claude Code's `SessionStart` event with the `compact` matcher, and on it the hook sends the daemon a `session_compacted` request, which forgets the injected ids and stops counting earlier recalls as seen; the searches are kept. So the hook does not stand in for recall, and the managed block says so: in hook mode its recall paragraph (`lib/recall-mode.ts`) tells agents to run `think recall` at the start of a session and before anything significant, and that the hook only adds memories tagged under searches already run.
 
-2. **MCP server** — exposes `think_recall`, `think_sync`, `think_tag` and `think_about` as tools (`think_tag` and `think_about` behave as `think tag` and `think about`). Agent calls reflexively mid-turn because tool latency is <100ms. Best for topic shifts within a session.
 
-Both surfaces talk to the same daemon. The hook adds memories tagged under searches already run and does not replace recall; the MCP server handles agent-initiated recall.
+2. **MCP server** — exposes `think_recall`, `think_sync`, `think_tag` and `think_about` as tools. `think_recall` answers in the agent-facing recall form, with ids, and ends by saying to call `think_tag`; `think_tag` and `think_about` behave as the commands do, except that `think_about` answers in one line when nothing is tagged under a similar search.
 
-Neither is required. A machine can run one, or none and have agents run `think recall "<topic>"` in a shell. The managed block's opening paragraph tells agents which of these applies: it follows what is registered, or the `recall.mode` set with `think init --recall hook|mcp|cli`. `think doctor` asks only for the integrations the mode needs.
+The hook adds memories tagged under searches already run and does not replace recall; a hook reacts to something that has already happened and cannot fire because the agent realised it needs something. For that, an agent or a skill runs `think about` or `think recall` itself.
+
+Neither surface is required. A machine can run one, or none and have agents run `think recall "<topic>"` in a shell. The managed block `think init` writes tells agents two things about memory: run `think recall` at the start of a session and before anything significant, and run `think tag` with the search text and the ids of the few memories that had real value. Its opening paragraph also says which surfaces apply: it follows what is registered, or the `recall.mode` set with `think init --recall hook|mcp|cli`. `think doctor` asks only for the integrations the mode needs. The block does not tell agents to run `think about` after tagging: the tagged memories are already in that agent's context.
 
 ## Storage paths
 
@@ -256,16 +323,34 @@ Neither is required. A machine can run one, or none and have agents run `think r
 - `~/.think/daemon.sock` / `~/.think/daemon.pid` — daemon lifecycle files.
 - `~/.config/think/config.json` (or `$XDG_CONFIG_HOME/think/config.json`) — user config. Under a custom `THINK_HOME`, config instead lives at `<THINK_HOME>/config/config.json`.
 
+## Upgrading an index to 4.0
+
+Migrations are forward-only and run when the daemon or CLI first opens a cortex's index. Three belong to 4.0:
+
+- **The tags table** is added. Memories are not changed.
+- **Every hide is reverted.** The superseded marks think 3.x set are cleared on every memory and the hide proposals held for review are discarded, once, locally, without bumping `sync_version`. Hides were local to the machine that made them, so the revert is too. Entries hidden for more than 14 days had their embeddings cleared; the embedding backfill loop embeds them again.
+- **Stored retros become memories.** `kind` is set to `memory` on every row stored as `retro`, once, locally; content and topics are untouched.
+
+Each runs in one transaction, so an interrupted upgrade leaves the index as it was and the next start completes it.
+
+## Mixed versions on a shared cortex
+
+No minimum version is set for teammates.
+
+- A 4.0 machine writes L1 lines of the same shape as before.
+- A compacted entry written by a 3.x machine is an L1 line like any other, so it arrives as one more memory, beside the entries it was made from. No ingest path applies a pulled line's `supersedes` or `compacted_from` to the local index.
+- A `retro` line written by a 3.x machine is stored as a memory.
+- By default a 3.x machine compacts other people's entries as well as its own, so near-duplicate pairs keep arriving until that machine upgrades.
+
 ## Legacy compatibility
 
 think's current write path is additive, not a hard break from what the pre-daemon tool wrote:
 
-- L1 JSONL format is additive: new optional fields (`kind`, `compacted_from`, `topics`); older parsers ignore fields they don't recognize.
-- On first launch against an existing L1 repo, entries with no `kind` field are treated as `kind: "memory", compacted_from: null` and indexed into L2.
-- Those entries are NOT retroactively compacted — they remain as raw entries and surface in recall via vector search (FTS remains a secondary fallback).
-- **Recall behavior change (historical).** The pre-daemon tool's `recall` used full-text search (exact keyword match); the current `recall` is semantic vector search. Queries that relied on exact keyword matches (error codes, flag names, exact phrases) may return different result sets than they used to.
+- L1 JSONL format is additive: new optional fields (`kind`, `topics`); older parsers ignore fields they don't recognize.
+- On first launch against an existing L1 repo, entries with no `kind` field are treated as `kind: "memory"` and indexed into L2.
+- **Recall behavior change (historical).** The pre-daemon tool's `recall` used full-text search (exact keyword match); the current `recall` is semantic vector search, with full-text search as the fallback (`--no-embed`). Queries that relied on exact keyword matches (error codes, flag names, exact phrases) may return different result sets than they used to.
 - L1 entries migrated from the pre-daemon tool may carry `decisions` and `source_ids` fields; the current write path never writes them and treats them as opaque.
-- **The pre-daemon write tier itself was removed in `3.0.0`.** Every write command now produces a `memory`, an `event`, or a `retro`, through the daemon — there is no other write tier, and `insertEngram` and its callers are deleted from the codebase. Its underlying table is left in place, read-only, for exactly one major version, so the one-shot migration (`think migrate-engrams`, and automatically on first daemon start) can rescue any row a pre-3.0.0 install left stranded there; dropping the table itself is deferred to the major after `3.0.0`.
+- **The pre-daemon write tier itself was removed in `3.0.0`.** Every write command now produces a `memory` or an `event`, through the daemon; there is no other write tier. Its underlying table is left in place, read-only, so the one-shot migration (`think migrate-engrams`, and automatically on first daemon start) can rescue any row a pre-3.0.0 install left stranded there.
 
 ## Failure modes
 
@@ -277,28 +362,25 @@ think's current write path is additive, not a hard break from what the pre-daemo
 | Embedding model corrupted/missing | Re-download on startup; fail loudly if unavailable. |
 | Git push fails (network out) | Write succeeded locally; push deferred to next interval. Mild eventual-consistency. |
 
-## Build sequence (high-level)
+## Removed in 4.0
 
-Phases below correspond to ticket groups. Tickets within a phase are mostly parallelizable; phases gate on prior phases for dependencies.
-
-- **Phase 0**: L1/L2 schema extensions (kind, compacted_from, supersedes, topics, embedding column)
-- **Phase 1**: Embedding pipeline (`@huggingface/transformers` wrapper, reindex command)
-- **Phase 2**: Daemon scaffold (socket, protocol, lifecycle, basic API)
-- **Phase 3**: Activity-based recency + recency-weighted retrieval
-- **Phase 4**: New write commands (`think sync`/`retro`/`event` routed through daemon)
-- **Phase 5**: Write-time compaction (queue, prompt, supersession links)
-- **Phase 6**: Retro supersession check (removed in think 4.0)
-- **Phase 7**: Cross-cortex federation
-- **Phase 8**: Sync push debounce + proxy-subscribe client
-- **Phase 9**: Hook + MCP integration
-- **Phase 10**: Documentation + version bump
+| Removed | What it was | Now |
+|---|---|---|
+| Write-time compaction, and `think compaction` | After a memory was written, a model rewrote it into one line, and recall returned the rewrite in place of the original | A write only stores. Originals are always returned |
+| Hiding (supersession), and `think supersession` | A model could mark older memories as replaced, and recall left them out | Nothing is hidden. Existing hides are reverted on upgrade |
+| `think expand` and the `think_expand` tool | Showed which entries a compacted entry was made from | `think recall` |
+| Retros as a kind, their write gate and dedupe check | A separately stored kind of guidance note | `think retro` writes a memory with a repo topic |
+| Retro curation, `think curate-retros`, `think retro-migrate`, `think retro-usage` | Scheduled merging, promotion and relegation of retros, and reports on them | Recall ranks every memory the same way |
+| `think brief` | Showed a repo's retros at the start of a task | `think recall`, and `think about` |
+| Recall in the hook | The hook ran recall with the user's message on every prompt | The hook runs `think about` with the session's searches |
 
 ## Out of scope (deferred)
 
-- **Dropping the legacy write-tier table / schema migration.** The write tier itself was removed in `3.0.0` — see [Legacy compatibility](#legacy-compatibility) above and the README's "Upgrading to 3.0" table for exactly what that included. That table stays, read-only, for one major so the one-shot rescue migration has somewhere to read stranded rows from; actually dropping it is a later change.
+- **Dropping tables nothing reads.** The legacy write-tier table and the 3.x compaction, supersession and retro-curation tables and columns stay in the index.
+- Shared tags, and a minimum think version for teammates. Both were considered and dropped: tags are personal on purpose.
+- Negative marks on memories.
+- Keeping a session's searches across a daemon restart.
 - Windows support hardening beyond basic compatibility
-- Rust sidecar for embedding/vector ops (revisit if Node perf becomes a wall)
 - Federated search across remote peers in real-time (current design retrieves from local L2s only)
 - Topic canonicalization / clustering
 - Multi-user daemon on a single machine
-- A "lessons learned" UI for human-curated review of retros

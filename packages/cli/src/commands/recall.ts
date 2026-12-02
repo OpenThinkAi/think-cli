@@ -232,13 +232,13 @@ function runFormattedFtsRecall(
 
 export const recallCommand = new Command('recall')
   .argument('<query>', 'What to recall')
-  .description('Search memories, events and retros')
+  .description('Search memories and events')
   // think-3 (AGT-1303): --engrams searched the retired engram tier. Kept
   // registered-but-hidden (rather than dropped outright) so passing it gets
   // our own one-line removal note instead of commander's generic "unknown
   // option" — same pattern as the removed `think sync` fields (AGT-1297).
   // Always exits non-zero.
-  .addOption(new Option('--engrams', 'Removed — recall reads memories, events and retros').hideHelp())
+  .addOption(new Option('--engrams', 'Removed — recall reads memories and events').hideHelp())
   .option('--all', 'Dump all recent memories + long-term events (ignores query for memories)')
   .option('--days <n>', 'Days of memories to include (only with --all)', '14')
   .option('--limit <n>', 'Max results to return (default: 8)', String(DEFAULT_RECALL_LIMIT))
@@ -250,7 +250,7 @@ export const recallCommand = new Command('recall')
   .addOption(new Option('--include-superseded', 'Does nothing: recall returns superseded entries').hideHelp())
   .option('--kind <kind>', 'Filter by entry kind: memory or event (retro searches memories)')
   .option('--topic <topic>', 'Filter by topic — case-insensitive exact match on the entry topics array')
-  .option('--context <name>', 'Boost retros tagged for this repo context (default: the git repo you are in)')
+  .option('--context <name>', 'Boost memories tagged repo:<name> (default: the git repo you are in)')
   .option('--no-context', 'Disable the working-context boost (do not auto-detect the repo)')
   .option('--since <date>', 'Only entries at or after this ISO-8601 date (e.g. 2026-05-01)')
   .option('--no-embed', 'Skip semantic ranking; use FTS keyword search (fast, offline, deterministic). Also set by THINK_NO_EMBED=1.')

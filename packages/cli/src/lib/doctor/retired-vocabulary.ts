@@ -5,7 +5,10 @@
  * Hand-written or pre-marker instruction text keeps teaching commands and
  * flags the v3 architecture removed — `--decision`, `--episode`, the
  * non-retro `think curate`, `think log`, `think monitor`, `--engrams`, and
- * the underlying "engram" concept. A managed block gets refreshed on
+ * the underlying "engram" concept — and the commands think 4.0 removed with
+ * compaction, hiding, retros and brief (`think compaction`,
+ * `think supersession`, `think expand`, `think brief`, `think retro-usage`,
+ * `think curate-retros`, `think retro-migrate`). A managed block gets refreshed on
  * `think update` (AGT-1306), but the hand-written prose around it — and
  * files think never wrote a block into at all, like a Studio's
  * `~/.claude/CLAUDE.md` — does not.
@@ -38,8 +41,8 @@ export interface RetiredVocabularyTerm {
   term: string;
   /**
    * Matches the term as it appears in prose. Word-bounded so it doesn't fire
-   * on a longer word (`engrammatic`) or a still-live sibling
-   * (`think curate-retros`, `think logs`). Must carry the `g` flag — the
+   * on a longer word (`engrammatic`) or a different command
+   * (`think logs`). Must carry the `g` flag — the
    * scanner calls `.exec()` in a loop over each line.
    */
   pattern: RegExp;
@@ -66,8 +69,8 @@ export const RETIRED_VOCABULARY_TERMS: RetiredVocabularyTerm[] = [
   },
   {
     term: 'think curate',
-    // Excludes `think curate-retros`, a different command (removed in 4.0
-    // with retros, but it never touched engrams, so it is not this term).
+    // Excludes `think curate-retros`, a different command with its own
+    // term below (removed in 4.0 with retros).
     pattern: /think curate\b(?!-retros)/g,
     replacement: 'removed — use `think recall` or `think memory`',
   },
@@ -92,6 +95,45 @@ export const RETIRED_VOCABULARY_TERMS: RetiredVocabularyTerm[] = [
     term: 'engram',
     pattern: /engrams?\b/gi,
     replacement: 'memory/event',
+  },
+  // think 4.0: the commands removed with compaction, hiding, retros and
+  // brief. `think retro` itself stays (it writes a memory), so only its
+  // removed siblings are listed; `\b` after a hyphenated name cannot fire on
+  // `think retro`.
+  {
+    term: 'think compaction',
+    pattern: /think compaction\b/g,
+    replacement: 'removed in 4.0 — nothing compacts memories; use `think tag` and `think about`',
+  },
+  {
+    term: 'think supersession',
+    pattern: /think supersession\b/g,
+    replacement: 'removed in 4.0 — nothing hides memories',
+  },
+  {
+    term: 'think expand',
+    pattern: /think expand\b/g,
+    replacement: 'removed in 4.0 — use `think recall` to read a memory',
+  },
+  {
+    term: 'think brief',
+    pattern: /think brief\b/g,
+    replacement: 'removed in 4.0 — use `think recall "<repo> <topic>"`',
+  },
+  {
+    term: 'think retro-usage',
+    pattern: /think retro-usage\b/g,
+    replacement: 'removed in 4.0 — retros are ordinary memories',
+  },
+  {
+    term: 'think curate-retros',
+    pattern: /think curate-retros\b/g,
+    replacement: 'removed in 4.0 — retros are ordinary memories; nothing curates them',
+  },
+  {
+    term: 'think retro-migrate',
+    pattern: /think retro-migrate\b/g,
+    replacement: 'removed in 4.0 — retros are ordinary memories',
   },
 ];
 

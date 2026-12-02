@@ -10,7 +10,7 @@
  * The rest are unit tests of the scanner itself against planted fixtures in
  * a temp dir (never the real repo), covering exactly the cases AGT-1315
  * calls out: a plain hit, a hit inside a code identifier (no hit),
- * `curate-retros` (no hit), a `v2` label (hit) vs `v20` (no hit), an exempt
+ * `curate-retros` (its own hit since think 4.0), a `v2` label (hit) vs `v20` (no hit), an exempt
  * "Removed" table span (no hit), the generated command-table span (no hit),
  * that the exclusion list is exactly the two AC2 entries, and (r2) that
  * scanning is git-TRACKED-only — an untracked docs/*.md is never scanned,
@@ -99,9 +99,27 @@ describe('vocabulary-lint — scanContent unit tests on planted content (AGT-131
     expect(hits[0].replacement).toBe('memory/event');
   });
 
-  it('`think curate-retros` never matches `think curate`', () => {
+  it('`think curate-retros` is one hit, from its own term, not a second `think curate` hit', () => {
     const hits = scanContent('README.md', 'The daemon runs `think curate-retros` on a schedule.\n');
-    expect(hits).toEqual([]);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].replacement).toContain('nothing curates them');
+  });
+
+  it('a command think 4.0 removed is a hit in prose and exempt in a "Removed" table', () => {
+    const content = [
+      'Run `think brief` at the start of a task.',
+      '',
+      '| Removed | Use instead |',
+      '| --- | --- |',
+      '| `think brief` | `think recall` |',
+      '| `think compaction` | nothing |',
+      '',
+      '`think retro` still works.',
+      '',
+    ].join('\n');
+    const hits = scanContent('README.md', content);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].line).toBe(1);
   });
 
   it('a `v2` label is a hit', () => {

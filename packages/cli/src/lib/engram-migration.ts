@@ -286,7 +286,7 @@ function parseDecisions(raw: string | null): { decisions: string[]; warning?: st
  *
  * Topics: the migration marker, plus the row's `--context` re-encoded as the
  * `repo:<context>` topic the v3 model uses, so a rescued row stays scoped to
- * the repo it was logged against and `think brief --context <x>` still finds it.
+ * the repo it was logged against and `think recall --topic repo:<x>` still finds it.
  */
 function planEntry(row: StrandedRow): { entry: PlannedEntry; warnings: string[] } | { invalid: string } {
   const warnings: string[] = [];
