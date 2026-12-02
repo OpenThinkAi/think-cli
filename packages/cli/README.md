@@ -512,6 +512,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think daemon stop` |  | Send the shutdown RPC to the daemon and wait up to 5s for it to exit. |
 | `think daemon status` |  | Print the daemon's running state, pid, socket path, and version |
 | `think reindex` | `[cortex]` | Rebuild the search index for one or all cortexes from the raw log |
+| `think past-recalls` |  | List past recalls from Claude Code transcripts, one JSON object per line |
 | `think hook` |  | Manage Claude Code hook integration for think. |
 | `think hook install` |  | Register the think UserPromptSubmit hook in Claude Code settings. |
 | `think hook uninstall` |  | Remove the think UserPromptSubmit hook from Claude Code settings. |
