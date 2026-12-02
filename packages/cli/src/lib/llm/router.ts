@@ -78,16 +78,13 @@ export const OP_RETRO_DEDUPE = 'retro-dedupe';
 export const OP_SUMMARY = 'summary';
 export const OP_DASHBOARD = 'dashboard';
 export const OP_LONG_TERM = 'long-term';
-/**
- * Retro supersession (the write-time retro dedupe check) was removed in think
- * 4.0 (AGT-2859): writing a retro calls no model. The name stays accepted so
- * a 3.x config that routed it does not get a typo warning (it gets a
- * "retired" note instead, see RETIRED_OPERATIONS), but it routes nothing and
- * has no default model.
- */
-export const OP_SUPERSESSION = 'supersession';
 
-/** Every operation name, for validation and `think config` help output. */
+/**
+ * Every operation name, for validation and `think config` help output. The
+ * operations think 4.0 retired (`compaction`, `supersession`) are not here:
+ * they are in RETIRED_OPERATIONS (lib/retired-settings.ts), which accepts
+ * them with a "retired" note.
+ */
 export const ALL_OPERATIONS = [
   OP_CURATION,
   OP_EVENT_DETECTION,
@@ -97,7 +94,6 @@ export const ALL_OPERATIONS = [
   OP_SUMMARY,
   OP_DASHBOARD,
   OP_LONG_TERM,
-  OP_SUPERSESSION,
 ] as const;
 
 /**

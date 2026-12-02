@@ -48,10 +48,10 @@ const COMPACTION_WHY = 'compaction was removed';
 
 /**
  * The `compaction.*` keys 3.x read. Every key under `compaction` counts as
- * retired, these included; the list exists so `think config set` and
- * `think config get` accept each by name.
+ * retired, whatever its name (see `retiredConfigKey`); these are the ones
+ * with an entry in RETIRED_CONFIG_KEYS.
  */
-export const RETIRED_COMPACTION_KEYS = [
+const RETIRED_COMPACTION_KEYS = [
   'enabled',
   'triageThreshold',
   'supersedeMinCosine',
@@ -72,7 +72,7 @@ export const RETIRED_OPERATIONS: Readonly<Record<string, string>> = {
   supersession: 'think no longer makes that model call',
 };
 
-/** Every retired key `think config set` / `get` accepts by name. */
+/** The retired keys with a fixed name. Use `retiredConfigKey` to look one up. */
 export const RETIRED_CONFIG_KEYS: ReadonlyMap<string, RetiredSetting> = new Map(
   [
     ...Object.entries(THINK_3_CORTEX_KEYS).map(([k, why]) => ({ key: `cortex.${k}`, retiredIn: 'think 3' as const, why })),
@@ -80,6 +80,23 @@ export const RETIRED_CONFIG_KEYS: ReadonlyMap<string, RetiredSetting> = new Map(
     ...RETIRED_COMPACTION_KEYS.map((k) => ({ key: `compaction.${k}`, retiredIn: 'think 4.0' as const, why: COMPACTION_WHY })),
   ].map((s) => [s.key, s]),
 );
+
+/** Segments that would alias Object.prototype if used as a key. */
+const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * The retired setting a dotted key names, or undefined when it names none:
+ * a key in RETIRED_CONFIG_KEYS, or any `compaction.<name>`, whatever the
+ * name, so `think config set` / `get` treat the block the same way config
+ * loading does. Only one level under `compaction` counts.
+ */
+export function retiredConfigKey(key: string): RetiredSetting | undefined {
+  const known = RETIRED_CONFIG_KEYS.get(key);
+  if (known) return known;
+  const match = /^compaction\.([^.]+)$/.exec(key);
+  if (!match || UNSAFE_SEGMENTS.has(match[1])) return undefined;
+  return { key, retiredIn: 'think 4.0', why: COMPACTION_WHY };
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -104,7 +121,7 @@ export function retiredSettingsInConfig(config: unknown): RetiredSetting[] {
   if (isPlainObject(compaction)) {
     for (const key of Object.keys(compaction)) {
       if (compaction[key] === undefined) continue;
-      found.push(RETIRED_CONFIG_KEYS.get(`compaction.${key}`) ?? { key: `compaction.${key}`, retiredIn: 'think 4.0', why: COMPACTION_WHY });
+      found.push(retiredConfigKey(`compaction.${key}`) ?? { key: `compaction.${key}`, retiredIn: 'think 4.0', why: COMPACTION_WHY });
     }
   } else if (compaction !== undefined) {
     found.push({ key: 'compaction', retiredIn: 'think 4.0', why: COMPACTION_WHY });

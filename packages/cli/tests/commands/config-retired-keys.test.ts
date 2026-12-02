@@ -158,4 +158,37 @@ describe('think config set — retired engram-tier keys (AGT-1303 AC6)', () => {
     const notes = stderr.mock.calls.flat().join('');
     expect((notes.match(/compaction\.supersedes/g) ?? []).length).toBeLessThanOrEqual(1);
   });
+
+  it('accepts any key under compaction, as config loading does', async () => {
+    await makeProgram().parseAsync(['node', 'think', 'config', 'set', 'compaction.someFutureKey', '1']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.flat().join('')).toContain(
+      'think: compaction.someFutureKey was retired in think 4.0 and is no longer used (compaction was removed).',
+    );
+    // One level only, and never a prototype key.
+    for (const key of ['compaction.a.b', 'compaction.__proto__', 'compaction.']) {
+      await expect(
+        makeProgram().parseAsync(['node', 'think', 'config', 'set', key, '1']),
+      ).rejects.toThrow(/process\.exit\(1\)/);
+    }
+  });
+
+  it('names a retired key once when config.json already sets it (fresh process)', async () => {
+    // A fresh module graph = a fresh CLI process: getConfig's note has not fired.
+    vi.resetModules();
+    const { configCommand: freshConfig } = await import('../../src/commands/config-cmd.js');
+    const { saveConfig: freshSave } = await import('../../src/lib/config.js');
+    freshSave({ peerId: 'p', syncPort: 47821, compaction: { supersedes: 'hold' } });
+    for (const args of [['set', 'compaction.supersedes', 'off'], ['get', 'compaction.supersedes']]) {
+      vi.resetModules();
+      const mod = args[0] === 'set' ? freshConfig : (await import('../../src/commands/config-cmd.js')).configCommand;
+      stderr.mockClear();
+      await new Command().addCommand(mod).parseAsync(['node', 'think', 'config', ...args]);
+      expect(exitSpy).not.toHaveBeenCalled();
+      const notes = stderr.mock.calls.flat().join('');
+      expect(notes.match(/compaction\.supersedes/g)).toHaveLength(1);
+      expect(notes).toContain('compaction.supersedes (compaction was removed) was retired in think 4.0');
+    }
+  });
 });
+

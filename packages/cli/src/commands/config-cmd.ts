@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import { getConfig, saveConfig, retiredKeysNotedThisProcess, MAX_ABOUT_LIMIT, type Config, type LlmProviderConfig } from '../lib/config.js';
-import { RETIRED_CONFIG_KEYS, retiredKeyNote } from '../lib/retired-settings.js';
+import { RETIRED_CONFIG_KEYS, retiredConfigKey, retiredKeyNote } from '../lib/retired-settings.js';
 import { isValidProxyUrl } from '../lib/proxy-url.js';
 
 /**
@@ -15,7 +15,9 @@ import { isValidProxyUrl } from '../lib/proxy-url.js';
  * but missing there would be rejected with "Unknown config key" before the
  * advisory could run — turning "note, don't fail" into exactly the failure it
  * forbids. A retired key takes any value: nothing reads it, so there is
- * nothing to validate it against. The behaviour for every key is pinned in
+ * nothing to validate it against. Any `compaction.<name>` counts as retired
+ * too, not only these (`retiredConfigKey`), as it does when config.json is
+ * loaded. The behaviour for every key is pinned in
  * tests/commands/config-retired-keys.test.ts.
  */
 const RETIRED_KEYS = new Set(RETIRED_CONFIG_KEYS.keys());
@@ -382,7 +384,8 @@ configCommand.addCommand(new Command('get')
       return;
     }
 
-    if (!ALLOWED_KEYS.has(key)) {
+    const retired = retiredConfigKey(key);
+    if (!ALLOWED_KEYS.has(key) && !retired) {
       console.error(chalk.red(`Unknown config key: ${key}`));
       console.error(chalk.dim(`Allowed keys: ${[...ALLOWED_KEYS].join(', ')}`));
       process.exit(1);
@@ -396,7 +399,6 @@ configCommand.addCommand(new Command('get')
       console.log(JSON.stringify(value, null, 2));
     }
     // Unless getConfig's note for the whole file already named it.
-    const retired = RETIRED_CONFIG_KEYS.get(key);
     if (retired && !retiredKeysNotedThisProcess().has(key)) process.stderr.write(`${retiredKeyNote(retired)}\n`);
   }));
 
@@ -413,7 +415,8 @@ configCommand.addCommand(new Command('set')
       return;
     }
 
-    if (!ALLOWED_KEYS.has(key)) {
+    const retired = retiredConfigKey(key);
+    if (!ALLOWED_KEYS.has(key) && !retired) {
       console.error(chalk.red(`Unknown config key: ${key}`));
       console.error(chalk.dim(`Allowed keys: ${[...ALLOWED_KEYS].join(', ')}`));
       process.exit(1);
@@ -461,8 +464,8 @@ configCommand.addCommand(new Command('set')
     saveConfig(config);
 
     console.log(chalk.green('✓') + ` ${key} = ${JSON.stringify(parsed)}`);
-    const retired = RETIRED_CONFIG_KEYS.get(key);
-    if (retired) process.stderr.write(`${retiredKeyNote(retired)}\n`);
+    // Unless getConfig's note for the whole file already named it.
+    if (retired && !retiredKeysNotedThisProcess().has(key)) process.stderr.write(`${retiredKeyNote(retired)}\n`);
     if (DAEMON_RESTART_KEYS.has(key)) {
       console.log(chalk.dim('  Restart the daemon for this change to take effect (`think daemon restart`).'));
     }
