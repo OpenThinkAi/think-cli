@@ -196,12 +196,13 @@ think delete --restore del-20261130-3f9a2c1b                                # un
 ```bash
 think init                                 # work-log block in ~/CLAUDE.md
 think init --minimal                       # conservative variant: explicit shipped outcomes only
-think init --retro --cortex think-cli      # second block with the cortex baked in, at the repo root
 think init --list                          # every file that currently has a managed block
 think init --yes --recall cli              # no hook, no MCP server: agents run `think recall`
 ```
 
 There is one template. think records every file it wrote a block into, so `think update` can refresh all of them and `think doctor` can enumerate them.
+
+Retros were retired in 4.0. `think init --retro` writes nothing and says so, and `think update` removes the retro block earlier versions wrote into a repo's `CLAUDE.md` or `AGENTS.md`, leaving the text around it as it was.
 
 The block opens with one paragraph on recall. Every version of it says to run `think recall "<topic>"` at the start of a session and before anything significant; what it adds matches the machine:
 
@@ -434,7 +435,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think compaction backfill` |  | Compact raw entries that were never compacted, oldest first |
 | `think export` |  | Export entries as a sync bundle (file-based sync) |
 | `think import` | `<file>` | Import a sync bundle from another device |
-| `think init` |  | Set up CLAUDE.md (and AGENTS.md) for auto-logging and retros |
+| `think init` |  | Set up CLAUDE.md (and AGENTS.md) for auto-logging |
 | `think audit` |  | Show sync audit log — what data was sent or received |
 | `think audit prune` |  | Drop audit entries older than the given date (--before <iso-date>) |
 | `think cortex` |  | Manage cortexes (team memory workspaces) |

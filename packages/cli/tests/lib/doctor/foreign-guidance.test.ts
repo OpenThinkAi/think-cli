@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildBlock, buildRetroBlock } from '../../../src/commands/init.js';
+import { buildBlock, RETRO_UPSERT } from '../../../src/commands/init.js';
 import {
   acknowledgeForeignGuidance,
   checkForeignGuidance,
@@ -37,7 +37,8 @@ describe('checkForeignGuidance (think-cli#123)', () => {
       '',
       buildBlock(false, 'cli'),
       buildAddendumBlock('engineering', 'Always run `think recall` before starting a task.', 'a'.repeat(64)),
-      buildRetroBlock('my-repo'),
+      // A retro block an earlier version wrote (retros were retired in 4.0).
+      `${RETRO_UPSERT.beginMarker}\n# Iterative Learning\n\nRun think brief --context my-repo at task start.\n${RETRO_UPSERT.endMarker}\n`,
     ].join('\n');
     const result = check({ '/repo/CLAUDE.md': content });
     expect(result).toEqual({

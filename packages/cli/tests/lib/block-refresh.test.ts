@@ -20,8 +20,8 @@ import {
   statSync,
   chmodSync,
 } from 'node:fs';
-import { initCommand } from '../../src/commands/init.js';
-import { listRegisteredBlocks } from '../../src/lib/block-registry.js';
+import { initCommand, RETRO_UPSERT } from '../../src/commands/init.js';
+import { listRegisteredBlocks, recordBlockWrite } from '../../src/lib/block-registry.js';
 import {
   refreshRegisteredBlocks,
   refreshBlocksViaBin,
@@ -84,27 +84,6 @@ describe('refreshRegisteredBlocks', () => {
     expect(statSync(claudePath).mtimeMs).toBe(mtimeBefore);
   });
 
-  it('rebuilds a stale retro block using the cortex derived from its existing text', async () => {
-    await initCommand.parseAsync(
-      ['--dir', projectDir, '--retro', '--cortex', 'fx-tracker'],
-      { from: 'user' },
-    );
-    const claudePath = path.join(projectDir, 'CLAUDE.md');
-    const original = readFileSync(claudePath, 'utf-8');
-
-    const staled = original.replace('Iterative Learning', 'Iterative Learning (old wording)');
-    writeFileSync(claudePath, staled, 'utf-8');
-
-    const result = refreshRegisteredBlocks();
-
-    expect(result.refreshed).toEqual([claudePath]);
-    expect(result.failures).toEqual([]);
-    const rewritten = readFileSync(claudePath, 'utf-8');
-    expect(rewritten).toContain('think brief --context fx-tracker');
-    expect(rewritten).toContain('think retro "<observation>" --context fx-tracker');
-    expect(rewritten).not.toContain('(old wording)');
-  });
-
   it('reports a per-file failure without throwing or failing the other entries', async () => {
     await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
     const claudePath = path.join(projectDir, 'CLAUDE.md');
@@ -142,34 +121,117 @@ describe('refreshRegisteredBlocks', () => {
     }
   });
 
-  it('skips and reports a retro entry whose cortex cannot be derived from the existing text', async () => {
-    await initCommand.parseAsync(
-      ['--dir', projectDir, '--retro', '--cortex', 'fx-tracker'],
-      { from: 'user' },
-    );
-    const claudePath = path.join(projectDir, 'CLAUDE.md');
+  it('does nothing and returns an empty result when the registry is empty', () => {
+    expect(listRegisteredBlocks()).toEqual([]);
+    expect(refreshRegisteredBlocks()).toEqual({ refreshed: [], failures: [] });
+  });
+});
 
-    // Hand-edit away the only line that names the cortex, without touching
-    // the markers themselves — the entry stays registered (markers intact)
-    // but nothing in the body identifies which cortex to rebuild against.
-    const original = readFileSync(claudePath, 'utf-8');
-    const withoutCortexMention = original.replace(/think brief --context \S+/g, 'think brief');
-    writeFileSync(claudePath, withoutCortexMention, 'utf-8');
+// AGT-2864 (D-32): retros were retired in 4.0, so a refresh removes the
+// retro block an earlier version wrote instead of rebuilding it.
+describe('refreshRegisteredBlocks — retired retro blocks (AGT-2864)', () => {
+  let homeRoot: string;
+  let projectDir: string;
+  let prevHome: string | undefined;
+  let claudePath: string;
+
+  const { beginMarker: RB, endMarker: RE } = RETRO_UPSERT;
+  const retroBlock = (cortex: string | null) =>
+    `${RB}\n# Iterative Learning\n\n${cortex ? `think brief --context ${cortex}\n` : 'Read the notes.\n'}${RE}\n`;
+
+  function plantRetro(content: string): void {
+    writeFileSync(claudePath, content, 'utf-8');
+    recordBlockWrite(claudePath, 'retro', RB, RE);
+  }
+
+  beforeEach(() => {
+    homeRoot = mkdtempSync(path.join(tmpdir(), 'think-block-refresh-home-'));
+    projectDir = mkdtempSync(path.join(tmpdir(), 'think-block-refresh-project-'));
+    prevHome = process.env.HOME;
+    process.env.HOME = homeRoot;
+    claudePath = path.join(projectDir, 'CLAUDE.md');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    rmSync(homeRoot, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    vi.restoreAllMocks();
+  });
+
+  it('removes the retro block and keeps the text around it byte for byte', () => {
+    const before = '# My project\n\nBuild with `bun run build`.\n\n';
+    const after = '\n## Notes\n\nKeep this.\n';
+    plantRetro(before + retroBlock('fx-tracker') + after);
+
+    const result = refreshRegisteredBlocks();
+
+    expect(result).toEqual({ refreshed: [claudePath], failures: [], removed: [claudePath] });
+    expect(readFileSync(claudePath, 'utf-8')).toBe(before + after);
+    // Its registry entry falls out with the markers.
+    expect(listRegisteredBlocks()).toEqual([]);
+  });
+
+  it('removes a retro block whatever its body says, cortex or not', () => {
+    plantRetro('# Mine\n\n' + retroBlock(null) + '\nTail.\n');
+    expect(refreshRegisteredBlocks().removed).toEqual([claudePath]);
+    expect(readFileSync(claudePath, 'utf-8')).toBe('# Mine\n\n\nTail.\n');
+  });
+
+  it('drops the blank line the append put before a block at the end of the file', () => {
+    plantRetro('# Mine\n\n' + retroBlock('fx-tracker'));
+    refreshRegisteredBlocks();
+    expect(readFileSync(claudePath, 'utf-8')).toBe('# Mine\n');
+  });
+
+  it('keeps the work-log block in the same file and removes only the retro block', async () => {
+    await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
+    const withWorklog = readFileSync(claudePath, 'utf-8');
+    plantRetro(withWorklog + '\n' + retroBlock('fx-tracker'));
+
+    const result = refreshRegisteredBlocks();
+
+    expect(result.removed).toEqual([claudePath]);
+    expect(result.failures).toEqual([]);
+    expect(readFileSync(claudePath, 'utf-8')).toBe(withWorklog);
+    expect(listRegisteredBlocks().map((e) => e.kind)).toEqual(['work-log']);
+  });
+
+  it('is idempotent: a second refresh finds nothing to remove', () => {
+    plantRetro('# Mine\n\n' + retroBlock('fx-tracker'));
+    refreshRegisteredBlocks();
+    const settled = readFileSync(claudePath, 'utf-8');
+    expect(refreshRegisteredBlocks()).toEqual({ refreshed: [], failures: [] });
+    expect(readFileSync(claudePath, 'utf-8')).toBe(settled);
+  });
+
+  it('under a dry run reports the removal and writes nothing', () => {
+    const content = '# Mine\n\n' + retroBlock('fx-tracker');
+    plantRetro(content);
+    const mtimeBefore = statSync(claudePath).mtimeMs;
+
+    const result = refreshRegisteredBlocks({ dryRun: true });
+
+    expect(result.refreshed).toEqual([claudePath]);
+    expect(result.removed).toEqual([claudePath]);
+    expect(readFileSync(claudePath, 'utf-8')).toBe(content);
+    expect(statSync(claudePath).mtimeMs).toBe(mtimeBefore);
+    expect(listRegisteredBlocks()).toHaveLength(1);
+  });
+
+  it('leaves nested markers alone and reports a failure instead of guessing', () => {
+    const content = `# Mine\n\n${RB}\nhand-written\n${RB}\nbody\n${RE}\n`;
+    plantRetro(content);
 
     const result = refreshRegisteredBlocks();
 
     expect(result.refreshed).toEqual([]);
     expect(result.failures).toHaveLength(1);
-    expect(result.failures[0].path).toBe(claudePath);
     expect(result.failures[0].kind).toBe('retro');
-    expect(result.failures[0].reason).toMatch(/cortex/i);
-    // Untouched — never guessed a cortex to fabricate a rewrite.
-    expect(readFileSync(claudePath, 'utf-8')).toBe(withoutCortexMention);
-  });
-
-  it('does nothing and returns an empty result when the registry is empty', () => {
-    expect(listRegisteredBlocks()).toEqual([]);
-    expect(refreshRegisteredBlocks()).toEqual({ refreshed: [], failures: [] });
+    expect(readFileSync(claudePath, 'utf-8')).toBe(content);
   });
 });
 
@@ -185,6 +247,15 @@ describe('refreshBlocksViaBin', () => {
     const bin = path.join('/npm/root/@openthink/think', 'dist', 'index.js');
     expect(calls[0]).toEqual({ file: process.execPath, args: [bin, 'refresh-blocks-internal'] });
     expect(result).toEqual({ ok: true, refreshed: ['/a/CLAUDE.md'], failures: [] });
+  });
+
+  it('forwards the removed paths and drops a malformed removed field (AGT-2864)', () => {
+    const ok = refreshBlocksViaBin('/pkg', () =>
+      JSON.stringify({ refreshed: ['/a/CLAUDE.md'], failures: [], removed: ['/a/CLAUDE.md', 7] }),
+    );
+    expect(ok.removed).toEqual(['/a/CLAUDE.md']);
+    const bad = refreshBlocksViaBin('/pkg', () => JSON.stringify({ refreshed: [], failures: [], removed: 'x' }));
+    expect(bad.removed).toBeUndefined();
   });
 
   it('reports ok=false with an error when the spawn throws', () => {

@@ -377,15 +377,13 @@ describe('recall mode on a machine', () => {
     }
   });
 
-  it('think init rejects an unknown mode and --recall with --retro, writing nothing', async () => {
+  it('think init rejects an unknown mode, and --retro (retired) saves no mode, writing nothing', async () => {
     await expect(
       initCommand.parseAsync(['--dir', projectDir, '--yes', '--recall', 'shell'], { from: 'user' }),
     ).rejects.toThrow('process.exit:1');
     expect(errors.some((l) => l.includes('unknown recall mode: shell'))).toBe(true);
 
-    await expect(
-      initCommand.parseAsync(['--dir', projectDir, '--retro', '--cortex', 'x', '--recall', 'cli'], { from: 'user' }),
-    ).rejects.toThrow('process.exit:1');
+    await initCommand.parseAsync(['--dir', projectDir, '--retro', '--cortex', 'x', '--recall', 'cli'], { from: 'user' });
     expect(() => statSync(path.join(projectDir, 'CLAUDE.md'))).toThrow();
     expect(configuredRecallMode()).toBeNull();
   });

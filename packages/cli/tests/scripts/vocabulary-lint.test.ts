@@ -4,7 +4,7 @@
  * AC3 (live scan, must pass): scans the actual shipped surfaces named in
  * AC1 — README.md, packages/cli/README.md, SECURITY.md, docs/** (excluding
  * docs/history/), packages/cli/docs/**, both package.json `description`
- * fields, and the three rendered `think init` templates — and asserts zero
+ * fields, and the rendered `think init` templates — and asserts zero
  * hits on the real, current tree.
  *
  * The rest are unit tests of the scanner itself against planted fixtures in
@@ -240,7 +240,7 @@ describe('vocabulary-lint — gatherTargets()/scanForRetiredVocabulary() over a 
     expect(hits[0].file).toBe('docs/current.md');
   });
 
-  it('includes the three rendered init templates by default, and they are clean on the real tree', () => {
+  it('includes the rendered init templates by default, and they are clean on the real tree', () => {
     const withTemplates = scanForRetiredVocabulary(root); // includeInitTemplates defaults true
     // Nothing else exists at `root`, so any hit here can only come from the
     // rendered templates — proving they were included — and there should be
