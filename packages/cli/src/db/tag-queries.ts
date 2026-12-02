@@ -88,3 +88,55 @@ export function deleteTagsForMemoriesNoTx(db: DatabaseSync, memoryIds: string[])
   const ph = memoryIds.map(() => '?').join(', ');
   return Number(db.prepare(`DELETE FROM tags WHERE memory_id IN (${ph})`).run(...memoryIds).changes);
 }
+
+/** Narrows which tags `removeTags` deletes (AGT-2844). Unset fields match every tag. */
+export interface TagFilter {
+  /** Only tags whose search text is exactly this. */
+  query?: string;
+  /** Only tags from this source. */
+  source?: TagSource;
+}
+
+/**
+ * Delete tags from one cortex's index in one transaction (AGT-2844,
+ * `think untag`). `memoryIds` limits removal to those memories; `'all'`
+ * covers every tag in the cortex. `filter` narrows either further.
+ * Touches only the tags table: memories are never changed.
+ * Returns how many tags were removed.
+ */
+export function removeTags(cortexName: string, memoryIds: string[] | 'all', filter: TagFilter = {}): number {
+  if (memoryIds !== 'all' && memoryIds.length === 0) return 0;
+  const db = getCortexDb(cortexName);
+  const where: string[] = [];
+  const args: string[] = [];
+  if (filter.query !== undefined) {
+    where.push('query = ?');
+    args.push(filter.query);
+  }
+  if (filter.source !== undefined) {
+    where.push('source = ?');
+    args.push(filter.source);
+  }
+  const clause = (extra: string[]) => {
+    const all = [...where, ...extra];
+    return all.length > 0 ? ` WHERE ${all.join(' AND ')}` : '';
+  };
+
+  let removed = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (memoryIds === 'all') {
+      removed = Number(db.prepare(`DELETE FROM tags${clause([])}`).run(...args).changes);
+    } else {
+      const del = db.prepare(`DELETE FROM tags${clause(['memory_id = ?'])}`);
+      for (const id of new Set(memoryIds)) {
+        removed += Number(del.run(...args, id).changes);
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw err;
+  }
+  return removed;
+}
