@@ -8,8 +8,6 @@
  * 3. Retry-with-backoff: pipeline injected via _setPipelineForTest throws once then
  *    succeeds; depth reaches 0 and pipeline was called exactly twice.
  * 4. Worker skip: entry not found in L2 — depth drops to 0 without retry.
- * 5. Backfill: scanAndEnqueueUncompacted enqueues raw kind=memory entries that
- *    have no compaction_links row, skipping compactions and capping at 100.
  * 6. Triage gate (AGT-300): entry with high similarity to existing → gate passes
  *    (verified via compactions_passed_triage counter and getStats()).
  * 7. Triage gate (AGT-300): entry orthogonal to all existing → LLM skipped
@@ -276,121 +274,6 @@ describe('CompactionQueue', () => {
     const stats = queue.getStats();
     expect(stats.compactions_skipped_triage).toBe(1);
     expect(stats.compactions_passed_triage).toBe(0);
-  });
-});
-
-describe('scanAndEnqueueUncompacted', () => {
-  beforeEach(() => {
-    setupThinkHome();
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-    teardownThinkHome();
-  });
-
-  it('enqueues uncompacted raw kind=memory entries, skips compactions and already-compacted', async () => {
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-    const { getCortexDb } = await import('../../../src/db/engrams.js');
-
-    const cortex = 'scan-test';
-
-    // Write L1 JSONL with:
-    //   - raw-1: kind=memory, compacted_from=null → skipped (has compaction_links row)
-    //   - raw-2: kind=memory, compacted_from=null → should be enqueued
-    //   - compacted-1: kind=memory, compacted_from=[raw-1] → skip (is a compaction)
-    //   - event-1: kind=event → skip (not memory)
-    const repoDir = join(thinkHome, 'repo', cortex);
-    mkdirSync(repoDir, { recursive: true });
-    const entries = [
-      { id: 'raw-1', ts: '2026-05-01T00:00:00Z', kind: 'memory', compacted_from: null, content: 'raw 1', topics: [], supersedes: [], deleted_at: null },
-      { id: 'raw-2', ts: '2026-05-02T00:00:00Z', kind: 'memory', compacted_from: null, content: 'raw 2', topics: [], supersedes: [], deleted_at: null },
-      { id: 'compacted-1', ts: '2026-05-03T00:00:00Z', kind: 'memory', compacted_from: ['raw-1'], content: 'compacted 1', topics: [], supersedes: ['raw-1'], deleted_at: null },
-      { id: 'event-1', ts: '2026-05-04T00:00:00Z', kind: 'event', compacted_from: null, content: 'event 1', topics: [], supersedes: [], deleted_at: null },
-    ];
-    writeFileSync(
-      join(repoDir, '000001.jsonl'),
-      entries.map(e => JSON.stringify(e)).join('\n') + '\n',
-      'utf-8',
-    );
-
-    // Insert compaction_link for raw-1 (simulating it already has a compaction).
-    const db = getCortexDb(cortex);
-    db.prepare('INSERT OR IGNORE INTO compaction_links (raw_id, compacted_id) VALUES (?, ?)').run('raw-1', 'compacted-1');
-
-    const queue = new CompactionQueue();
-    scanAndEnqueueUncompacted(queue, [cortex]);
-
-    // raw-1 skipped (has compaction_links row), compacted-1 skipped (is compaction), event-1 skipped (kind≠memory)
-    // Only raw-2 should be enqueued.
-    expect(queue.getDepth(cortex)).toBe(1);
-  });
-
-  it('caps backfill at 100 entries per cortex', async () => {
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-
-    const cortex = 'cap-test';
-    const repoDir = join(thinkHome, 'repo', cortex);
-    mkdirSync(repoDir, { recursive: true });
-
-    // Write 150 raw kind=memory entries.
-    const lines: string[] = [];
-    for (let i = 0; i < 150; i++) {
-      lines.push(JSON.stringify({
-        id: `raw-${i}`,
-        ts: `2026-05-01T${String(i).padStart(6, '0')}Z`,
-        kind: 'memory',
-        compacted_from: null,
-        content: `entry ${i}`,
-        topics: [],
-        supersedes: [],
-        deleted_at: null,
-      }));
-    }
-    writeFileSync(join(repoDir, '000001.jsonl'), lines.join('\n') + '\n', 'utf-8');
-
-    const queue = new CompactionQueue();
-    scanAndEnqueueUncompacted(queue, [cortex]);
-
-    expect(queue.getDepth(cortex)).toBe(100);
-  });
-
-  it('AGT-302: skips entries with compaction_status = permanently_skipped', async () => {
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-    const { getCortexDb } = await import('../../../src/db/engrams.js');
-
-    const cortex = 'skip-permanent-test';
-    const repoDir = join(thinkHome, 'repo', cortex);
-    mkdirSync(repoDir, { recursive: true });
-
-    // Two raw kind=memory entries; one will be marked permanently_skipped in L2.
-    const entries = [
-      { id: 'raw-ok', ts: '2026-05-01T00:00:00Z', kind: 'memory', compacted_from: null, content: 'ok', topics: [], supersedes: [], deleted_at: null },
-      { id: 'raw-skipped', ts: '2026-05-02T00:00:00Z', kind: 'memory', compacted_from: null, content: 'skipped', topics: [], supersedes: [], deleted_at: null },
-    ];
-    writeFileSync(
-      join(repoDir, '000001.jsonl'),
-      entries.map(e => JSON.stringify(e)).join('\n') + '\n',
-      'utf-8',
-    );
-
-    const ts = new Date().toISOString();
-    const db = getCortexDb(cortex);
-    for (const e of entries) {
-      db.prepare(`
-        INSERT OR IGNORE INTO memories
-          (id, ts, author, content, source_ids, created_at, deleted_at,
-           sync_version, origin_peer_id)
-        VALUES (?, ?, 'tester', ?, '[]', ?, NULL, 1, 'peer')
-      `).run(e.id, e.ts, e.content, ts);
-    }
-    db.prepare("UPDATE memories SET compaction_status = 'permanently_skipped' WHERE id = ?").run('raw-skipped');
-
-    const queue = new CompactionQueue();
-    scanAndEnqueueUncompacted(queue, [cortex]);
-
-    // raw-skipped is excluded; only raw-ok is enqueued.
-    expect(queue.getDepth(cortex)).toBe(1);
   });
 });
 

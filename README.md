@@ -104,7 +104,7 @@ Supported, over the git backend — it's what the daemon's push-debouncer, pull 
 
 #### Who compacts what on a shared cortex
 
-Writing a memory only stores it: `think sync` queues nothing for compaction and makes no model call. The daemon does not pick entries up for compaction by itself either, not when it starts and not on a timer, so `compaction.startupBackfill`, `startupBackfillCap`, `designated` and `designatedIntervalMinutes` no longer do anything. A compaction runs only when someone asks for it by hand, on the machine they ask on, with that machine's model. A compacted entry is written to the cortex and syncs to every peer. The supersessions it applies (which older entries it hides from recall) are local to the machine that compacted: each peer's index keeps its own.
+Writing a memory only stores it: `think sync` queues nothing for compaction and makes no model call. The daemon does not pick entries up for compaction by itself either, not when it starts and not on a timer, so `compaction.startupBackfill`, `startupBackfillCap`, `designated` and `designatedIntervalMinutes` no longer do anything (the daemon log says so at start when one is set). A compaction runs only when someone asks for it by hand, on the machine they ask on, with that machine's model. A compacted entry is written to the cortex and syncs to every peer. The supersessions it applies (which older entries it hides from recall) are local to the machine that compacted: each peer's index keeps its own.
 
 `think compaction backfill` works a backlog off by hand, oldest first:
 

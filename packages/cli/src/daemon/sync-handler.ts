@@ -9,8 +9,9 @@
  *   3. Build the unified L1 entry object.
  *   4. Append to the active L1 JSONL page (rotate at 1000 entries).
  *   5. Embed content via embed().
- *      NOTE: if embed() throws here, L1 has the entry but L2 does not.
- *      the entry is lost; the caller sees the error.
+ *      NOTE: if embed() throws here, nothing has been written (neither the
+ *      L2 row nor the outbox row that becomes the L1 line), and the caller
+ *      sees the error.
  *   6. INSERT into L2 (memories table) with embedding + assignNextSeq.
  *      `kind` and `topics` ARE persisted to L2: the insert below writes the
  *      `kind` and `topics_json` columns (migration 14), so kind-filtered and

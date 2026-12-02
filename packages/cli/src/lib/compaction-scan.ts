@@ -1,7 +1,6 @@
 /**
  * Find raw `kind=memory` entries that still need compaction (think-cli#120,
  * #121). One scanner for every caller that asks "what is left to compact":
- * the daemon's startup backfill, the designated-compactor pass,
  * `think compaction backfill` and the `think doctor` backlog check.
  *
  * The scan reads the cortex's L1 JSONL pages, because only L1 says whether a
@@ -60,7 +59,7 @@ export interface ScanOptions {
   limit?: number;
   /**
    * Which end of the timeline `limit` keeps. `newest` (default) favours
-   * recent entries, as the startup backfill always has; `oldest` works a
+   * recent entries; `oldest` works a
    * backlog off chronologically. Returned entries are always oldest-first.
    */
   keep?: 'newest' | 'oldest';

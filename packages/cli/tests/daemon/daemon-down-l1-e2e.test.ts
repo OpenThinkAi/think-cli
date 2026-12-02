@@ -47,6 +47,9 @@ beforeEach(async () => {
     JSON.stringify({
       peerId: 'e2e-test-peer',
       cortex: { author: 'e2e-author', active: CORTEX },
+      // A retired setting: no designated-compactor timer starts, and the
+      // daemon says once that it is ignored (AGT-2853).
+      compaction: { designated: true },
     }),
     { mode: 0o600 },
   );
@@ -173,6 +176,7 @@ describe.skipIf(process.platform === 'win32')(
         expect(enqueueSpy).not.toHaveBeenCalled();
         expect(compactionQueue.getDepth(CORTEX)).toBe(0);
         expect(logLines.join('')).toContain('nothing re-queued');
+        expect(logLines.join('')).toContain('compaction.designated no longer does anything');
         const stuck = getCortexDb(CORTEX)
           .prepare("SELECT compaction_status FROM memories WHERE id = 'stuck-running'")
           .get() as { compaction_status: string | null };

@@ -3,12 +3,10 @@
  *
  * Coverage:
  *  - resolveBackfillConfig: defaults, valid values, and that an invalid
- *    `startupBackfill` means "off", never "all".
- *  - Startup backfill modes: all / own / off, the cap, and the log line that
- *    names other authors' entries.
- *  - Interrupted-row recovery follows the mode.
- *  - Designated compactor pass: opt-in, every author, bounded, skipped while
- *    the queue is busy.
+ *    `startupBackfill` reads as "off", never "all" (shown by team show; the
+ *    daemon no longer acts on it, AGT-2853).
+ *  - retiredBackfillKeysSet: names the backfill keys that no longer do
+ *    anything.
  *  - compaction_backfill_plan: selection, filters, limit, and that planning
  *    and estimating write nothing.
  *  - compaction_run_one: compacts through the real pipeline with a mocked
@@ -133,71 +131,47 @@ async function countRows(cortex: string, table: string): Promise<number> {
   return (getCortexDb(cortex).prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
-function logLines(spy: ReturnType<typeof vi.spyOn>): string {
-  return spy.mock.calls.map((c) => String(c[0])).join('');
-}
-
 // ---------------------------------------------------------------------------
 // resolveBackfillConfig
 // ---------------------------------------------------------------------------
 
 describe('resolveBackfillConfig (#121)', () => {
-  it('defaults to today\'s behaviour: all authors, cap 100, not designated', async () => {
+  it('defaults to all', async () => {
     const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
-    expect(resolveBackfillConfig(undefined)).toEqual({
-      mode: 'all', cap: 100, designated: false, designatedIntervalMinutes: 15, problems: [],
-    });
-    expect(resolveBackfillConfig({ enabled: true })).toMatchObject({ mode: 'all', cap: 100, problems: [] });
+    expect(resolveBackfillConfig(undefined)).toEqual({ mode: 'all' });
+    expect(resolveBackfillConfig({ enabled: true })).toEqual({ mode: 'all' });
   });
 
   it('takes a team default only when the local key is absent (#123)', async () => {
     const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
-    expect(resolveBackfillConfig(undefined, 'own')).toMatchObject({ mode: 'own', problems: [] });
-    expect(resolveBackfillConfig({ startupBackfill: 'all' }, 'off')).toMatchObject({ mode: 'all' });
-    // An invalid local value still fails safe; the team default does not paper over it.
-    const bad = resolveBackfillConfig({ startupBackfill: 'everyone' as never }, 'all');
-    expect(bad.mode).toBe('off');
-    expect(bad.problems).toHaveLength(1);
+    expect(resolveBackfillConfig(undefined, 'own')).toEqual({ mode: 'own' });
+    expect(resolveBackfillConfig({ startupBackfill: 'all' }, 'off')).toEqual({ mode: 'all' });
+    // An invalid local value reads as off; the team default does not paper over it.
+    expect(resolveBackfillConfig({ startupBackfill: 'everyone' as never }, 'all')).toEqual({ mode: 'off' });
   });
 
-  it('accepts each valid value', async () => {
+  it('accepts each valid value, and an unrecognised one reads as OFF, never all', async () => {
     const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
     for (const mode of ['own', 'all', 'off'] as const) {
-      expect(resolveBackfillConfig({ startupBackfill: mode })).toMatchObject({ mode, problems: [] });
+      expect(resolveBackfillConfig({ startupBackfill: mode })).toEqual({ mode });
     }
-    expect(resolveBackfillConfig({ startupBackfillCap: 25, designated: true, designatedIntervalMinutes: 60 }))
-      .toEqual({ mode: 'all', cap: 25, designated: true, designatedIntervalMinutes: 60, problems: [] });
-  });
-
-  it('an unrecognised mode means OFF, never all, and says so', async () => {
-    const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
     for (const bad of ['mine', 'ALL', '', true, 1, null]) {
-      const resolved = resolveBackfillConfig({ startupBackfill: bad as never });
-      expect(resolved.mode).toBe('off');
-      expect(resolved.problems).toHaveLength(1);
-      expect(resolved.problems[0]).toContain('compaction.startupBackfill');
-      expect(resolved.problems[0]).toContain('own, all, off');
+      expect(resolveBackfillConfig({ startupBackfill: bad as never }).mode).toBe('off');
     }
   });
+});
 
-  it('reports an invalid cap, interval or designated flag and falls back to the default', async () => {
-    const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
-    const resolved = resolveBackfillConfig({
-      startupBackfillCap: 0,
-      designated: 'yes' as never,
+describe('retiredBackfillKeysSet (AGT-2853)', () => {
+  it('names the backfill keys that are set, whatever their value, and nothing else', async () => {
+    const { retiredBackfillKeysSet } = await import('../../../src/lib/compaction-config.js');
+    expect(retiredBackfillKeysSet(undefined)).toEqual([]);
+    expect(retiredBackfillKeysSet({ enabled: true, supersedes: 'off' })).toEqual([]);
+    expect(retiredBackfillKeysSet({
       designatedIntervalMinutes: 1.5,
-    });
-    expect(resolved).toMatchObject({ cap: 100, designated: false, designatedIntervalMinutes: 15 });
-    expect(resolved.problems).toHaveLength(3);
-    expect(resolveBackfillConfig({ startupBackfillCap: 10_001 }).problems).toHaveLength(1);
-    expect(resolveBackfillConfig({ startupBackfillCap: '50' as never }).problems).toHaveLength(1);
-  });
-
-  it('flags a designated compactor with compaction turned off', async () => {
-    const { resolveBackfillConfig } = await import('../../../src/lib/compaction-config.js');
-    const resolved = resolveBackfillConfig({ designated: true, enabled: false });
-    expect(resolved.designated).toBe(true);
-    expect(resolved.problems[0]).toContain('compaction.enabled is false');
+      designated: true,
+      startupBackfillCap: 25,
+      startupBackfill: 'own',
+    })).toEqual(['startupBackfill', 'startupBackfillCap', 'designated', 'designatedIntervalMinutes']);
   });
 });
 
@@ -234,7 +208,7 @@ describe('resolveSupersedesMode (#133)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Startup backfill modes
+// A cortex several authors write to
 // ---------------------------------------------------------------------------
 
 const TEAM: Seed[] = [
@@ -244,173 +218,6 @@ const TEAM: Seed[] = [
   { id: 'bob-1', ts: '2026-11-04T00:00:00.000Z', author: 'bob', peer: 'peer-b' },
   { id: 'mine-2', ts: '2026-11-05T00:00:00.000Z' },
 ];
-
-describe('startup backfill modes (#121)', () => {
-  afterEach(teardown);
-
-  it('default (all): enqueues every author\'s entries and names the other authors in the log', async () => {
-    setupThinkHome();
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-    const cortex = 'mode-all';
-    await seed(cortex, TEAM);
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-
-    const queue = new CompactionQueue();
-    expect(scanAndEnqueueUncompacted(queue, [cortex])).toBe(5);
-    expect(queue.getDepth(cortex)).toBe(5);
-
-    const log = logLines(stderr);
-    stderr.mockRestore();
-    expect(log).toContain('3 of those 5 entries');
-    expect(log).toContain('alice: 2, bob: 1');
-    expect(log).toContain('compaction.startupBackfill');
-  });
-
-  it('own: enqueues only this machine\'s entries and logs no other-author line', async () => {
-    setupThinkHome({ startupBackfill: 'own' });
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-    const cortex = 'mode-own';
-    await seed(cortex, TEAM);
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-
-    const queue = new CompactionQueue();
-    expect(scanAndEnqueueUncompacted(queue, [cortex])).toBe(2);
-    expect(queue.isPending('mine-1', cortex)).toBe(true);
-    expect(queue.isPending('mine-2', cortex)).toBe(true);
-    expect(queue.isPending('alice-1', cortex)).toBe(false);
-
-    const log = logLines(stderr);
-    stderr.mockRestore();
-    expect(log).not.toContain('written by other authors');
-  });
-
-  it('off: enqueues nothing', async () => {
-    setupThinkHome({ startupBackfill: 'off' });
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-    const cortex = 'mode-off';
-    await seed(cortex, TEAM);
-
-    const queue = new CompactionQueue();
-    expect(scanAndEnqueueUncompacted(queue, [cortex])).toBe(0);
-    expect(queue.getDepth(cortex)).toBe(0);
-    expect((await rowOf(cortex, 'mine-1'))['compaction_status']).toBeNull();
-  });
-
-  it('an invalid mode enqueues nothing', async () => {
-    setupThinkHome({ startupBackfill: 'mine' });
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-    const cortex = 'mode-invalid';
-    await seed(cortex, TEAM);
-
-    const queue = new CompactionQueue();
-    expect(scanAndEnqueueUncompacted(queue, [cortex])).toBe(0);
-  });
-
-  it('startupBackfillCap bounds the pass, keeping the newest', async () => {
-    setupThinkHome({ startupBackfillCap: 2 });
-    const { CompactionQueue, scanAndEnqueueUncompacted } = await import('../../../src/daemon/compaction/queue.js');
-    const cortex = 'mode-cap';
-    await seed(cortex, TEAM);
-
-    const queue = new CompactionQueue();
-    expect(scanAndEnqueueUncompacted(queue, [cortex])).toBe(2);
-    expect(queue.isPending('mine-2', cortex)).toBe(true);
-    expect(queue.isPending('bob-1', cortex)).toBe(true);
-    expect(queue.isPending('mine-1', cortex)).toBe(false);
-  });
-
-  it('recovery of interrupted rows follows the mode', async () => {
-    setupThinkHome();
-    const { CompactionQueue, recoverInterruptedCompactions } = await import('../../../src/daemon/compaction/queue.js');
-    const own = { author: 'me', peerId: 'peer-me' };
-    const interrupted: Seed[] = [
-      { id: 'mine-r', ts: '2026-11-01T00:00:00.000Z', status: 'running' },
-      { id: 'alice-r', ts: '2026-11-02T00:00:00.000Z', author: 'alice', peer: 'peer-a', status: 'running' },
-    ];
-
-    await seed('recover-own', interrupted);
-    const ownQueue = new CompactionQueue();
-    recoverInterruptedCompactions(ownQueue, 'recover-own', { mode: 'own', own, cap: 100 });
-    expect(ownQueue.isPending('mine-r', 'recover-own')).toBe(true);
-    expect(ownQueue.isPending('alice-r', 'recover-own')).toBe(false);
-    // Not re-queued, but no longer stuck `running` either.
-    expect((await rowOf('recover-own', 'alice-r'))['compaction_status']).toBeNull();
-
-    await seed('recover-off', interrupted);
-    const offQueue = new CompactionQueue();
-    recoverInterruptedCompactions(offQueue, 'recover-off', { mode: 'off', own, cap: 100 });
-    expect(offQueue.getDepth('recover-off')).toBe(0);
-    expect((await rowOf('recover-off', 'mine-r'))['compaction_status']).toBeNull();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Designated compactor
-// ---------------------------------------------------------------------------
-
-describe('designated compactor (#121)', () => {
-  afterEach(teardown);
-
-  it('does nothing unless this peer is designated', async () => {
-    setupThinkHome();
-    const { CompactionQueue } = await import('../../../src/daemon/compaction/queue.js');
-    const { runDesignatedPass, startDesignatedCompactor } = await import('../../../src/daemon/compaction/designated.js');
-    await seed('designated-off', TEAM);
-
-    const queue = new CompactionQueue();
-    expect(runDesignatedPass(queue, 'designated-off')).toBe(0);
-    expect(startDesignatedCompactor(queue, 'designated-off')).toBeNull();
-    expect(queue.getDepth('designated-off')).toBe(0);
-  });
-
-  it('a designated peer enqueues every author\'s entries, even with startupBackfill "own", up to the cap', async () => {
-    setupThinkHome({ designated: true, startupBackfill: 'own', startupBackfillCap: 4 });
-    const { CompactionQueue } = await import('../../../src/daemon/compaction/queue.js');
-    const { runDesignatedPass } = await import('../../../src/daemon/compaction/designated.js');
-    const cortex = 'designated-on';
-    await seed(cortex, TEAM);
-
-    const queue = new CompactionQueue();
-    expect(runDesignatedPass(queue, cortex)).toBe(4);
-    expect(queue.isPending('alice-1', cortex)).toBe(true);
-    expect(queue.isPending('bob-1', cortex)).toBe(true);
-
-    // The previous pass is still in the queue: the next pass adds nothing.
-    expect(runDesignatedPass(queue, cortex)).toBe(0);
-    expect(queue.getDepth(cortex)).toBe(4);
-  });
-
-  it('a designated peer with compaction disabled enqueues nothing', async () => {
-    setupThinkHome({ designated: true, enabled: false });
-    const { CompactionQueue } = await import('../../../src/daemon/compaction/queue.js');
-    const { runDesignatedPass } = await import('../../../src/daemon/compaction/designated.js');
-    await seed('designated-disabled', TEAM);
-
-    const queue = new CompactionQueue();
-    expect(runDesignatedPass(queue, 'designated-disabled')).toBe(0);
-  });
-
-  it('starts a timer that can be stopped', async () => {
-    setupThinkHome({ designated: true, designatedIntervalMinutes: 1 });
-    const { CompactionQueue } = await import('../../../src/daemon/compaction/queue.js');
-    const { startDesignatedCompactor } = await import('../../../src/daemon/compaction/designated.js');
-    const cortex = 'designated-timer';
-    await seed(cortex, TEAM);
-
-    vi.useFakeTimers();
-    try {
-      const queue = new CompactionQueue();
-      const handle = startDesignatedCompactor(queue, cortex);
-      expect(handle).not.toBeNull();
-      expect(queue.getDepth(cortex)).toBe(0);
-      vi.advanceTimersByTime(60_000);
-      expect(queue.getDepth(cortex)).toBe(5);
-      handle!.stop();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
 
 // ---------------------------------------------------------------------------
 // compaction_backfill_plan

@@ -6,10 +6,10 @@
 
 ## The reframe
 
-think's design used to be "local-first memory, sync via folder." It is now **"agent memory anchored in current intent, retrieved by topic in <100ms."** Three properties drove that redesign:
+think's design used to be "local-first memory, sync via folder." It is now **"agent memory anchored in current intent, retrieved by topic in <100ms."** Three properties drove that redesign; the first and third still hold:
 
 1. **Vector recall** — `recall` becomes a semantic similarity search, not FTS. The agent gets the right entries even when the query and the stored text don't share vocabulary.
-2. **Write-time compaction** (no longer true) — when a memory landed, the daemon folded its trajectory into a single self-contained line (an LLM call). Writing a memory now only stores it; compaction runs only by hand.
+2. **Write-time compaction** — when a memory landed, the daemon folded its trajectory into a single self-contained line (an LLM call). Since think 4.0 writing a memory only stores it, and compaction runs only by hand.
 3. **Resident daemon** — a long-lived process holds the embedding model in memory. CLI calls talk to it over a Unix socket. No cold-start per `recall`.
 
 The point is not "search is faster." The point is that recall becomes **cheap enough to call implicitly on every agent turn**, which inverts the discipline: the agent no longer has to decide *when* to recall — the system recalls *always* and filters to relevance.

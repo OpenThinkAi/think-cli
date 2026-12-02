@@ -15,8 +15,9 @@
  *
  * L1 is written before the transaction opens (L1 is append-only and not
  * transactional). On crash between L1 write and L2 transaction commit, the
- * daemon restart scan (`scanAndEnqueueUncompacted`) will re-queue the raw
- * entry. The compacted L1 line will be re-read on the next reindex.
+ * raw entry is left uncompacted (a later `think compaction backfill` skips it
+ * once the compacted L1 line covers it). The compacted L1 line will be
+ * re-read on the next reindex.
  *
  * Security note: `safeCortex` is received pre-sanitized from the caller
  * (post-AGT-304 pattern). This module trusts the value; passing an
