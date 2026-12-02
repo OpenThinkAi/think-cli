@@ -1,7 +1,10 @@
 /**
  * `think hook` — install / uninstall the Claude Code UserPromptSubmit hook.
  *
- * AGT-313
+ * AGT-313. Since AGT-2849 the same script is also registered for the
+ * `SessionStart` event with the `compact` matcher, so the session's seen-list
+ * resets when its context is compacted (D-18). Install writes both entries and
+ * uninstall removes both.
  *
  * Subcommands:
  *   think hook install [--project]
@@ -30,7 +33,7 @@ import {
 // ---------------------------------------------------------------------------
 
 const installSubcommand = new Command('install')
-  .description('Register the think UserPromptSubmit hook in Claude Code settings.')
+  .description('Register the think hook in Claude Code (each prompt, and after a compaction).')
   .option(
     '--project',
     'Target <cwd>/.claude/settings.local.json instead of ~/.claude/settings.json',
@@ -92,7 +95,7 @@ const installSubcommand = new Command('install')
 // ---------------------------------------------------------------------------
 
 const uninstallSubcommand = new Command('uninstall')
-  .description('Remove the think UserPromptSubmit hook from Claude Code settings.')
+  .description('Remove both think hook registrations from Claude Code settings.')
   .option(
     '--project',
     'Target <cwd>/.claude/settings.local.json instead of ~/.claude/settings.json',

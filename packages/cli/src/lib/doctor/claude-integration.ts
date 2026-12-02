@@ -1,6 +1,7 @@
 /**
  * Check: the `UserPromptSubmit` hook and the `think` MCP entry are present and
- * point at the INSTALLED build (AGT-1308 AC1).
+ * point at the INSTALLED build (AGT-1308 AC1). The hook also needs its
+ * compaction registration (`SessionStart`, matcher `compact`, AGT-2849).
  *
  * Both are absolute paths written into files think does not own
  * (`~/.claude/settings.json`, `~/.claude.json`). Reinstalling under a different
@@ -159,7 +160,7 @@ export function checkClaudeIntegration(options: ClaudeIntegrationOptions = {}): 
         CLAUDE_INTEGRATION_CHECK_ID,
         'pass',
         mode === 'hook'
-          ? 'Recall mode is hook: the UserPromptSubmit hook points at the installed build.'
+          ? 'Recall mode is hook: the UserPromptSubmit hook and its compaction registration point at the installed build.'
           : 'Recall mode is mcp: the MCP entry points at the installed build.',
       );
     }
@@ -233,7 +234,16 @@ function inspectHook(settingsPath: string, hookScriptPath: string | null): Integ
   if (hookScriptPath === null) {
     return { registered: ours.length > 0, problems: ['could not resolve the installed hook script path'] };
   }
-  if (commands.some((command) => command.includes(hookScriptPath))) return { registered: true, problems: [] };
+  if (commands.some((command) => command.includes(hookScriptPath))) {
+    // AGT-2849: the same script also needs its compaction registration, or
+    // the seen-list never resets when the session's context is compacted.
+    return hasCompactionEntry(hooks, hookScriptPath)
+      ? { registered: true, problems: [] }
+      : {
+          registered: true,
+          problems: [`the hook is not registered for context compaction (SessionStart, matcher "compact") in ${settingsPath}`],
+        };
+  }
 
   if (ours.length > 0) {
     return {
@@ -242,6 +252,22 @@ function inspectHook(settingsPath: string, hookScriptPath: string | null): Integ
     };
   }
   return { registered: false, problems: [`no think UserPromptSubmit hook registered in ${settingsPath}`] };
+}
+
+/** Whether `SessionStart` has a `compact` entry running the hook script (AGT-2849). */
+function hasCompactionEntry(hooks: Record<string, unknown> | null, hookScriptPath: string): boolean {
+  const entries = hooks === null ? undefined : hooks['SessionStart'];
+  if (!Array.isArray(entries)) return false;
+  return entries.some((entry) => {
+    const record = asRecord(entry);
+    if (record === null || record['matcher'] !== 'compact' || !Array.isArray(record['hooks'])) return false;
+    return record['hooks'].some((inner) => {
+      const innerRecord = asRecord(inner);
+      return innerRecord !== null
+        && typeof innerRecord['command'] === 'string'
+        && innerRecord['command'].includes(hookScriptPath);
+    });
+  });
 }
 
 /** The MCP registration: present at all, and what is wrong with it. */

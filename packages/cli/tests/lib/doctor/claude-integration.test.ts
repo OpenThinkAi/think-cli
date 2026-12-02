@@ -55,9 +55,15 @@ describe('checkClaudeIntegration (AGT-1308)', () => {
     });
   }
 
+  // AGT-2849: the compaction registration `think hook install` also writes.
+  const COMPACT = [{ matcher: 'compact', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }];
+
   function writeHealthy(): void {
     writeSettings({
-      hooks: { UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }] },
+      hooks: {
+        UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }],
+        SessionStart: COMPACT,
+      },
     });
     writeMcp({ mcpServers: { think: { command: 'node', args: [MCP] } } });
   }
@@ -83,10 +89,26 @@ describe('checkClaudeIntegration (AGT-1308)', () => {
   });
 
   it('accepts the legacy flat hook shape', () => {
-    writeSettings({ hooks: { UserPromptSubmit: [{ type: 'command', command: HOOK }] } });
+    writeSettings({ hooks: { UserPromptSubmit: [{ type: 'command', command: HOOK }], SessionStart: COMPACT } });
     writeMcp({ mcpServers: { think: { command: 'node', args: [MCP] } } });
 
     expect(check().status).toBe('pass');
+  });
+
+  it('AGT-2849: warns when the hook lacks its compaction registration', () => {
+    writeSettings({
+      hooks: {
+        UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }],
+        // Right script, wrong matcher: it would fire on every session start.
+        SessionStart: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }],
+      },
+    });
+    writeMcp({ mcpServers: { think: { command: 'node', args: [MCP] } } });
+
+    const result = check();
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('not registered for context compaction');
+    expect(result.detail).toContain('think hook install');
   });
 
   it('warns, unfixable, when the settings file is absent', () => {
@@ -204,7 +226,7 @@ describe('checkClaudeIntegration (AGT-1308)', () => {
     mkdirSync(join(project, '.claude'), { recursive: true });
     writeFileSync(
       join(project, '.claude', 'settings.local.json'),
-      JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: `node "${HOOK}"` }] }] } }),
+      JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: `node "${HOOK}"` }] }], SessionStart: COMPACT } }),
       'utf-8',
     );
     writeFileSync(join(project, '.mcp.json'), JSON.stringify({ mcpServers: { think: { command: 'node', args: [MCP] } } }), 'utf-8');
@@ -243,7 +265,7 @@ describe('checkClaudeIntegration (AGT-1308)', () => {
 
     it('hook: asks only for the hook', () => {
       writeSettings({
-        hooks: { UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }] },
+        hooks: { UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `node "${HOOK}"` }] }], SessionStart: COMPACT },
       });
       const ok = check('hook');
       expect(ok.status).toBe('pass');

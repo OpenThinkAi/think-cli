@@ -18,7 +18,10 @@ import {
   getSessionSeenIds,
   getSessionSearches,
   handleSessionSeen,
+  handleSessionCompacted,
+  resetSessionSeen,
   resetSessionSearchesForTest,
+  MAX_SEARCHES_PER_SESSION,
   sessionCountForTest,
   SESSION_IDLE_MS,
   MAX_INJECTED_PER_SESSION,
@@ -94,6 +97,70 @@ describe('the session seen-list (AGT-2848)', () => {
     await dispatchRequest(sock, { request_id: 'r1', method: 'session_seen', params: { session_id: 's9', ids: ['x'] } });
     expect(JSON.parse(written.join('').trim())).toMatchObject({ request_id: 'r1', result: { session_id: 's9' } });
     expect([...getSessionSeenIds('s9')]).toEqual(['x']);
+  });
+});
+
+describe('the seen-list resets when the context is compacted (AGT-2849)', () => {
+  let clock = 0;
+  beforeEach(() => {
+    clock = 1_000_000;
+    resetSessionSearchesForTest(() => clock);
+  });
+  afterEach(() => resetSessionSearchesForTest());
+
+  it('forgets injected ids and recalled ids, and keeps the searches', () => {
+    recordSessionSearch('s1', 'first', ['a']);
+    recordSessionInjected('s1', ['b']);
+    resetSessionSeen('s1');
+    expect(getSessionSeenIds('s1').size).toBe(0);
+    expect(getSessionSearches('s1').map((s) => s.query)).toEqual(['first']);
+  });
+
+  it('what is recalled or injected after it is seen again', () => {
+    recordSessionSearch('s1', 'first', ['a']);
+    resetSessionSeen('s1');
+    recordSessionSearch('s1', 'second', ['c']);
+    recordSessionInjected('s1', ['d']);
+    expect([...getSessionSeenIds('s1')].sort()).toEqual(['c', 'd']);
+  });
+
+  it('keeps sessions apart, and an unknown session is not created', () => {
+    recordSessionSearch('s1', 'q', ['a']);
+    resetSessionSeen('s2');
+    expect([...getSessionSeenIds('s1')]).toEqual(['a']);
+    expect(sessionCountForTest()).toBe(1);
+  });
+
+  it('stays right when old searches are dropped past the cap', () => {
+    recordSessionSearch('s1', 'before', ['old']);
+    resetSessionSeen('s1');
+    for (let i = 0; i < MAX_SEARCHES_PER_SESSION; i++) recordSessionSearch('s1', `q${i}`, [`id-${i}`]);
+    const seen = getSessionSeenIds('s1');
+    expect(seen.has('old')).toBe(false);
+    expect(seen.size).toBe(MAX_SEARCHES_PER_SESSION);
+  });
+
+  it('counts as activity', () => {
+    recordSessionSearch('s1', 'q', ['a']);
+    clock += SESSION_IDLE_MS - 1;
+    resetSessionSeen('s1');
+    clock += SESSION_IDLE_MS - 1;
+    expect(getSessionSearches('s1')).toHaveLength(1);
+  });
+
+  it('the session_compacted method resets, refuses bad params, and is a daemon method', async () => {
+    recordSessionInjected('s1', ['a']);
+    expect(handleSessionCompacted({ session_id: 's1' })).toEqual({ session_id: 's1' });
+    expect(getSessionSeenIds('s1').size).toBe(0);
+    for (const bad of [{}, { session_id: '' }, { session_id: 3 }]) {
+      expect(() => handleSessionCompacted(bad as Record<string, unknown>)).toThrow();
+    }
+    recordSessionInjected('s9', ['x']);
+    const written: string[] = [];
+    const sock = { write: (s: string) => { written.push(s); return true; } } as unknown as import('node:net').Socket;
+    await dispatchRequest(sock, { request_id: 'r2', method: 'session_compacted', params: { session_id: 's9' } });
+    expect(JSON.parse(written.join('').trim())).toMatchObject({ request_id: 'r2', result: { session_id: 's9' } });
+    expect(getSessionSeenIds('s9').size).toBe(0);
   });
 });
 

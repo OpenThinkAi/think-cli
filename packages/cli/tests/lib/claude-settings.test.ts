@@ -419,3 +419,65 @@ describe('install → verify → re-install (no-op) → uninstall → verify flo
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// AGT-2849: the compaction registration (SessionStart, matcher "compact")
+// ---------------------------------------------------------------------------
+
+describe('compaction registration (AGT-2849)', () => {
+  const scriptPath = '/usr/local/lib/node_modules/@openthink/think/dist/hooks/user-prompt-submit.js';
+  const command = `node "${scriptPath}"`;
+
+  it('install registers the same script for SessionStart with the compact matcher', () => {
+    const settings: ClaudeSettings = {};
+    expect(addHookEntry(settings, scriptPath)).toBe('installed');
+    expect(settings.hooks?.SessionStart).toEqual([
+      { matcher: 'compact', hooks: [{ type: 'command', command }] },
+    ]);
+    expect(addHookEntry(settings, scriptPath)).toBe('already_installed');
+    expect(settings.hooks?.SessionStart).toHaveLength(1);
+  });
+
+  it('install adds the compaction entry to an install that predates it', () => {
+    const settings: ClaudeSettings = {
+      hooks: { UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command }] }] },
+    };
+    expect(addHookEntry(settings, scriptPath)).toBe('installed');
+    expect(settings.hooks?.UserPromptSubmit).toHaveLength(1);
+    expect(settings.hooks?.SessionStart).toEqual([
+      { matcher: 'compact', hooks: [{ type: 'command', command }] },
+    ]);
+  });
+
+  it('install replaces a think SessionStart entry with the wrong matcher, keeping unrelated ones', () => {
+    const unrelated = { matcher: 'startup', hooks: [{ type: 'command' as const, command: 'node /other/start.js' }] };
+    const settings: ClaudeSettings = {
+      hooks: {
+        SessionStart: [unrelated, { matcher: '', hooks: [{ type: 'command', command: 'node "/old/dist/hooks/user-prompt-submit.js"' }] }],
+      },
+    };
+    addHookEntry(settings, scriptPath);
+    expect(settings.hooks?.SessionStart).toEqual([
+      unrelated,
+      { matcher: 'compact', hooks: [{ type: 'command', command }] },
+    ]);
+  });
+
+  it('uninstall removes both registrations and keeps unrelated SessionStart entries', () => {
+    const unrelated = { matcher: 'startup', hooks: [{ type: 'command' as const, command: 'node /other/start.js' }] };
+    const settings: ClaudeSettings = { hooks: { SessionStart: [unrelated] } };
+    addHookEntry(settings, scriptPath);
+    expect(removeHookEntry(settings, scriptPath)).toBe('removed');
+    expect(settings.hooks?.UserPromptSubmit).toBeUndefined();
+    expect(settings.hooks?.SessionStart).toEqual([unrelated]);
+  });
+
+  it('uninstall removes a lone compaction entry and the empty hooks object', () => {
+    const settings: ClaudeSettings = {
+      hooks: { SessionStart: [{ matcher: 'compact', hooks: [{ type: 'command', command }] }] },
+    };
+    expect(removeHookEntry(settings, scriptPath)).toBe('removed');
+    expect(settings.hooks).toBeUndefined();
+    expect(removeHookEntry(settings, scriptPath)).toBe('not_found');
+  });
+});

@@ -21,6 +21,13 @@
  * the ids its recalls returned, they make the session's seen-list: the memories
  * the hook does not inject again. Same lifetime: memory only, dropped with the
  * session.
+ *
+ * AGT-2849 (D-18): the seen-list resets when the session's context is
+ * compacted, since the agent has then lost what it had. The prompt hook is
+ * also registered for Claude Code's `SessionStart` event with source
+ * `compact`, and on it calls the `session_compacted` method: the injected ids
+ * are cleared and the recalls run before it stop counting as seen. The
+ * searches themselves are kept, so the hook still looks tags up with them.
  */
 
 /** A session's record is dropped after this long with no recall or lookup. */
@@ -56,6 +63,11 @@ interface SessionRecord {
   searches: SessionSearch[];
   /** Ids of the memories the hook injected, oldest first (a Set keeps insertion order). */
   injected: Set<string>;
+  /**
+   * Index of the first search whose ids count as seen. Searches before it ran
+   * before the session's context was last compacted (AGT-2849).
+   */
+  seenFrom: number;
 }
 
 // Map iteration order is insertion order; every touch re-inserts the session,
@@ -82,14 +94,16 @@ export function recordSessionSearch(sessionId: string, query: string, ids: reado
     at: new Date(at).toISOString(),
   });
   if (rec.searches.length > MAX_SEARCHES_PER_SESSION) {
-    rec.searches.splice(0, rec.searches.length - MAX_SEARCHES_PER_SESSION);
+    const dropped = rec.searches.length - MAX_SEARCHES_PER_SESSION;
+    rec.searches.splice(0, dropped);
+    rec.seenFrom = Math.max(0, rec.seenFrom - dropped);
   }
   putRecord(sessionId, rec);
 }
 
 /** A session's record, created if new, taken out of the map to be put back as most recent. */
 function takeRecord(sessionId: string, at: number): SessionRecord {
-  const rec = sessions.get(sessionId) ?? { lastActive: at, searches: [], injected: new Set<string>() };
+  const rec = sessions.get(sessionId) ?? { lastActive: at, searches: [], injected: new Set<string>(), seenFrom: 0 };
   sessions.delete(sessionId);
   rec.lastActive = at;
   return rec;
@@ -120,8 +134,25 @@ export function recordSessionInjected(sessionId: string, ids: readonly string[])
 }
 
 /**
+ * The session's context was compacted: reset its seen-list (D-18, AGT-2849).
+ * The ids the hook injected are forgotten and the recalls run so far stop
+ * counting as seen; the searches are kept for the hook's lookup. Counts as
+ * activity. An unknown session has nothing to reset and is not created.
+ */
+export function resetSessionSeen(sessionId: string): void {
+  const at = now();
+  dropIdle(at);
+  if (!sessions.has(sessionId)) return;
+  const rec = takeRecord(sessionId, at);
+  rec.injected.clear();
+  rec.seenFrom = rec.searches.length;
+  putRecord(sessionId, rec);
+}
+
+/**
  * The session's seen-list (D-18): every memory id its recalls returned and
- * every id the hook injected into it. Empty for an unknown session. A pure
+ * every id the hook injected into it, since its context was last compacted
+ * (AGT-2849). Empty for an unknown session. A pure
  * read: it neither creates the session nor counts as activity.
  */
 export function getSessionSeenIds(sessionId: string): Set<string> {
@@ -129,7 +160,7 @@ export function getSessionSeenIds(sessionId: string): Set<string> {
   const rec = sessions.get(sessionId);
   const seen = new Set<string>();
   if (!rec) return seen;
-  for (const search of rec.searches) for (const id of search.ids) seen.add(id);
+  for (const search of rec.searches.slice(rec.seenFrom)) for (const id of search.ids) seen.add(id);
   for (const id of rec.injected) seen.add(id);
   return seen;
 }
@@ -191,6 +222,26 @@ export function handleSessionSeen(params: Record<string, unknown>): SessionSeenR
     throw new Error(`session_seen: 'ids' must be a list of at most ${MAX_INJECTED_PER_SESSION} memory ids of at most ${MAX_SEEN_ID_LENGTH} characters`);
   }
   recordSessionInjected(sessionId, ids);
+  return { session_id: sessionId };
+}
+
+export interface SessionCompactedResult {
+  session_id: string;
+}
+
+/**
+ * The `session_compacted` daemon method: the prompt hook reports that the
+ * session's context was compacted, so its seen-list resets (D-18, AGT-2849).
+ *
+ * params: `{ session_id: string }` (required, non-empty).
+ * result: {@link SessionCompactedResult}.
+ */
+export function handleSessionCompacted(params: Record<string, unknown>): SessionCompactedResult {
+  const sessionId = params['session_id'];
+  if (typeof sessionId !== 'string' || sessionId.length === 0) {
+    throw new Error("session_compacted: 'session_id' is required and must be a non-empty string");
+  }
+  resetSessionSeen(sessionId);
   return { session_id: sessionId };
 }
 
