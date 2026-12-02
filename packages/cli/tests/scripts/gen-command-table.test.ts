@@ -53,9 +53,8 @@ describe('gen-command-table — drift (AGT-1311 AC2/AC3)', () => {
 });
 
 describe('gen-command-table — retired vocabulary + length (AGT-1311 AC4)', () => {
-  // `curate` is retired everywhere except the `curate-retros` command name
-  // itself, which is a deliberate, still-shipping command (retro curation,
-  // not the deleted engram curator).
+  // `curate` is retired everywhere. (`curate-retros` was the one exception
+  // until think 4.0 removed it too, AGT-2861.)
   const RETIRED_TERMS: { pattern: RegExp; label: string }[] = [
     { pattern: /engram/i, label: 'engram' },
     { pattern: /\bcurate\b/i, label: 'curate' },
@@ -83,7 +82,6 @@ describe('gen-command-table — retired vocabulary + length (AGT-1311 AC4)', () 
 
     it(`\`${row.path}\` description has no retired vocabulary`, () => {
       for (const { pattern, label } of RETIRED_TERMS) {
-        if (label === 'curate' && row.path === 'think curate-retros') continue;
         expect(
           pattern.test(row.description),
           `\`${row.path}\` description still contains retired term "${label}": "${row.description}"`,

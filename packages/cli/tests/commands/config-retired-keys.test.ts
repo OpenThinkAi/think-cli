@@ -116,6 +116,9 @@ describe('think config set — retired engram-tier keys (AGT-1303 AC6)', () => {
     'cortex.pruneSupersededGraceDays',
     'cortex.retroMinLength',
     'cortex.retroNearDupThreshold',
+    'cortex.curationIntervalHours',
+    'cortex.retroRelegateAfterRuns',
+    'cortex.retroValueSignal',
   ];
 
   // AGT-2860: the retro gate's two keys say why they went.
@@ -124,6 +127,15 @@ describe('think config set — retired engram-tier keys (AGT-1303 AC6)', () => {
       await makeProgram().parseAsync(['node', 'think', 'config', 'set', key, '5']);
       const notes = stderr.mock.calls.flat().join('');
       expect(notes).toContain(`think: ${key} was retired in think 4.0 and is no longer used (retros are ordinary memories).`);
+    });
+  }
+
+  // AGT-2861: retro curation's keys say why they went.
+  for (const key of ['cortex.curationIntervalHours', 'cortex.retroRelegateAfterRuns', 'cortex.retroValueSignal']) {
+    it(`gives ${key} the "retro curation was removed" reason`, async () => {
+      await makeProgram().parseAsync(['node', 'think', 'config', 'set', key, '5']);
+      const notes = stderr.mock.calls.flat().join('');
+      expect(notes).toContain(`think: ${key} was retired in think 4.0 and is no longer used (retro curation was removed).`);
     });
   }
 

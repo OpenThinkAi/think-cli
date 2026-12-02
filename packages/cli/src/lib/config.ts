@@ -35,43 +35,6 @@ export interface HubBackendConfig {
   cortex?: string;
 }
 
-/**
- * Tunable weights and thresholds for the composite retro value signal
- * (AGT-460 / design doc §5 M5). Every field is optional; omitted fields fall
- * back to the `DEFAULT_RETRO_VALUE_SIGNAL_*` constants in
- * `retro-value-signal.ts`. The composite is a weighted sum of deliberate-use
- * signals (independent re-reports, brief/session-start surfacings) plus a
- * recency bonus, with mid-session vector surfacings weighted well below them.
- */
-export interface RetroValueSignalConfig {
-  /** Weight per independent re-report (`occurrences`). The strongest signal. */
-  occurrenceWeight?: number;
-  /** Weight per `source='brief'` surfacing (deliberate task-start load). */
-  briefWeight?: number;
-  /** Weight per session-start surfacing (`session_seq=1`). */
-  sessionStartWeight?: number;
-  /** Weight per mid-session surfacing (`session_seq>1`) — vector noise. */
-  midSessionWeight?: number;
-  /**
-   * Maximum bonus added when the last high-similarity surfacing is fresh. The
-   * bonus decays exponentially with the age (in days) of that surfacing.
-   */
-  recencyWeight?: number;
-  /** Exponential decay constant (per day) for the recency bonus. */
-  recencyDecayPerDay?: number;
-  /**
-   * Score (`retro_surfacings.score`, the recency-weighted cosine) at or above
-   * which a surfacing counts as "high-similarity" for the recency bonus.
-   */
-  highSimilarityThreshold?: number;
-  /**
-   * Composite-signal value at or above which the curator promotes a retro.
-   * Replaces the old raw `occurrences >= 2` gate. The default is tuned so a
-   * retro with two independent occurrences still promotes with no telemetry.
-   */
-  promoteThreshold?: number;
-}
-
 export interface CortexConfig {
   /** Git remote URL. Optional — only used by the git sync backend. */
   repo?: string;
@@ -110,18 +73,15 @@ export interface CortexConfig {
   idleWindowMinutes?: number;
   /** @deprecated think-3 (AGT-1303): unread — see `curateEveryN`. */
   staleWindowMinutes?: number;
+  /**
+   * @deprecated Unread since think 4.0 (AGT-2861): retro curation, whose
+   * relegate pass this paced, is gone. Kept so an existing config file
+   * still parses.
+   */
   retroRelegateAfterRuns?: number;
   /**
-   * Cadence, in hours, at which the daemon runs retro curation (the merge →
-   * promote → relegate passes that `think curate-retros` performs) for each
-   * local repo cortex (AGT-462 / design doc §5 M6). The personal work-log
-   * cortex (`cortex.active`) is never curated — curation is retro-scoped.
-   *
-   * Set to `0` (or any value ≤ 0) to disable the scheduled loop entirely; the
-   * manual `think curate-retros` command is unaffected. Default 6 (see
-   * `DEFAULT_CURATION_INTERVAL_HOURS` in `daemon/curation-loop.ts`).
-   *
-   * Requires a daemon restart to take effect.
+   * @deprecated Unread since think 4.0 (AGT-2861): the daemon no longer runs
+   * a retro curation loop. Kept so an existing config file still parses.
    */
   curationIntervalHours?: number;
   /**
@@ -164,16 +124,15 @@ export interface CortexConfig {
    */
   retroNearDupThreshold?: number;
   /**
-   * Weights and thresholds for the composite retro value signal (AGT-460 /
-   * design doc §5 M5). The composite replaces raw surface-count as the value
-   * proxy in promotion logic and the `think retro-usage` ranking. See
-   * `retro-value-signal.ts` for the formula and the per-field defaults.
+   * @deprecated Unread since think 4.0 (AGT-2861): it weighted retro
+   * promotion, and retro curation is gone. Kept so an existing config file
+   * still parses.
    */
-  retroValueSignal?: RetroValueSignalConfig;
+  retroValueSignal?: Record<string, unknown>;
   /**
    * Persistent opt-in to ship cortex content to Anthropic via the Claude
-   * Agent SDK (`think long-term backfill`, terminal-event curation,
-   * retro dedupe). The CLI fails closed if this is `false`/
+   * Agent SDK (`think long-term backfill`, `think summary`, `think dashboard`,
+   * terminal-event curation). The CLI fails closed if this is `false`/
    * unset AND `THINK_LLM_CONSENT` env var is also unset (AGT-065).
    */
   llmConsent?: boolean;
@@ -428,13 +387,12 @@ export interface LlmConfig {
    *   `event-detection`  unrouted since AGT-1303
    *   `episode`          unrouted since AGT-1303
    *   `terminal-event`   terminal-event curation (`think serve`)
-   *   `retro-dedupe`     `think curate-retros`
    *   `summary`          `think summary`
    *   `dashboard`        `think dashboard` status digest
    *   `long-term`        `think long-term backfill`
    *
    * Retired in think 4.0 (accepted with a note, see RETIRED_OPERATIONS in
-   * lib/retired-settings.ts): `compaction`, `supersession`.
+   * lib/retired-settings.ts): `compaction`, `supersession`, `retro-dedupe`.
    *
    * NOT routable: the dashboard's `ask` is agentic (multi-turn, MCP tools) and
    * does not fit the one-shot client contract — it stays on the Agent SDK. See
@@ -443,7 +401,7 @@ export interface LlmConfig {
    * STRUCTURED OUTPUT — how hard the shape is enforced varies by operation, and
    * it matters when picking a provider for one:
    *
-   *   `curation`, `event-detection`, `terminal-event`, `retro-dedupe` — send a
+   *   `curation`, `event-detection`, `terminal-event` — send a
    *     schema, but enforcement is ASYMMETRIC: advisory on Anthropic (whose
    *     prompts are tuned to emit JSON unaided) and enforced on OpenAI-
    *     compatible servers via `response_format`. Routing one of these to a

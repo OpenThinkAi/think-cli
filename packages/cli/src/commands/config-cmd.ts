@@ -27,8 +27,6 @@ const LIVE_KEYS = [
   'cortex.author',
   'cortex.repo',
   'cortex.active',
-  'cortex.retroRelegateAfterRuns',
-  'cortex.curationIntervalHours',
   // Real key for LLM-consent (AGT-1327) — despite living next to `cortex.llm`
   // in the docs prose, it is NOT nested under it: `llmConsent` is a sibling
   // field on CortexConfig (lib/config.ts), read by `hasLlmConsent()`
@@ -72,7 +70,7 @@ const BOOLEAN_KEYS = new Set(['cortex.llmConsent']);
  * Keys that require a daemon restart to take effect. A note is printed
  * after a successful write.
  */
-const DAEMON_RESTART_KEYS = new Set(['proxy.url', 'cortex.curationIntervalHours']);
+const DAEMON_RESTART_KEYS = new Set(['proxy.url']);
 
 // ---------------------------------------------------------------------------
 // cortex.llm.* — provider registry keys (AGT-1327)

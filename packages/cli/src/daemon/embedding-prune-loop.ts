@@ -44,7 +44,7 @@
  * `config.cortex.usageRetentionDays` (default {@link DEFAULT_USAGE_RETENTION_DAYS},
  * ≤ 0 keeps rows forever) via {@link pruneRetroSurfacings}.
  *
- * Test seam (mirrors CurationLoop): `_intervalMsOverride` injects a short
+ * Test seam: `_intervalMsOverride` injects a short
  * interval, `_firstDelayMsOverride` shrinks the settle delay, and `_pruneOverride`
  * replaces the real per-cortex work so tests assert scheduling without touching
  * SQLite.

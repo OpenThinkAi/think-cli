@@ -14,9 +14,11 @@
  *   think 4.0  compaction (AGT-2854) and hiding (AGT-2856). Every key under
  *              `compaction` is retired, whatever its name, and so is
  *              `cortex.pruneSupersededGraceDays`. Retros became ordinary
- *              memories (AGT-2860), retiring the retro gate's two keys,
- *              and recall ranks them like any memory (AGT-2862), retiring
- *              `recall.qualityBoost` and `recall.qualityPenalty`.
+ *              memories (AGT-2860), retiring the retro gate's two keys;
+ *              recall ranks them like any memory (AGT-2862), retiring
+ *              `recall.qualityBoost` and `recall.qualityPenalty`; and retro
+ *              curation went with them (AGT-2861), retiring its keys and
+ *              its `retro-dedupe` model-routing operation.
  */
 
 export type RetiredIn = 'think 3' | 'think 4.0';
@@ -47,6 +49,9 @@ const THINK_4_CORTEX_KEYS: Readonly<Record<string, string>> = {
   pruneSupersededGraceDays: 'nothing is hidden any more',
   retroMinLength: 'retros are ordinary memories',
   retroNearDupThreshold: 'retros are ordinary memories',
+  curationIntervalHours: 'retro curation was removed',
+  retroValueSignal: 'retro curation was removed',
+  retroRelegateAfterRuns: 'retro curation was removed',
 };
 
 /** The `recall.*` keys think 4.0 retired. */
@@ -81,6 +86,7 @@ const RETIRED_COMPACTION_KEYS = [
 export const RETIRED_OPERATIONS: Readonly<Record<string, string>> = {
   compaction: COMPACTION_WHY,
   supersession: 'think no longer makes that model call',
+  'retro-dedupe': 'retro curation was removed',
 };
 
 /** The retired keys with a fixed name. Use `retiredConfigKey` to look one up. */

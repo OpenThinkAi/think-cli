@@ -19,7 +19,6 @@ import {
   OP_CURATION,
   OP_SUMMARY,
   OP_DASHBOARD,
-  OP_RETRO_DEDUPE,
   OP_EPISODE,
   OP_TERMINAL_EVENT,
   OP_LONG_TERM,
@@ -61,7 +60,6 @@ describe('operation name registry', () => {
       OP_EVENT_DETECTION,
       OP_EPISODE,
       OP_TERMINAL_EVENT,
-      OP_RETRO_DEDUPE,
       OP_SUMMARY,
       OP_DASHBOARD,
       OP_LONG_TERM,
@@ -167,6 +165,18 @@ describe('unknown operation keys are surfaced, not swallowed', () => {
     expect(warnings[0]).toContain('"supersession" was retired in think 4.0');
     expect(warnings[1]).toContain('"compaction" was retired in think 4.0');
     expect(warnings.join('\n')).not.toMatch(/not a known operation/);
+  });
+
+  it('notes retro-dedupe as retired, not as a typo (AGT-2861)', () => {
+    resetOperationKeyWarnings();
+    const cfg: LlmConfig = { ...TWO_PROVIDERS, operations: { 'retro-dedupe': 'qwen' } };
+    const warnings: string[] = [];
+    expect(selectProviderName(OP_SUMMARY, cfg, resolveRegistry(cfg), (m) => warnings.push(m))).toBe('claude');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('"retro-dedupe" was retired in think 4.0');
+    expect(warnings[0]).toContain('retro curation was removed');
+    expect(warnings[0]).not.toMatch(/not a known operation/);
+    expect(ALL_OPERATIONS as readonly string[]).not.toContain('retro-dedupe');
   });
 
   it('does not warn for valid keys', () => {

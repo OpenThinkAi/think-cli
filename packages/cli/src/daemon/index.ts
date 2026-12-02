@@ -41,7 +41,6 @@ import { handleDelete, handleForget } from './delete-handler.js';
 import { handleTag } from './tag-handler.js';
 import { handleAbout } from './about-handler.js';
 import { handleDeleteBatches, handleDeleteBulk, handleDeleteRestore } from './delete-bulk-handler.js';
-import { handleRetroMigrate } from './retro-migrate-handler.js';
 import { handleStatus } from './status.js';
 import { retiredSettingsInConfig } from '../lib/retired-settings.js';
 import { pushDebouncer } from './push-debouncer.js';
@@ -56,7 +55,6 @@ import { runEmbedModelChecks } from './embed-model-check.js';
 import { warmupEmbedModel, EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { startProxySubscribe } from './proxy-subscribe.js';
 import { startPullLoop, notifyCliCall } from './pull-loop.js';
-import { startCurationLoop } from './curation-loop.js';
 import { startEmbeddingPruneLoop } from './embedding-prune-loop.js';
 import { startEmbeddingBackfill } from './embedding-backfill.js';
 
@@ -649,17 +647,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   // ---------------------------------------------------------------------------
 
   // ---------------------------------------------------------------------------
-  // Curation loop — scheduled retro curation per repo cortex (AGT-462)
-  //
-  // Runs the merge → promote → relegate passes that `think curate-retros`
-  // performs, on a configurable cadence (cortex.curationIntervalHours; 0
-  // disables), for every local repo cortex except the personal work-log cortex.
-  // The loop self-guards against errors and never fires on boot.
-  // ---------------------------------------------------------------------------
-
-  const curationLoopHandle = startCurationLoop();
-
-  // ---------------------------------------------------------------------------
   // Embedding prune loop — automatic disk/RAM reclamation per cortex.
   //
   // Clears stale, locally-rebuildable embedding BLOBs (tombstoned rows) and
@@ -707,8 +694,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     if (pullLoopHandle !== null) {
       pullLoopHandle.stop();
     }
-    // Stop the scheduled curation loop (no-op if disabled).
-    curationLoopHandle.stop();
     // Stop the scheduled embedding-prune loop (no-op if disabled).
     embeddingPruneLoopHandle.stop();
     // Stop the background embedding backfill at its next row.
@@ -780,7 +765,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     ['forget', handleForget],
     ['tag', handleTag],
     ['about', handleAbout],
-    ['retro_migrate', handleRetroMigrate],
     ['status', handleStatus],
   ]);
 
