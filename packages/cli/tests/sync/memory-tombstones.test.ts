@@ -13,6 +13,8 @@
  *     a forgotten line can't be re-pushed; seq stays monotonic;
  *     an older hub without the route degrades (push reports + keeps queued,
  *     pull skips silently)
+ *   - tags (AGT-2846, D-30): every forget path removes the memory's tag rows
+ *     in the same step; a soft delete and its restore leave them alone
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -43,7 +45,9 @@ import {
   serializeTombstoneLine,
   tombstoneIdsFor,
 } from '../../src/lib/memory-tombstones.js';
-import { handleForget } from '../../src/daemon/delete-handler.js';
+import { handleDelete, handleForget } from '../../src/daemon/delete-handler.js';
+import { handleDeleteBulk, handleDeleteRestore } from '../../src/daemon/delete-bulk-handler.js';
+import { insertTag } from '../../src/db/tag-queries.js';
 import { pushDebouncer } from '../../src/daemon/push-debouncer.js';
 import { appendCortexLine, maxCortexSeq } from '../../src/serve/cortex-lines-store.js';
 import { createPeerPair, type PeerPair } from '../fixtures/peer-pair.js';
@@ -72,6 +76,18 @@ function ftsHits(word: string): number {
   return (getCortexDb(pair.cortexName)
     .prepare('SELECT COUNT(*) AS n FROM memories_fts WHERE memories_fts MATCH ?')
     .get(word) as { n: number }).n;
+}
+
+function tagMemory(memoryId: string, query = 'what is the secret'): void {
+  insertTag(pair.cortexName, {
+    query, embedding: new Float32Array([0.6, 0.8, 0]), embeddingModel: 'test-model', memoryId, source: 'live',
+  });
+}
+
+function tagCount(memoryId: string): number {
+  return (getCortexDb(pair.cortexName)
+    .prepare('SELECT COUNT(*) AS n FROM tags WHERE memory_id = ?')
+    .get(memoryId) as { n: number }).n;
 }
 
 describe('tombstone line shape', () => {
@@ -390,5 +406,107 @@ describe('daemon pull-loop', () => {
 
     expect(rowCount(row.id)).toBe(0);
     expect(isForgotten(getCortexDb(pair.cortexName), row.id)).toBe(true);
+  });
+});
+
+describe('a forgotten memory loses its tags (AGT-2846, D-30)', () => {
+  it('think forget removes the tag rows with the memory and leaves other memories\' tags', () => {
+    pair.peerA.activate();
+    const gone = insertMemory(pair.cortexName, { ts: 't1', author: 'a', content: 'forget me' });
+    const kept = insertMemory(pair.cortexName, { ts: 't2', author: 'a', content: 'keep me' });
+    tagMemory(gone.id);
+    tagMemory(gone.id, 'another search');
+    tagMemory(kept.id);
+
+    expect(handleForget({ cortex: pair.cortexName, id: gone.id }).forgotten).toBe(true);
+    expect(tagCount(gone.id)).toBe(0);
+    expect(tagCount(kept.id)).toBe(1);
+  });
+
+  it('a tombstone pulled from another machine removes the tag rows', () => {
+    pair.peerB.activate();
+    const row = insertMemory(pair.cortexName, { ts: 't', author: 'a', content: 'remote', origin_peer_id: 'peer-a' });
+    tagMemory(row.id);
+    const r = applyMemoryTombstone(getCortexDb(pair.cortexName), {
+      ids: [row.id], ts: 'now', author: 'a', origin_peer_id: 'peer-a',
+    });
+    expect(r.removed).toBe(1);
+    expect(tagCount(row.id)).toBe(0);
+  });
+
+  it('matches a tag keyed under the content-derived id too', () => {
+    pair.peerB.activate();
+    // An adapter keys its pulled copy under the content-derived id, so that
+    // is the id this machine's tags point at; the tombstone names the writer's id first.
+    const contentId = deterministicId('t', 'a', 'pulled copy');
+    insertMemory(pair.cortexName, { id: contentId, ts: 't', author: 'a', content: 'pulled copy' });
+    tagMemory(contentId);
+    applyMemoryTombstone(getCortexDb(pair.cortexName), {
+      ids: ['writer-id', contentId], ts: 'now', author: 'a', origin_peer_id: null,
+    });
+    expect(rowCount(contentId)).toBe(0);
+    expect(tagCount(contentId)).toBe(0);
+  });
+
+  it('a rolled-back forget keeps the tags', () => {
+    pair.peerA.activate();
+    const row = insertMemory(pair.cortexName, { ts: 't', author: 'a', content: 'rollback' });
+    tagMemory(row.id);
+    const db = getCortexDb(pair.cortexName);
+    db.exec('BEGIN');
+    applyMemoryTombstoneNoTx(db, { ids: [row.id], ts: 'now', author: 'a', origin_peer_id: null });
+    expect(tagCount(row.id)).toBe(0);
+    db.exec('ROLLBACK');
+    expect(tagCount(row.id)).toBe(1);
+    expect(rowCount(row.id)).toBe(1);
+  });
+
+  it('the daemon pull-loop applying a tombstone line removes the tag rows', async () => {
+    const { PullLoop } = await import('../../src/daemon/pull-loop.js');
+    pair.peerB.activate();
+    const row = insertMemory(pair.cortexName, { id: 'orig-tag', ts: 't', author: 'a', content: 'tagged', origin_peer_id: 'peer-a' });
+    tagMemory(row.id);
+    const tomb = serializeTombstoneLine({ ids: [row.id], ts: 'now', author: 'a', origin_peer_id: 'peer-a' });
+    const git = async (args: string[]): Promise<string> => {
+      if (args[0] === 'rev-parse') return 'head2';
+      if (args[0] === 'rev-list') return 'c1';
+      if (args[0] === 'diff-tree') return 'p.jsonl';
+      if (args[0] === 'show') return tomb;
+      return '';
+    };
+    const loop = new PullLoop(pair.cortexName, () => {});
+    (loop as unknown as { _gitOverride: typeof git })._gitOverride = git;
+    await (loop as unknown as { fetchAndIngest(): Promise<void> }).fetchAndIngest();
+    expect(rowCount(row.id)).toBe(0);
+    expect(tagCount(row.id)).toBe(0);
+  });
+});
+
+describe('a soft-deleted memory keeps its tags (AGT-2846, D-30)', () => {
+  it('think delete by id leaves the tag rows in place', () => {
+    pair.peerA.activate();
+    const row = insertMemory(pair.cortexName, { ts: '2026-01-01T00:00:00Z', author: 'a', content: 'soft one' });
+    tagMemory(row.id);
+    handleDelete({ cortex: pair.cortexName, id: row.id });
+    const deletedAt = (getCortexDb(pair.cortexName)
+      .prepare('SELECT deleted_at FROM memories WHERE id = ?').get(row.id) as { deleted_at: string | null }).deleted_at;
+    expect(deletedAt).not.toBeNull();
+    expect(tagCount(row.id)).toBe(1);
+  });
+
+  it('a bulk delete and its restore leave the tag rows in place', () => {
+    pair.peerA.activate();
+    const row = insertMemory(pair.cortexName, { ts: '2026-01-01T00:00:00Z', author: 'bulk-author', content: 'bulk one' });
+    tagMemory(row.id);
+    const plan = handleDeleteBulk({ cortex: pair.cortexName, author: 'bulk-author', dry_run: true });
+    const res = handleDeleteBulk({ cortex: pair.cortexName, author: 'bulk-author', expect: plan.selected });
+    expect(res.deleted).toBe(1);
+    expect(tagCount(row.id)).toBe(1);
+
+    handleDeleteRestore({ cortex: pair.cortexName, batch_id: res.batch_id });
+    const deletedAt = (getCortexDb(pair.cortexName)
+      .prepare('SELECT deleted_at FROM memories WHERE id = ?').get(row.id) as { deleted_at: string | null }).deleted_at;
+    expect(deletedAt).toBeNull();
+    expect(tagCount(row.id)).toBe(1);
   });
 });

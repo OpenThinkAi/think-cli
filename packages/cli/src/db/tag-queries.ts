@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { getCortexDb } from './engrams.js';
 
 /**
@@ -72,4 +73,18 @@ export function upsertTags(cortexName: string, tags: NewTag[]): string[] {
     throw err;
   }
   return updated;
+}
+
+/**
+ * Delete every tag that points at one of `memoryIds` (AGT-2846, D-30). Called
+ * when a memory is forgotten — locally or by a tombstone pulled from a peer —
+ * so a removed memory's search text does not outlive it. Takes the caller's
+ * handle and opens no transaction: it runs inside the forget's own step.
+ * A soft delete never calls this; the tags stay for when the memory returns.
+ * Returns the number of tag rows removed.
+ */
+export function deleteTagsForMemoriesNoTx(db: DatabaseSync, memoryIds: string[]): number {
+  if (memoryIds.length === 0) return 0;
+  const ph = memoryIds.map(() => '?').join(', ');
+  return Number(db.prepare(`DELETE FROM tags WHERE memory_id IN (${ph})`).run(...memoryIds).changes);
 }
