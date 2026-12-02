@@ -757,12 +757,6 @@ interface ParsedRecallParams {
    */
   contextBoost: number;
   /**
-   * Set by the `--full` CLI flag. Recall hides nothing (think 4.0, D-1/D-29):
-   * superseded and compacted-raw entries are returned with or without it, so
-   * the flag only lifts the CLI's 200-char truncation.
-   */
-  full: boolean;
-  /**
    * When true, skip the embedding model entirely and use FTS5 ranking (AGT-324).
    * Set by the `--no-embed` CLI flag or `THINK_NO_EMBED=1` env var.
    */
@@ -920,7 +914,6 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   }
   const contextBoost = contextBoostRaw;
 
-  const full = params['full'] === true;
   const noEmbed = params['no_embed'] === true;
 
   // AGT-465: provenance source filters. Accept a string[] or a comma-joined
@@ -971,7 +964,7 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   const excludeTiers = parseTierList(params['excludeTiers']);
   const includeQuarantined = params['includeQuarantined'] === true;
 
-  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, full, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
+  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
 }
 
 // ---------------------------------------------------------------------------

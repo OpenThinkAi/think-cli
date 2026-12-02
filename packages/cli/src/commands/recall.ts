@@ -525,7 +525,6 @@ Response shape (AGT-2839):
           if (ctx) rpcParams['context'] = ctx;
         }
         if (opts.since !== undefined) rpcParams['since'] = opts.since;
-        if (opts.full) rpcParams['full'] = true;
         // AGT-465: pass provenance filters to the daemon. Only set when non-empty
         // (the Commander accumulator always returns an array; skip empty arrays
         // to avoid unnecessary daemon-side parsing).
