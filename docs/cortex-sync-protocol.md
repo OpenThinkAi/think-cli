@@ -348,6 +348,8 @@ surface to another.
 - removes the entry's row from the local index: text, embedding, full-text
   index entry and compaction links (SQLite `secure_delete` is on for the
   delete; the WAL may hold old pages until its next checkpoint);
+- deletes the entry's tags in the same step. Tags are local and never synced,
+  so each peer deletes its own when it applies the tombstone;
 - drops the entry's line from the outbox if it was never pushed, so it never
   leaves the machine;
 - queues the tombstone for every sync surface above;
@@ -362,7 +364,8 @@ branch into one fresh commit after removing the line), force-push, and have
 every peer re-clone. Backups need the same treatment.
 
 `think delete` is different: it is a soft delete (the row is hidden, not
-removed) and its tombstone line repeats the entry's content. Use `think forget`
+removed) and its tombstone line repeats the entry's content. A soft-deleted
+entry keeps its tags, which count again if it is restored. Use `think forget`
 when the text itself must go.
 
 ### Bulk soft deletes

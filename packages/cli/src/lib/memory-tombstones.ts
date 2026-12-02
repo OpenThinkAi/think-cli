@@ -3,7 +3,7 @@
  *
  * A memory tombstone is a sync line-kind (`kind: "tombstone"`) that tells every
  * peer to remove a memory: delete its L2 row (content, embedding, FTS entry,
- * compaction links) and never re-ingest it. It rides every sync surface:
+ * compaction links, local tags) and never re-ingest it. It rides every sync surface:
  *
  *   - L1 (git pages, daemon pull-loop, `think reindex`) via `l1_outbox`
  *   - the git adapter's shared bucket files and the fs adapter's per-peer
@@ -51,6 +51,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { deterministicId } from './deterministic-id.js';
 import { tryLoadSqliteVec } from './search-vectors.js';
 import { TOMBSTONE_MAX_IDS } from '../sync/hub-protocol.js';
+import { deleteTagsForMemoriesNoTx } from '../db/tag-queries.js';
 
 export const TOMBSTONE_KIND = 'tombstone' as const;
 /** Fixed placeholder content: never the forgotten text. See module header. */
@@ -197,6 +198,9 @@ export function applyMemoryTombstoneNoTx(
   db.prepare(
     `DELETE FROM l1_outbox WHERE entry_id IN (${ph}) AND line NOT LIKE '%"kind":"tombstone"%'`,
   ).run(...ids);
+  // The memory's tags (think 4.0, D-30): local search text that pointed at it.
+  // Tags never sync, so every peer clears its own when it applies the tombstone.
+  deleteTagsForMemoriesNoTx(db, ids);
 
   if (rowids.length > 0) deleteFromVecIndex(db, rowids);
 
