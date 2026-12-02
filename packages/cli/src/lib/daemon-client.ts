@@ -591,6 +591,17 @@ function spawnDaemon(): void {
  */
 export interface ConnectDaemonOptions {
   /**
+   * Whether to start the daemon when it is not running. Defaults to `true`.
+   *
+   * With `false`, a daemon that is not accepting connections on the first
+   * attempt (socket absent or refusing) makes `connectDaemon` throw
+   * {@link DaemonUnavailableError} at once: nothing is spawned and nothing
+   * waits. The `UserPromptSubmit` hook uses this so a stopped daemon never
+   * holds the user's prompt for the spawn window (AGT-2842).
+   */
+  spawn?: boolean;
+
+  /**
    * Override the function used to spawn the daemon process.
    * Defaults to the production `spawnDaemon()` which uses `child_process.spawn`.
    * Tests inject a function that starts an in-process echo server instead.
@@ -611,7 +622,7 @@ export interface ConnectDaemonOptions {
 
 /**
  * Return a connected {@link DaemonClient}, spawning the daemon first if it
- * is not yet running.
+ * is not yet running (unless `options.spawn` is `false`).
  *
  * Flow:
  *  1. Try to connect. Success → return.
@@ -642,6 +653,15 @@ export async function connectDaemon(
     if (!isRetryableConnectError(code)) {
       throw err;
     }
+  }
+
+  // Caller asked not to start the daemon: give up now rather than spawning
+  // or waiting for one that is mid-warmup.
+  if (options.spawn === false) {
+    throw new DaemonUnavailableError(
+      `daemon is not running; check ${getDaemonLogPath()}`,
+      getDaemonLogPath(),
+    );
   }
 
   // Two pre-spawn checks to prevent the orphan-leak race (#60):
