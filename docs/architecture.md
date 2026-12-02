@@ -102,7 +102,7 @@ entries (
   activity_seq INTEGER        -- stable position from ORDER BY ts ASC, id ASC
 )
 
-compaction_links (raw_id, compacted_id)   -- reverse index for `think expand`
+compaction_links (raw_id, compacted_id)   -- written by compaction (removed in think 4.0); nothing reads it
 sync_cursors (...)                         -- carried over from the pre-daemon tool
 
 tags (                                     -- local only; never synced, never in L1
@@ -130,7 +130,6 @@ think event "<content>" [--topic <t>]        # kind=event
 think recall "<query>" [--scope active|accessible|all]
                        [--cortex <name>] [--kind k] [--topic <t>]
                        [--limit n] [--full] [--since <ISO-datetime>] [--json]
-think expand <entry_id>                      # raw + compacted bundle
 think status [<cortex>]                      # alias for `think daemon status`; cortex arg scopes to one cortex
 
 # Daemon lifecycle
@@ -151,7 +150,7 @@ think reindex [<cortex>]                     # rebuild L2 from L1
 
 **`--since <ISO-datetime>`:** Accepts `2026-05-01` or `2026-05-01T00:00:00Z`; filters results to entries written after the given timestamp.
 
-**Recall output:** Each result includes the entry ID, kind, cortex provenance (when cross-cortex), and a 200-char content headline. IDs are always printed so `think expand <entry_id>` is reachable directly from recall output.
+**Recall output:** Each result includes the entry ID, kind, cortex provenance (when cross-cortex), and a 200-char content headline. IDs are always printed so they can be passed to `think tag` directly from recall output.
 
 **`think status` and `think daemon status`:** `think status [<cortex>]` is an alias for `think daemon status`; the optional cortex arg limits output to a single cortex. Both print daemon health, socket state, and last-sync timestamps per cortex.
 
@@ -217,7 +216,6 @@ Activity-based recency: `recency_weight = exp(-decay x (current_seq - entry_seq)
 ```
 recall(cortex|scope, query, opts)    → entries[]
 sync(cortex, content, kind, topics?) → { entry_id, status }
-expand(cortex, entry_id)             → raw + compacted bundle
 fetch(cortex)                        → pull from remote
 status(cortex?)                      → health/state/last-sync
 reindex(cortex)                      → rebuild L2 from L1
@@ -243,7 +241,7 @@ Two surfaces, both talk to the same daemon:
 
 1. **Claude Code `UserPromptSubmit` hook** — fires on every prompt and runs `think about` with the searches the agent has run in the session. It asks the daemon for the session's searches (the exact search text of each `think recall`, held in the daemon's memory), asks for the memories tagged under similar searches, and injects up to five of them via `hookSpecificOutput`, without ids, so an injected memory cannot be tagged. It does not search: it never calls recall, the user's message is not used as a search text, and it writes no tag. With no searches in the session, which is every session's first message, it has nothing to look up: on a substantial message (20 characters or more, trimmed) it injects one line saying no `think recall` has run yet, at most once per session (the daemon's `no_recall_notice` request remembers, in memory only, which sessions it has told), and otherwise nothing. The message is read only for its length. It never injects a memory the session has already seen: one a recall in the session returned, or one it injected earlier. It passes the session id to `about`, which leaves those out, then notes what it injected with the daemon's `session_seen` request; the seen-list lives in the daemon's memory beside the session's searches. When nothing new is found it injects nothing. The seen-list resets when the session's context is compacted, since the agent has then lost what it had: `think hook install` also registers the same script for Claude Code's `SessionStart` event with the `compact` matcher, and on it the hook sends the daemon a `session_compacted` request, which forgets the injected ids and stops counting earlier recalls as seen; the searches are kept. So the hook does not stand in for recall, and the managed block says so: in hook mode its recall paragraph (`lib/recall-mode.ts`) tells agents to run `think recall` at the start of a session and before anything significant, and that the hook only adds memories tagged under searches already run.
 
-2. **MCP server** — exposes `think_recall`, `think_sync`, `think_expand`, `think_tag` and `think_about` as tools (`think_tag` and `think_about` behave as `think tag` and `think about`). Agent calls reflexively mid-turn because tool latency is <100ms. Best for topic shifts within a session.
+2. **MCP server** — exposes `think_recall`, `think_sync`, `think_tag` and `think_about` as tools (`think_tag` and `think_about` behave as `think tag` and `think about`). Agent calls reflexively mid-turn because tool latency is <100ms. Best for topic shifts within a session.
 
 Both surfaces talk to the same daemon. The hook adds memories tagged under searches already run and does not replace recall; the MCP server handles agent-initiated recall.
 

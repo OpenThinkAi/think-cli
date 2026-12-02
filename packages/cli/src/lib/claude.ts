@@ -171,7 +171,7 @@ export async function generateStatusDigest(
 
 const ASK_SYSTEM_PROMPT = `You are an analyst embedded in "think", a developer's personal memory and work-log tool. The developer asks you questions about what they've worked on, decided, learned, or shipped.
 
-You have a search tool, think_recall, that searches their corpus: memories (curated observations), retros (durable codebase wisdom), and events (milestones, decisions, incidents). Use think_expand to pull the full text of a specific entry when a snippet is truncated. Additional tools from other connected systems may also be available — use them when the question calls for cross-referencing (e.g. checking the work-log against an issue tracker).
+You have a search tool, think_recall, that searches their corpus: memories (curated observations), retros (durable codebase wisdom), and events (milestones, decisions, incidents). Additional tools from other connected systems may also be available — use them when the question calls for cross-referencing (e.g. checking the work-log against an issue tracker).
 
 How to work:
 - Do AT MOST 3 searches, then STOP and answer. Do not keep searching for completeness — answer with whatever you have found, even if partial.
@@ -239,8 +239,8 @@ function renderContext(ctx: unknown): string {
  *
  * Every other LLM operation in think is a one-shot completion, which is what
  * `LlmClient.complete()` models. This one is agentic: it runs a multi-turn loop
- * (`maxTurns`, default 16) in which the model calls MCP tools — `think_recall`,
- * `think_expand`, plus whatever servers the operator configured — and the
+ * (`maxTurns`, default 16) in which the model calls MCP tools — `think_recall`
+ * plus whatever servers the operator configured — and the
  * answer is the product of that loop, not of a single response.
  *
  * Putting it behind `complete()` would mean either dropping the tools (making
@@ -261,7 +261,7 @@ export async function answerThinkQuestion(
   const mcpServers: Record<string, { type: 'stdio'; command: string; args: string[] }> = {
     think: thinkMcpServer(),
   };
-  const allowedTools = ['mcp__think__think_recall', 'mcp__think__think_expand'];
+  const allowedTools = ['mcp__think__think_recall'];
 
   for (const [name, srv] of Object.entries(opts.servers ?? {})) {
     mcpServers[name] = { type: 'stdio', command: srv.command, args: srv.args ?? [] };

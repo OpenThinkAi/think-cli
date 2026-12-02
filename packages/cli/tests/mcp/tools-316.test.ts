@@ -1,5 +1,6 @@
 /**
- * Tests for think_sync and think_expand MCP tools — AGT-316
+ * Tests for the think_sync MCP tool — AGT-316 (think_expand was removed in
+ * think 4.0, AGT-2857)
  *
  * Uses InMemoryTransport + mocked daemon-client so no real daemon or stdio is needed.
  */
@@ -53,8 +54,7 @@ async function makeClient(): Promise<{ server: Server; client: Client }> {
   const { createMcpServer, registeredTools } = await import("../../src/mcp/server.js");
   registeredTools.length = 0;
   const { thinkSyncTool } = await import("../../src/mcp/tools/sync.js");
-  const { thinkExpandTool } = await import("../../src/mcp/tools/expand.js");
-  registeredTools.push(thinkSyncTool, thinkExpandTool);
+  registeredTools.push(thinkSyncTool);
 
   const server = createMcpServer();
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -116,45 +116,15 @@ describe("think_sync tool (AGT-316)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// think_expand tests
+// think_expand is gone (think 4.0, AGT-2857)
 // ---------------------------------------------------------------------------
 
-describe("think_expand tool (AGT-316)", () => {
-  beforeEach(() => {
-    mockCall.mockReset();
-  });
-
-  it("appears in tools/list", async () => {
-    const { client } = await makeClient();
-    const result = await client.listTools();
-    const names = result.tools.map((t) => t.name);
-    expect(names).toContain("think_expand");
-  });
-
-  it("routes to daemon expand RPC and returns markdown bundle", async () => {
-    const expandResult = {
-      primary: { id: "entry-abc", ts: "2026-05-17T00:00:00Z", author: "Matt", content: "compacted memory", kind: "memory", compacted_from: ["raw-1"], topics: [], supersedes: [], deleted_at: null, cortex: "test-cortex" },
-      raws: [{ id: "raw-1", ts: "2026-05-16T00:00:00Z", author: "Matt", content: "original thought", kind: "memory", compacted_from: null, topics: [], supersedes: [], deleted_at: null, cortex: "test-cortex" }],
-      compactions: [],
-    };
-    mockCall.mockResolvedValueOnce(expandResult);
-    const { client } = await makeClient();
-    const result = await client.callTool({
-      name: "think_expand",
-      arguments: { entry_id: "entry-abc" },
-    });
-    expect(result.isError).toBeFalsy();
-    const content = result.content as Array<{ type: string; text: string }>;
-    expect(content[0]?.text).toMatch(/entry-abc/);
-    expect(content[0]?.text).toMatch(/raw-1/);
-    expect(content[0]?.text).toMatch(/Raw entries/);
-    expect(mockCall).toHaveBeenCalledWith("expand", { cortex: "test-cortex", entry_id: "entry-abc" });
-  });
-
-  it("returns isError:true when daemon throws", async () => {
-    mockCall.mockRejectedValueOnce(new Error("not_found"));
-    const { client } = await makeClient();
-    const result = await client.callTool({ name: "think_expand", arguments: { entry_id: "missing-id" } });
-    expect(result.isError).toBe(true);
+describe("think_expand removed (AGT-2857)", () => {
+  it("is not in the server's tool table", async () => {
+    vi.resetModules();
+    const { registeredTools } = await import("../../src/mcp/server.js");
+    const names = registeredTools.map((t) => t.tool.name);
+    expect(names).not.toContain("think_expand");
+    expect(names).toContain("think_recall");
   });
 });
