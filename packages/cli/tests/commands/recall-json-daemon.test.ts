@@ -1,0 +1,126 @@
+/**
+ * AGT-2840: `think recall --json` on the daemon path prints one object
+ * holding the search text and the results; each result keeps the fields the
+ * daemon sent, minus the internal `fts_fallback` signal.
+ *
+ * The daemon client is mocked, so no daemon is spawned and no socket is
+ * touched. HOME-free: THINK_HOME points at a temp dir.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Command } from 'commander';
+
+const CORTEX = 'recall-json-daemon-test';
+
+const daemonEntries: Record<string, unknown>[] = [];
+
+vi.mock('../../src/lib/daemon-client.js', () => ({
+  connectDaemon: async () => ({
+    call: async () => daemonEntries,
+    close: () => {},
+  }),
+}));
+
+const { recallCommand } = await import('../../src/commands/recall.js');
+const { getCortexDb, closeAllCortexDbs } = await import('../../src/db/engrams.js');
+
+function makeProgram(): Command {
+  const prog = new Command().exitOverride();
+  prog.addCommand(recallCommand);
+  return prog;
+}
+
+function entry(id: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    ts: '2026-11-30T00:00:00.000Z',
+    cortex: CORTEX,
+    kind: 'memory',
+    content: `content of ${id}`,
+    topics: ['a'],
+    supersedes: null,
+    compacted_from: null,
+    similarity: 0.8,
+    score: 0.7,
+    activity_seq: 3,
+    superseded_by: null,
+    superseded_at: null,
+    provenance: 'self',
+    trustTier: 'trusted',
+    ...extra,
+  };
+}
+
+describe('think recall --json, daemon path (AGT-2840)', () => {
+  let originalHome: string | undefined;
+  let originalNoEmbed: string | undefined;
+  let tmpHome: string;
+  let stdoutWriteSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    originalHome = process.env.THINK_HOME;
+    originalNoEmbed = process.env.THINK_NO_EMBED;
+    tmpHome = mkdtempSync(join(tmpdir(), 'think-agt2840-'));
+    process.env.THINK_HOME = tmpHome;
+    delete process.env.THINK_NO_EMBED;
+    closeAllCortexDbs();
+    const configDir = join(tmpHome, 'config');
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(
+      join(configDir, 'config.json'),
+      JSON.stringify({ peerId: 'test-peer', syncPort: 19876, cortex: { active: CORTEX, author: 'tester' } }),
+    );
+    getCortexDb(CORTEX);
+    daemonEntries.length = 0;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    stdoutWriteSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  });
+
+  afterEach(() => {
+    closeAllCortexDbs();
+    if (originalHome === undefined) delete process.env.THINK_HOME;
+    else process.env.THINK_HOME = originalHome;
+    if (originalNoEmbed === undefined) delete process.env.THINK_NO_EMBED;
+    else process.env.THINK_NO_EMBED = originalNoEmbed;
+    rmSync(tmpHome, { recursive: true, force: true });
+    vi.restoreAllMocks();
+    process.exitCode = 0;
+  });
+
+  it('prints {search, results}; each result keeps the daemon fields', async () => {
+    daemonEntries.push(entry('11111111-aaaa-4bbb-8ccc-000000000001'), entry('22222222-aaaa-4bbb-8ccc-000000000002'));
+
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--json', '--no-context', 'deploy plan']);
+
+    const written = stdoutWriteSpy.mock.calls.flat().join('');
+    const parsed = JSON.parse(written.trim()) as { search: string; results: Record<string, unknown>[] };
+    expect(Object.keys(parsed).sort()).toEqual(['results', 'search']);
+    expect(parsed.search).toBe('deploy plan');
+    expect(parsed.results).toEqual(daemonEntries);
+  });
+
+  it('drops the internal fts_fallback signal from each result', async () => {
+    daemonEntries.push(entry('33333333-aaaa-4bbb-8ccc-000000000003', { fts_fallback: true }));
+
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--json', '--no-context', 'fallback case']);
+
+    const written = stdoutWriteSpy.mock.calls.flat().join('');
+    const parsed = JSON.parse(written.trim()) as { search: string; results: Record<string, unknown>[] };
+    expect(parsed.search).toBe('fallback case');
+    expect(parsed.results).toHaveLength(1);
+    expect(parsed.results[0]).not.toHaveProperty('fts_fallback');
+    expect(parsed.results[0]).toHaveProperty('id', '33333333-aaaa-4bbb-8ccc-000000000003');
+  });
+
+  it('no match: the search text with an empty results list', async () => {
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--json', '--no-context', 'nothing here']);
+
+    const written = stdoutWriteSpy.mock.calls.flat().join('');
+    expect(JSON.parse(written.trim())).toEqual({ search: 'nothing here', results: [] });
+  });
+});

@@ -157,7 +157,7 @@ think reindex [<cortex>]                     # rebuild L2 from L1
 
 **`think daemon install`** drops a **user-level** agent (macOS `~/Library/LaunchAgents/`, Linux `~/.config/systemd/user/`). No sudo required. The daemon runs as the current user on login/session start.
 
-Default recall output: top-8 entries, **headlines-by-default** (200-char truncation unless `--full`), grouped by kind, cortex provenance shown when cross-cortex. `--json` for machine-readable. Default `--scope=accessible` (all locally-cloned cortexes).
+Default recall output: top-8 entries, **headlines-by-default** (200-char truncation unless `--full`), grouped by kind, cortex provenance shown when cross-cortex. `--json` for machine-readable: one object, `{"search": "<search text>", "results": [...]}`. Default `--scope=accessible` (all locally-cloned cortexes).
 
 **CLI success messages:** `think sync` prints the entry ID and a human-readable status line (e.g., `stored · compaction queued`). The raw internal status string from the daemon is not exposed directly.
 
