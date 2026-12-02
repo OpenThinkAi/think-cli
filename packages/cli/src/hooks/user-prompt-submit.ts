@@ -111,7 +111,7 @@ export const NOTICE_MIN_PROMPT_LENGTH = 20;
 
 /** The one line injected when no recall has run in the session (D-21). */
 export const NO_RECALL_LINE =
-  'think: no `think recall` has run in this session yet. Run one with what this work is about before anything significant.';
+  'think: no `think recall` has run in this session yet. Run one about this work before anything significant.';
 
 // ---------------------------------------------------------------------------
 // Stdin reader
@@ -183,8 +183,8 @@ export async function main(
   stdout?: NodeJS.WritableStream,
 ): Promise<void> {
   // ── 1. Read + parse stdin ─────────────────────────────────────────────────
-  // Only the session id is taken. The user's message is not a search text
-  // (D-17), so it is not read.
+  // The session id is taken, and the message only for its trimmed length
+  // (D-21). It is never a search text (D-17).
   let sessionId: string;
   let substantial = false;
   try {

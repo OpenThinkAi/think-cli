@@ -12,6 +12,11 @@
  * restart forgets it, so a session may be told once more after one; that is
  * accepted, as D-19 accepts the restart losing a session's searches.
  *
+ * A session counts as told when this answers, so if the answer reaches the
+ * hook after its time budget the line is never shown for that session: at
+ * most once, sometimes not at all. A session whose recalls carry no session
+ * id has no recorded search, so it may be told once although it did recall.
+ *
  * Bounded like the session searches: a session is forgotten after
  * {@link SESSION_IDLE_MS} without being asked about, and at most
  * {@link MAX_SESSIONS} are held (the least recently asked is dropped first).
