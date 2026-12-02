@@ -606,6 +606,43 @@ export const migrations: Migration[] = [
       db.exec('CREATE INDEX IF NOT EXISTS idx_delete_batch_members_id ON delete_batch_members(id);');
     },
   },
+  {
+    version: 24,
+    up: (db) => {
+      // AGT-2836 (think 4.0, D-5/D-6/D-31): tags. A tag is one row — one
+      // search attached to one memory; a memory can carry many tags. Tags
+      // live here beside the memories and never modify them.
+      //
+      //   id               local rowid
+      //   query            the search text, as given
+      //   embedding        that text embedded once, as a whole (Float32 BLOB)
+      //   embedding_model  the model that produced `embedding`, so a model
+      //                    change can tell stale rows apart
+      //   memory_id        the tagged memory's id. No foreign key on purpose:
+      //                    `reindex --force` drops and rebuilds `memories`
+      //                    under the same ids, and the tags must survive it.
+      //   created_at       ISO-8601 time the tag was written
+      //   source           'live' (tagged in a session) or 'backfill'
+      //
+      // Local only: tags never leave the machine (D-31). No sync, push, pull
+      // or L1 path reads or writes this table, nothing derives it from L1,
+      // and `reindex --force` leaves it in place. `think recall` never reads
+      // it (D-3). tests/invariants/tags-table-references.test.ts enforces
+      // which files may touch it.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tags (
+          id INTEGER PRIMARY KEY,
+          query TEXT NOT NULL,
+          embedding BLOB NOT NULL,
+          embedding_model TEXT NOT NULL,
+          memory_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          source TEXT NOT NULL CHECK (source IN ('live', 'backfill'))
+        ) STRICT;
+      `);
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tags_memory_id ON tags(memory_id);');
+    },
+  },
 ];
 
 /** Returns the per-cortex SQLite connection (holds engrams, memories, and sync_cursors tables) */

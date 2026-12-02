@@ -49,7 +49,7 @@ The point is not "search is faster." The point is that recall becomes **cheap en
 
 **Invariants:**
 
-- **L1 is the only source of truth.** L2 is purely derived; deleting it rebuilds.
+- **L1 is the only source of truth for memories.** L2's copy of them is purely derived; deleting it rebuilds. The one exception is the `tags` table, which is local-only state beside the memories (see below): it is not in L1, so deleting the index file deletes the tags, and `think reindex --force` leaves them in place.
 - **L1 is the only thing that syncs.** Vectors are recomputed locally per peer.
 - **Per-cortex isolation** at both L1 (git branches) and L2 (separate SQLite files). Cross-cortex queries federate.
 - **Older JSONL stays readable.** The current schema only adds optional fields to L1; a peer running older code ignores fields it doesn't recognize.
@@ -104,7 +104,19 @@ entries (
 
 compaction_links (raw_id, compacted_id)   -- reverse index for `think expand`
 sync_cursors (...)                         -- carried over from the pre-daemon tool
+
+tags (                                     -- local only; never synced, never in L1
+  id INTEGER PRIMARY KEY,
+  query TEXT,                -- the search text
+  embedding BLOB,            -- the search text embedded once, as a whole
+  embedding_model TEXT,
+  memory_id TEXT,            -- indexed; one row = one search attached to one memory
+  created_at TEXT,
+  source TEXT                -- 'live' | 'backfill'
+)
 ```
+
+A tag never modifies the memory it points at, and `think recall` does not read the `tags` table.
 
 ## CLI surface
 
