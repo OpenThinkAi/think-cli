@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { deterministicId } from '../../src/lib/deterministic-id.js';
+import { insertTag } from '../../src/db/tag-queries.js';
 
 // ─── mocks ────────────────────────────────────────────────────────────────────
 
@@ -241,6 +242,26 @@ describe('reindexOneCortex (AGT-276)', () => {
     const rows = db.prepare('SELECT id FROM memories').all() as { id: string }[];
     const freshId = deterministicId('2026-03-01T00:00:00Z', 'dave', 'fresh');
     expect(rows[0].id).toBe(freshId);
+  });
+
+  it('--force leaves the tags table rows in place (AGT-2836)', async () => {
+    const db = getCortexDb(cortex);
+    const freshId = deterministicId('2026-03-01T00:00:00Z', 'dave', 'fresh');
+    insertTag(cortex, {
+      query: 'fresh things', embedding: new Float32Array([1, 0]), embeddingModel: 'm',
+      memoryId: freshId, source: 'live', createdAt: '2026-03-02T00:00:00Z',
+    });
+    insertTag(cortex, {
+      query: 'gone things', embedding: new Float32Array([0, 1]), embeddingModel: 'm',
+      memoryId: 'not-in-l1', source: 'backfill', createdAt: '2026-03-02T00:00:00Z',
+    });
+    const before = db.prepare('SELECT * FROM tags ORDER BY id').all();
+
+    mockL1Pages([makeL1Line('2026-03-01T00:00:00Z', 'dave', 'fresh')]);
+    await reindexOneCortex(cortex, /* force= */ true);
+
+    expect(db.prepare('SELECT * FROM tags ORDER BY id').all()).toEqual(before);
+    expect(before).toHaveLength(2);
   });
 
   it('--force with empty L1 sets forcedEmptyWipe and reports deleted count', async () => {
