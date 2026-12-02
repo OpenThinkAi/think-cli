@@ -31,8 +31,17 @@
  * Nothing is written, and the search text is not noted against any session:
  * only a recall an agent ran is a search (D-17).
  *
+ * Several search texts in one call (AGT-2847): the prompt hook asks about
+ * every search a session has run, so `queries` takes a list in place of
+ * `query`. The result is one ranked list, as if the searches were one: a tag
+ * counts when its search text is close enough to any of them, and counts once
+ * however many of them it is close to. The tags are read once for the whole
+ * list. Each search text's vector is kept in the daemon's memory (never on
+ * disk), because the hook asks about the same searches on every message.
+ *
  * Params:
- *   query      string  (required) the search text
+ *   query      string    the search text; required unless `queries` is given
+ *   queries    string[]  several search texts, 1 to 50, in place of `query`
  *   limit      number  (optional) most memories to return, 1 to 50; default
  *                      config.about.limit, else 5
  *   threshold  number  (optional) closeness threshold in [−1, 1]; default
@@ -80,23 +89,42 @@ export interface AboutMemory {
   similarity: number;
 }
 
+/** Most search texts one call may ask about. */
+export const MAX_ABOUT_QUERIES = 50;
+
 export interface AboutResult {
-  /** The search text, as given. */
+  /** The search text, as given. With several, the first of them. */
   query: string;
   /** Ranked, at most `limit`. Empty when no similar search tagged a live memory. */
   memories: AboutMemory[];
 }
 
 interface AboutParams {
-  query: string;
+  queries: string[];
   limit: number;
   threshold: number;
 }
 
 function parseParams(params: Record<string, unknown>, cfg: AboutConfig | undefined): AboutParams {
-  const query = params['query'];
-  if (typeof query !== 'string' || query.trim().length === 0) {
-    throw new Error('the search text is empty');
+  let queries: string[];
+  if (params['queries'] !== undefined) {
+    if (params['query'] !== undefined) {
+      throw new Error("give either 'query' or 'queries', not both");
+    }
+    const raw = params['queries'];
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_ABOUT_QUERIES) {
+      throw new Error(`'queries' must be a list of 1 to ${MAX_ABOUT_QUERIES} search texts`);
+    }
+    if (!raw.every((q): q is string => typeof q === 'string' && q.trim().length > 0)) {
+      throw new Error('a search text is empty');
+    }
+    queries = [...new Set(raw)];
+  } else {
+    const query = params['query'];
+    if (typeof query !== 'string' || query.trim().length === 0) {
+      throw new Error('the search text is empty');
+    }
+    queries = [query];
   }
   const limitRaw = params['limit'] ?? cfg?.limit ?? DEFAULT_ABOUT_LIMIT;
   if (typeof limitRaw !== 'number' || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > MAX_ABOUT_LIMIT) {
@@ -110,7 +138,7 @@ function parseParams(params: Record<string, unknown>, cfg: AboutConfig | undefin
     throw new Error(`${where} must be a number from -1 to 1, got ${JSON.stringify(thresholdRaw)}`);
   }
 
-  return { query, limit: limitRaw, threshold: thresholdRaw };
+  return { queries, limit: limitRaw, threshold: thresholdRaw };
 }
 
 /** The cortexes `think recall` searches by default, keeping those with an index. */
@@ -134,9 +162,39 @@ interface Standing {
   similarity: number;
 }
 
+/** Most search-text vectors kept; the least recently used is dropped first. */
+const QUERY_VECTOR_CACHE_MAX = 256;
+
+// Search text → its vector, in the daemon's memory only. Map iteration order
+// is insertion order and every hit re-inserts, so the first key is the least
+// recently used. One embedding model per process, so the text is the whole key.
+const queryVectors = new Map<string, Float32Array>();
+
+async function embedSearchText(text: string): Promise<Float32Array> {
+  const held = queryVectors.get(text);
+  if (held) {
+    queryVectors.delete(text);
+    queryVectors.set(text, held);
+    return held;
+  }
+  const vec = await embed(text);
+  queryVectors.set(text, vec);
+  while (queryVectors.size > QUERY_VECTOR_CACHE_MAX) {
+    queryVectors.delete(queryVectors.keys().next().value as string);
+  }
+  return vec;
+}
+
+/** Forget every kept search-text vector. Test seam. */
+export function resetAboutQueryVectorsForTest(): void {
+  queryVectors.clear();
+}
+
 export async function handleAbout(params: Record<string, unknown>): Promise<AboutResult> {
   const config = getConfig();
-  const { query, limit, threshold } = parseParams(params, config.about);
+  const { queries, limit, threshold } = parseParams(params, config.about);
+  const query = queries[0];
+  const nothing: AboutResult = { query, memories: [] };
   const activeCortex = config.cortex?.active;
   const cortexes = candidateCortexes(activeCortex);
 
@@ -152,18 +210,24 @@ export async function handleAbout(params: Record<string, unknown>): Promise<Abou
       process.stderr.write(`think about: cortex "${cortex}" skipped — ${err instanceof Error ? err.message : String(err)}\n`);
     }
   }
-  if (tagsByCortex.size === 0) return { query, memories: [] };
+  if (tagsByCortex.size === 0) return nothing;
 
-  const queryVec = await embed(query);
+  const queryVecs: Float32Array[] = [];
+  for (const text of queries) queryVecs.push(await embedSearchText(text));
 
   // Lookup 1: the tags table. Which memories did similar searches tag?
   const standings = new Map<string, Standing>();
   const idsByCortex = new Map<string, Set<string>>();
   for (const [cortex, tags] of tagsByCortex) {
     for (const tag of tags) {
+      // The tag's closeness is to the closest of the search texts asked about.
       // A stored vector of another length cannot be compared; skip it.
-      if (tag.embedding.length !== queryVec.length) continue;
-      const similarity = cosine(queryVec, tag.embedding);
+      let similarity = -Infinity;
+      for (const queryVec of queryVecs) {
+        if (tag.embedding.length !== queryVec.length) continue;
+        const s = cosine(queryVec, tag.embedding);
+        if (s > similarity) similarity = s;
+      }
       if (!(similarity >= threshold)) continue;
       const standing = standings.get(tag.memoryId) ?? { searches: new Set<string>(), similarity };
       standing.searches.add(tag.query);
@@ -174,7 +238,7 @@ export async function handleAbout(params: Record<string, unknown>): Promise<Abou
       idsByCortex.set(cortex, ids);
     }
   }
-  if (standings.size === 0) return { query, memories: [] };
+  if (standings.size === 0) return nothing;
 
   // Lookup 2: the memories, by id. A tag whose memory is deleted or missing
   // finds no row here and is skipped (D-30).

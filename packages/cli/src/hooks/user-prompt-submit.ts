@@ -1,11 +1,31 @@
 /**
- * Claude Code `UserPromptSubmit` hook — AGT-312
+ * Claude Code `UserPromptSubmit` hook — AGT-312, rewritten for think 4.0 in
+ * AGT-2847 (D-16, D-17, D-20, D-22, D-42).
  *
- * Entrypoint invoked by Claude Code on every user prompt. Reads the hook
- * payload from stdin, calls the think daemon's `recall` RPC with the user's
- * prompt as the query, and emits relevant context back via the
- * `hookSpecificOutput.additionalContext` field so Claude Code injects it into
- * the agent context before processing the prompt.
+ * Entrypoint invoked by Claude Code on every user prompt. It runs
+ * `think about` with the searches the agent has run in this session:
+ *
+ *   1. ask the daemon for the session's searches (`session_searches`): the
+ *      exact search text of each `think recall` the agent ran, which the
+ *      daemon holds in memory per session;
+ *   2. ask the daemon's `about` method for the memories tagged under searches
+ *      similar to those;
+ *   3. emit what `think about` would print for them via
+ *      `hookSpecificOutput.additionalContext`, so Claude Code injects it into
+ *      the agent's context before it processes the prompt.
+ *
+ * What it never does:
+ *   - search. It does not call recall, and the user's message is not a search
+ *     text: the prompt is not read from the payload at all (D-16, D-17);
+ *   - write. It writes no tag and nothing else (D-16);
+ *   - show a memory id. The injected text carries none, so an injected memory
+ *     cannot be passed to `think tag`; tags come only from a recall an agent
+ *     ran (D-20).
+ *
+ * With no searches in the session there is nothing to look up and nothing is
+ * injected. That is every session's first message, until the agent's first
+ * recall (D-42), and every message after a daemon restart, which forgets the
+ * searches. The hook is optional: recall and tag work without it (D-22).
  *
  * Protocol ref: Claude Code hook protocol (UserPromptSubmit shape).
  *
@@ -13,80 +33,63 @@
  *   { hook_event_name: "UserPromptSubmit"; prompt: string; session_id: string;
  *     transcript_path: string; cwd: string }
  *
- * The prompt is read from `prompt`. `user_prompt` is accepted as a fallback
- * only because this hook read that name through 3.3.0 — Claude Code has never
- * sent it, so the hook returned `{}` on every real prompt (think-cli#118).
+ * Only `session_id` is read.
  *
  * Output (stdout, JSON):
  *   { hookSpecificOutput: { hookEventName: "UserPromptSubmit"; additionalContext: string } }
- *   — or empty object when daemon is unavailable or no entries found.
+ *   — or an empty object when there is nothing to inject.
  *
- * Fail-open contract: any error (stdin parse, daemon connect, recall RPC)
- * causes exit 0 with no additionalContext. The hook MUST NOT block the user's
- * prompt; degraded recall is preferable to a blocked prompt.
+ * Fail-open contract: any error (stdin parse, daemon connect, either daemon
+ * call, a daemon too old to know these methods) causes exit 0 with no
+ * additionalContext. The hook MUST NOT block the user's prompt.
  *
  * Security note: `additionalContext` is injected into the agent's context
- * window. This hook surfaces only content the user themselves stored in think
- * (their own memories, events, retros and long-term entries) — the `scope: "accessible"`
- * recall scope is defined in `packages/cli/src/daemon/recall.ts` to enumerate only
- * locally-cloned cortexes belonging to the authenticated user, never remote peers
- * or shared stores. Each entry's content is truncated to MAX_ENTRY_CHARS to bound
- * the injection blast radius. Content is otherwise passed verbatim — no HTML
- * escaping or instruction-stripping is applied, because this is an intra-process
- * trusted channel and such transforms would degrade recall utility.
+ * window. Each memory's text is wrapped in the same `<recall-result>` element
+ * `think recall` uses to mark memory text as untrusted, truncated to
+ * ABOUT_CONTENT_MAX_CHARS, and memories whose trust tier is `quarantined` are
+ * left out by the daemon — see `lib/about-format.ts` and
+ * `daemon/about-handler.ts`.
  *
- * Performance target: <500ms warm (daemon already running). The RPC timeout
- * is set to 400ms so that even accounting for stdin read and serialization the
- * total hook latency stays below the warm target. When the daemon is not
- * running the hook does not start it: it connects with `spawn: false`, gets a
- * DaemonUnavailableError on the first refused connect, and returns empty
- * output at once instead of waiting out the daemon's spawn window (up to 90s
- * before AGT-2842). The next CLI command that needs the daemon starts it.
- *
- * Note on `cwd` and `session_id`: these fields are parsed from stdin but not
- * forwarded to the recall RPC. The daemon recall endpoint does not currently
- * support workspace-scoped filtering, so both fields are intentionally unused.
- * When workspace-scoped recall lands (future AGT), wire `cwd` through here.
+ * Performance target: <500ms warm (daemon already running). The two daemon
+ * calls share one HOOK_TIMEOUT_MS budget so that even accounting for stdin
+ * read and serialization the total hook latency stays below the warm target.
+ * When the daemon is not running the hook does not start it: it connects with
+ * `spawn: false`, gets a DaemonUnavailableError on the first refused connect,
+ * and returns empty output at once instead of waiting out the daemon's spawn
+ * window (up to 90s before AGT-2842). The next CLI command that needs the
+ * daemon starts it.
  */
 
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { connectDaemon } from '../lib/daemon-client.js';
-import type { RecallEntry } from '../daemon/recall.js';
+import { formatAboutResponse } from '../lib/about-format.js';
+import type { AboutResult } from '../daemon/about-handler.js';
+import type { SessionSearchesResult } from '../daemon/session-searches.js';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-/** Maximum number of recall entries to inject. */
-export const RECALL_LIMIT = 5;
+/** Most memories injected on one prompt. */
+export const HOOK_ABOUT_LIMIT = 5;
 
 /**
- * Per-RPC timeout in milliseconds.
+ * Most search texts asked about on one prompt: the session's most recent
+ * distinct ones. A long session can run hundreds of recalls; the recent ones
+ * say what it is working on now, and the bound keeps the lookup quick.
+ */
+export const HOOK_MAX_SEARCHES = 20;
+
+/**
+ * Time budget in milliseconds for the two daemon calls together.
  *
  * 400ms keeps warm hook latency well under the 500ms target even after
- * accounting for stdin read and JSON serialization overhead. Slow or
- * overloaded daemon calls are dropped (fail open) rather than delaying
- * the user's prompt.
+ * accounting for stdin read and JSON serialization overhead. A slow or
+ * overloaded daemon is not waited for (fail open) rather than delaying the
+ * user's prompt.
  */
-export const RECALL_TIMEOUT_MS = 400;
-
-/**
- * Minimum prompt length (trimmed characters) before a recall RPC is issued.
- *
- * One-word follow-ups ("ok", "yes", "k") produce low-quality recall results
- * and waste a daemon round-trip. Skip recall for trivially short prompts.
- */
-export const MIN_PROMPT_LENGTH = 10;
-
-/**
- * Maximum character length per injected recall entry's content field.
- *
- * Truncating at this limit bounds the blast radius of a poisoned or
- * excessively-long memory entry — 2 000 chars is ample for any meaningful
- * memory while preventing multi-KB entries from flooding the context window.
- */
-export const MAX_ENTRY_CHARS = 2_000;
+export const HOOK_TIMEOUT_MS = 400;
 
 // ---------------------------------------------------------------------------
 // Stdin reader
@@ -118,37 +121,30 @@ export function writeWithContext(additionalContext: string, out?: NodeJS.Writabl
   (out ?? process.stdout).write(JSON.stringify(output) + '\n');
 }
 
-/** Emit an empty hook response (daemon unavailable or no entries). */
+/** Emit an empty hook response (nothing to inject). */
 export function writeEmpty(out?: NodeJS.WritableStream): void {
   (out ?? process.stdout).write(JSON.stringify({}) + '\n');
 }
 
 // ---------------------------------------------------------------------------
-// Context builder
+// The session's searches
 // ---------------------------------------------------------------------------
 
-/** An ISO-8601 timestamp's leading `YYYY-MM-DD`. */
-const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
-
 /**
- * Format recall entries into a compact markdown block suitable for injection
- * into the agent's context window. Each line is `- <date> [<cortex>] <content>`;
- * the date is the entry's own timestamp (UTC day) and is left out when the
- * entry has no parseable one.
+ * The search texts to ask about, from a `session_searches` result: distinct,
+ * most recent first, at most HOOK_MAX_SEARCHES. A search text that is blank
+ * is left out. Anything that is not the expected shape yields an empty list.
  */
-export function buildAdditionalContext(entries: RecallEntry[]): string {
-  if (entries.length === 0) return '';
-
-  const lines = entries.map((e) => {
-    // The entry's date lets the agent weigh an old entry against a newer one
-    // on the same topic; without it every injected line looks equally current.
-    const date = typeof e.ts === 'string' && ISO_DATE_PREFIX.test(e.ts) ? `${e.ts.slice(0, 10)} ` : '';
-    const cortexTag = e.cortex ? `[${e.cortex}] ` : '';
-    const body = (e.content ?? '').slice(0, MAX_ENTRY_CHARS);
-    return `- ${date}${cortexTag}${body}`;
-  });
-
-  return `Relevant context from think (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}):\n${lines.join('\n')}`;
+export function searchTextsToAskAbout(result: unknown): string[] {
+  const searches = (result as Partial<SessionSearchesResult> | null)?.searches;
+  if (!Array.isArray(searches)) return [];
+  const texts = new Set<string>();
+  // The daemon returns them oldest first.
+  for (let i = searches.length - 1; i >= 0 && texts.size < HOOK_MAX_SEARCHES; i--) {
+    const text: unknown = searches[i]?.query;
+    if (typeof text === 'string' && text.trim().length > 0) texts.add(text);
+  }
+  return [...texts];
 }
 
 // ---------------------------------------------------------------------------
@@ -165,30 +161,21 @@ export async function main(
   stdout?: NodeJS.WritableStream,
 ): Promise<void> {
   // ── 1. Read + parse stdin ─────────────────────────────────────────────────
-  let userPrompt: string;
-  let sessionId: string | null = null;
+  // Only the session id is taken. The user's message is not a search text
+  // (D-17), so it is not read.
+  let sessionId: string;
   try {
     const raw = await readStdin(stdin);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const prompt = typeof parsed['prompt'] === 'string' ? parsed['prompt'] : parsed['user_prompt'];
-    if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+    const id = parsed['session_id'];
+    if (typeof id !== 'string' || id.length === 0) {
+      // No session, so no searches to look up.
       writeEmpty(stdout);
       return;
     }
-    userPrompt = prompt.trim();
-    if (typeof parsed['session_id'] === 'string' && parsed['session_id'].length > 0) {
-      sessionId = parsed['session_id'];
-    }
+    sessionId = id;
   } catch {
     // Malformed stdin — fail open, don't block the prompt.
-    writeEmpty(stdout);
-    return;
-  }
-
-  // ── 1a. Skip trivially short prompts ─────────────────────────────────────
-  if (userPrompt.length < MIN_PROMPT_LENGTH) {
-    // One-word follow-ups ("ok", "yes", "continue") produce low-quality recall.
-    // Skip the daemon RPC to avoid noise and unnecessary latency.
     writeEmpty(stdout);
     return;
   }
@@ -205,37 +192,41 @@ export async function main(
     return;
   }
 
-  // ── 3. Call recall RPC ────────────────────────────────────────────────────
-  let entries: RecallEntry[];
+  // ── 3. The session's searches, then what `think about` returns for them ──
+  const deadline = Date.now() + HOOK_TIMEOUT_MS;
+  let about: AboutResult;
+  let searchTexts: string[];
   try {
-    const result = await client.call(
-      'recall',
-      {
-        query: userPrompt,
-        scope: 'accessible',
-        limit: RECALL_LIMIT,
-        source: 'hook',
-        ...(sessionId ? { session_id: sessionId } : {}),
-      },
-      RECALL_TIMEOUT_MS,
+    searchTexts = searchTextsToAskAbout(
+      await client.call('session_searches', { session_id: sessionId }, HOOK_TIMEOUT_MS),
     );
-    entries = result as RecallEntry[];
+    if (searchTexts.length === 0) {
+      // No recall has run in this session: nothing to look up (D-42).
+      writeEmpty(stdout);
+      return;
+    }
+    about = (await client.call(
+      'about',
+      { queries: searchTexts, limit: HOOK_ABOUT_LIMIT },
+      Math.max(1, deadline - Date.now()),
+    )) as AboutResult;
   } catch {
-    // Recall failed (timeout, daemon error, etc.) — fail open.
-    client.close();
+    // A call failed (timeout, daemon error, older daemon) — fail open.
     writeEmpty(stdout);
     return;
+  } finally {
+    try { client.close(); } catch { /* best-effort */ }
   }
-
-  client.close();
 
   // ── 4. Build + emit output ────────────────────────────────────────────────
-  if (!Array.isArray(entries) || entries.length === 0) {
-    writeEmpty(stdout);
-    return;
+  // The same text `think about` prints (D-15), which carries no ids (D-20).
+  let additionalContext = '';
+  try {
+    const memories = Array.isArray(about?.memories) ? about.memories.slice(0, HOOK_ABOUT_LIMIT) : [];
+    additionalContext = formatAboutResponse(searchTexts, memories);
+  } catch {
+    // A result that is not the expected shape — fail open.
   }
-
-  const additionalContext = buildAdditionalContext(entries);
   if (additionalContext.length === 0) {
     writeEmpty(stdout);
     return;

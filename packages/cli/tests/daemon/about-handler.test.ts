@@ -22,6 +22,8 @@ import { insertMemory, tombstoneMemory } from '../../src/db/memory-queries.js';
 import { insertTag } from '../../src/db/tag-queries.js';
 import {
   handleAbout,
+  resetAboutQueryVectorsForTest,
+  MAX_ABOUT_QUERIES,
   DEFAULT_ABOUT_LIMIT,
   DEFAULT_ABOUT_THRESHOLD,
   type AboutMemory,
@@ -86,6 +88,7 @@ describe('think about — daemon endpoint (AGT-2845)', () => {
 
   beforeEach(() => {
     home = useHome('think-about-');
+    resetAboutQueryVectorsForTest();
     saveConfig({ cortex: { active: A } } as Config);
     getCortexDb(A);
     getCortexDb(B);
@@ -293,6 +296,79 @@ describe('think about — daemon endpoint (AGT-2845)', () => {
     expect((await handleAbout({ query: 'q' })).memories.map((m) => m.id)).toEqual([mine]);
   });
 
+  describe('several search texts in one call (AGT-2847)', () => {
+    /** Each search text embeds to its own axis; a tag sits on one of them. */
+    const AXES: Record<string, Float32Array> = {
+      'auth token rotation': new Float32Array([1, 0, 0]),
+      'folio cookbook sync': new Float32Array([0, 1, 0]),
+      'nothing tagged here': new Float32Array([0, 0, 1]),
+    };
+    function tagOn(axis: string, memoryId: string, query: string): void {
+      insertTag(A, { query, embedding: AXES[axis], embeddingModel: MODEL, memoryId, source: 'live' });
+    }
+
+    beforeEach(() => {
+      embedSpy.mockImplementation(async (text: string) => AXES[text] ?? AXES['nothing tagged here']);
+    });
+
+    it('returns one ranked list for all of them, counting a tag close to any', async () => {
+      const auth = memory(A, { ts: '2026-11-01T00:00:00Z' });
+      const folio = memory(A, { ts: '2026-11-02T00:00:00Z' });
+      const both = memory(A, { ts: '2026-10-01T00:00:00Z' });
+      tagOn('auth token rotation', auth, 'rotating tokens');
+      tagOn('folio cookbook sync', folio, 'syncing folio');
+      tagOn('auth token rotation', both, 'rotating tokens');
+      tagOn('folio cookbook sync', both, 'syncing folio');
+
+      const one = await handleAbout({ query: 'auth token rotation' });
+      expect(one.memories.map((m) => m.id).sort()).toEqual([auth, both].sort());
+
+      const result = await handleAbout({ queries: ['folio cookbook sync', 'auth token rotation', 'nothing tagged here'] });
+      // Tagged under two of the searches comes first; then the newer of the rest.
+      expect(result.memories.map((m) => m.id)).toEqual([both, folio, auth]);
+      expect(result.memories[0].searches).toBe(2);
+      expect(result.query).toBe('folio cookbook sync');
+    });
+
+    it('counts a tag once however many of the search texts it is close to', async () => {
+      const m = memory(A);
+      tagOn('auth token rotation', m, 'rotating tokens');
+      embedSpy.mockResolvedValue(AXES['auth token rotation']);
+
+      const result = await handleAbout({ queries: ['auth token rotation', 'rotate the auth tokens'] });
+      expect(result.memories).toHaveLength(1);
+      expect(result.memories[0].searches).toBe(1);
+    });
+
+    it('applies the limit to the whole list, and asks about a repeated search text once', async () => {
+      for (let i = 0; i < 4; i++) tagOn('auth token rotation', memory(A), 'rotating tokens');
+      for (let i = 0; i < 4; i++) tagOn('folio cookbook sync', memory(A), 'syncing folio');
+
+      const result = await handleAbout({ queries: ['auth token rotation', 'folio cookbook sync', 'auth token rotation'] });
+      expect(result.memories).toHaveLength(DEFAULT_ABOUT_LIMIT);
+      expect(embedSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses a list that is empty, too long, mixed with query, or holding an empty search text', async () => {
+      tagOn('auth token rotation', memory(A), 'rotating tokens');
+      await expect(handleAbout({ queries: [] })).rejects.toThrow(`1 to ${MAX_ABOUT_QUERIES} search texts`);
+      await expect(handleAbout({ queries: 'auth' })).rejects.toThrow(`1 to ${MAX_ABOUT_QUERIES} search texts`);
+      await expect(handleAbout({ queries: Array.from({ length: MAX_ABOUT_QUERIES + 1 }, (_, i) => `s${i}`) }))
+        .rejects.toThrow(`1 to ${MAX_ABOUT_QUERIES} search texts`);
+      await expect(handleAbout({ queries: ['ok', '  '] })).rejects.toThrow('a search text is empty');
+      await expect(handleAbout({ queries: ['ok', 3] })).rejects.toThrow('a search text is empty');
+      await expect(handleAbout({ query: 'a', queries: ['b'] })).rejects.toThrow("either 'query' or 'queries'");
+    });
+  });
+
+  it('keeps a search text\'s vector in memory, so asking again does not embed again', async () => {
+    tag(A, memory(A), 's', 0.9);
+    await handleAbout({ query: 'asked twice' });
+    await handleAbout({ query: 'asked twice' });
+    await handleAbout({ query: 'asked once' });
+    expect(embedSpy.mock.calls.map((c) => c[0])).toEqual(['asked twice', 'asked once']);
+  });
+
   it('writes nothing', async () => {
     const m = memory(A);
     tag(A, m, 's', 0.9);
@@ -332,6 +408,22 @@ describe('think about — what it prints (AGT-2845)', () => {
       '2026-11-30  [memory]  <recall-result cortex="personal" kind="memory" provenance="self" trust="trusted">rotate tokens every 30 days</recall-result>',
       '2026-10-01  [memory]  <recall-result cortex="personal" kind="memory" provenance="self" trust="trusted">older note</recall-result>',
     ]);
+  });
+
+  it('names the first three of several search texts and counts the rest (AGT-2847)', () => {
+    const one = [base];
+    expect(formatAboutResponse(['only one'], one).split('\n')[0])
+      .toBe('memories tagged under searches like "only one":');
+    expect(formatAboutResponse(['a', 'b', 'c'], one).split('\n')[0])
+      .toBe('memories tagged under searches like "a", "b", "c":');
+    expect(formatAboutResponse(['a', 'b', 'c', 'd', 'e'], one).split('\n')[0])
+      .toBe('memories tagged under searches like "a", "b", "c" and 2 more:');
+    // A long or multi-line search text stays on the one line, shortened.
+    const first = formatAboutResponse(['x'.repeat(500), 'two\nlines'], one).split('\n')[0];
+    expect(first.length).toBeLessThan(200);
+    expect(first).toContain('…');
+    expect(first).toContain("$'two\\nlines'");
+    expect(formatAboutResponse(['a', 'b'], [])).toBe('');
   });
 
   it('carries no memory ids, full or shortened (AC6)', () => {

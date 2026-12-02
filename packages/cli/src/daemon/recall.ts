@@ -1065,9 +1065,11 @@ export async function handleRecall(
 /**
  * AGT-2837 (D-17, D-19): note this recall's exact search text and returned ids
  * against its session, in the daemon's memory only. A recall with no session
- * id records nothing. The hook's own recall (source 'hook') is not noted: its
- * query is the user's message, and D-17 has the hook look tags up with the
- * searches the agent ran, not with what the user typed.
+ * id records nothing. A recall with source 'hook' is not noted: before 4.0 the
+ * hook ran recall with the user's message, and D-17 has the hook look tags up
+ * with the searches the agent ran, not with what the user typed. The hook no
+ * longer calls recall at all (AGT-2847); the guard stays for a hook script
+ * from an older install still talking to this daemon.
  */
 function noteSessionSearch(params: Record<string, unknown>, entries: RecallEntry[]): void {
   const sessionId = params['session_id'];
