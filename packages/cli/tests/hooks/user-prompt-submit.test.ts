@@ -143,7 +143,6 @@ function contextOf(parsed: unknown): string {
   return (parsed as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
 }
 
-/** The payload shape Claude Code documents for UserPromptSubmit. */
 /** What Claude Code sends on `SessionStart`; `source: 'compact'` after a compaction. */
 function startPayload(source: string, sessionId = 'sess-abc'): Record<string, unknown> {
   return {
@@ -155,6 +154,7 @@ function startPayload(source: string, sessionId = 'sess-abc'): Record<string, un
   };
 }
 
+/** The payload shape Claude Code documents for UserPromptSubmit. */
 function payload(prompt: string, sessionId = 'sess-abc'): Record<string, unknown> {
   return {
     hook_event_name: 'UserPromptSubmit',

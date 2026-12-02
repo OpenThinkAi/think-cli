@@ -160,7 +160,7 @@ export function checkClaudeIntegration(options: ClaudeIntegrationOptions = {}): 
         CLAUDE_INTEGRATION_CHECK_ID,
         'pass',
         mode === 'hook'
-          ? 'Recall mode is hook: the UserPromptSubmit hook points at the installed build.'
+          ? 'Recall mode is hook: the UserPromptSubmit hook and its compaction registration point at the installed build.'
           : 'Recall mode is mcp: the MCP entry points at the installed build.',
       );
     }
