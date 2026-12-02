@@ -4,8 +4,8 @@
  * User-supplied `--topic` values and the auto-applied `repo:<context>` tag are
  * intentional signal. Curation (supersession post-write enrichment, compaction)
  * may ADD derived topics but must never replace or drop what was already on
- * the entry — in particular `repo:*`, which `think brief` filters on
- * structurally to build the repo-lessons section.
+ * the entry — in particular `repo:*`, which recall's `--topic` filter and
+ * working-context boost match on.
  */
 
 /**
@@ -18,7 +18,7 @@ export const MAX_MERGED_TOPICS = 20;
 /**
  * A structural topic encodes a machine-readable scope rather than a
  * description — currently the `repo:<context>` tags that `think retro`
- * auto-applies and `think brief` filters on.
+ * auto-applies and recall matches on.
  */
 export function isStructuralTopic(topic: string): boolean {
   return topic.toLowerCase().startsWith('repo:');

@@ -128,11 +128,11 @@ const DEFAULT_DECAY = 0.05;
 // config-tunable via config.recall.relevanceFloor. Set ≤ -1 to disable.
 const DEFAULT_RELEVANCE_FLOOR = 0.6;
 
-// Context-aware ranking term (iterative-learning v3 — retro locality).
-// When recall is given a `context` (the repo the caller is working in), retros
-// tagged `repo:<context>` get an additive boost so lessons for the current
-// codebase surface first — WITHOUT hard-filtering out cross-context lessons
-// (design doc §3.3: brief scopes, recall boosts). Additive and applied after
+// Context-aware ranking term.
+// When recall is given a `context` (the repo the caller is working in), entries
+// tagged `repo:<context>` (what `think retro` writes) get an additive boost so
+// memories about the current codebase surface first — WITHOUT hard-filtering
+// out memories about other repos. Additive and applied after
 // recency weighting; a row without the matching
 // `repo:` topic gets no term, so ranking degrades gracefully to cosine ×
 // recency. Config-tunable via config.recall.contextBoost (0 to
@@ -815,8 +815,8 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   // the "disabled" sentinel (no real cosine is < −1, so nothing is filtered).
   //
   // Issue #83: a per-call `relevance_floor` param wins over config. Callers
-  // doing enumeration rather than similarity search (`think brief` listing a
-  // repo's retros) pass ≤ -1 so a query orthogonal to the entries' text cannot
+  // doing enumeration rather than similarity search (listing everything
+  // under one topic) pass ≤ -1 so a query orthogonal to the entries' text cannot
   // floor-drop results that match the metadata filter.
   const floorOverrideRaw = params['relevance_floor'];
   if (floorOverrideRaw !== undefined && typeof floorOverrideRaw !== 'number') {
@@ -1162,8 +1162,7 @@ async function recallOneCortexWithVec(
   // not be applied to a globally-ranked top-N. Otherwise entries that match the
   // filter but rank outside the KNN cut are silently dropped, and a filtered
   // recall returns zero (or a fraction) with no signal that filtering — not
-  // absence — produced the empty result (the failure mode that emptied
-  // `think brief` repo lessons).
+  // absence — produced the empty result.
   const filterConditions: string[] = ['deleted_at IS NULL'];
   const filterBinds: (string | number)[] = [];
 

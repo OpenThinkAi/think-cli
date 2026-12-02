@@ -93,11 +93,39 @@ describe('checkRetiredVocabulary (AGT-1309)', () => {
     expect(hitLines).toHaveLength(1);
   });
 
-  it('AC1: does not match `think curate-retros`, a different command', () => {
+  it('`think curate-retros` is reported once, by its own term, not also as `think curate`', () => {
     const claudeMd = join(homeDir, 'CLAUDE.md');
     writeFileSync(claudeMd, 'run think curate-retros --cortex foo weekly\n', 'utf-8');
 
-    expect(check().status).toBe('pass');
+    const result = check();
+    expect(result.status).toBe('warn');
+    const hitLines = result.detail.split('\n').filter((l) => l.includes(`${claudeMd}:1:`));
+    expect(hitLines).toHaveLength(1);
+    expect(hitLines[0]).toContain('nothing curates them');
+  });
+
+  it('reports each command think 4.0 removed, and leaves `think retro` alone', () => {
+    const claudeMd = join(homeDir, 'CLAUDE.md');
+    writeFileSync(
+      claudeMd,
+      [
+        'run think brief before a task',
+        'think compaction backfill',
+        'think supersession list',
+        'think expand 019a3f2c',
+        'think retro-usage',
+        'think retro-migrate --to home',
+        'think retro "tests need a database"',
+        'I think briefly about it; think expanding helps',
+      ].join('\n') + '\n',
+      'utf-8',
+    );
+
+    const result = check();
+    expect(result.status).toBe('warn');
+    for (const n of [1, 2, 3, 4, 5, 6]) expect(result.detail).toContain(`${claudeMd}:${n}:`);
+    expect(result.detail).not.toContain(`${claudeMd}:7:`);
+    expect(result.detail).not.toContain(`${claudeMd}:8:`);
   });
 
   it('word-boundary: `--decision` does not fire on a hypothetical `--decisions` word', () => {
@@ -219,6 +247,13 @@ describe('checkRetiredVocabulary (AGT-1309)', () => {
       'think monitor',
       '--engrams',
       'engram',
+      'think compaction',
+      'think supersession',
+      'think expand',
+      'think brief',
+      'think retro-usage',
+      'think curate-retros',
+      'think retro-migrate',
     ]);
     for (const t of RETIRED_VOCABULARY_TERMS) {
       expect(t.replacement.length).toBeGreaterThan(0);
