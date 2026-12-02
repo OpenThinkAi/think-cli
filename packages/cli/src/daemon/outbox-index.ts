@@ -26,7 +26,7 @@ import { sanitizeName } from '../lib/paths.js';
 import { sanitizeForLog } from '../lib/sanitize.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { DELETE_BATCH_KIND, RESTORE_BATCH_KIND } from '../lib/delete-batches.js';
-import { sourceIdsJsonFromLine, validateEntryFields } from '../lib/l1-entry.js';
+import { sourceIdsJsonFromLine, storedKind, validateEntryFields } from '../lib/l1-entry.js';
 
 /** One pending outbox row, as read for indexing. */
 interface OutboxRow {
@@ -167,16 +167,16 @@ async function indexOneRow(
 
   const activitySeq = assignNextSeq(safeCortex);
   const db = getCortexDb(safeCortex);
-  // Same columns and defaults as handleSync's insert — including the
-  // retro-only `occurrences` baseline of 1 so a later near-duplicate fold
-  // increments a known value. INSERT OR IGNORE keeps a concurrent write from
-  // turning into an error.
+  // Same columns and defaults as handleSync's insert. A retro line (queued by
+  // a 3.x CLI while the daemon was down) is stored as an ordinary memory
+  // (AGT-2860). INSERT OR IGNORE keeps a concurrent write from turning into
+  // an error.
   db.prepare(
     `INSERT OR IGNORE INTO memories
        (id, ts, author, content, source_ids, created_at, deleted_at,
         sync_version, origin_peer_id, embedding, embedding_model, activity_seq,
-        kind, topics_json, occurrences)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+        kind, topics_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     ts,
@@ -189,15 +189,12 @@ async function indexOneRow(
     embeddingBytes,
     EMBEDDING_MODEL_NAME,
     activitySeq,
-    kind,
+    storedKind(kind),
     JSON.stringify(topics),
-    kind === 'retro' ? 1 : null,
   );
 
   // Mirrors handleSync: the entry is stored and nothing else — no compaction
-  // is queued (AGT-2853). The retro supersession worker is deliberately NOT
-  // scheduled here either — it is an LLM round trip per entry and daemon
-  // startup is not the place for it; the retro is recallable either way.
+  // is queued (AGT-2853) and no model is called.
 
   return true;
 }

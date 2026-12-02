@@ -29,8 +29,6 @@ const LIVE_KEYS = [
   'cortex.active',
   'cortex.retroRelegateAfterRuns',
   'cortex.curationIntervalHours',
-  'cortex.retroMinLength',
-  'cortex.retroNearDupThreshold',
   // Real key for LLM-consent (AGT-1327) — despite living next to `cortex.llm`
   // in the docs prose, it is NOT nested under it: `llmConsent` is a sibling
   // field on CortexConfig (lib/config.ts), read by `hasLlmConsent()`

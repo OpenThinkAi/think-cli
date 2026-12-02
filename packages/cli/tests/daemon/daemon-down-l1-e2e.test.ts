@@ -177,7 +177,8 @@ describe.skipIf(process.platform === 'win32')(
           entries.some((e) => e.kind === kind && e.content.includes(text));
         expect(has('memory', 'offline memory')).toBe(true);
         expect(has('event', 'offline event')).toBe(true);
-        expect(has('retro', 'offline retro')).toBe(true);
+        // A retro is stored as an ordinary memory (AGT-2860).
+        expect(has('memory', 'offline retro')).toBe(true);
       } finally {
         process.emit('SIGTERM');
         await daemonPromise.catch(() => {});

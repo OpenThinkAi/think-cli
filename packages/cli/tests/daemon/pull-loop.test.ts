@@ -40,6 +40,8 @@ vi.mock('../../src/lib/embed.js', () => ({
 
 // Mock getCortexDb with an in-memory SQLite-like object.
 const insertedIds = new Set<string>();
+// id → the INSERT's positional args, so a test can check the stored kind.
+const insertedArgs = new Map<string, unknown[]>();
 // id → deleted_at applied via the tombstone UPDATE path (issue #84).
 const tombstonedIds = new Map<string, string>();
 
@@ -54,6 +56,7 @@ vi.mock('../../src/db/engrams.js', () => ({
         // Capture the id (first positional arg after INSERT OR IGNORE)
         if (typeof args[0] === 'string' && sql.includes('INSERT OR IGNORE INTO memories')) {
           insertedIds.add(args[0] as string);
+          insertedArgs.set(args[0] as string, args);
         }
         // Tombstone application (issue #84): UPDATE ... SET deleted_at = ? WHERE id = ?
         if (sql.includes('UPDATE memories SET deleted_at')) {
@@ -185,6 +188,7 @@ async function runOneCycle(loop: PullLoop): Promise<void> {
 beforeEach(() => {
   logs.length = 0;
   insertedIds.clear();
+  insertedArgs.clear();
   tombstonedIds.clear();
   cursors.clear();
   vi.clearAllMocks();
@@ -257,6 +261,38 @@ describe('PullLoop — new commits ingested', () => {
 
     // Entry should be in the inserted set.
     expect(insertedIds.has('entry-id-001')).toBe(true);
+  });
+
+  it('ingests a retro written by a teammate on 3.x as an ordinary memory (AGT-2860)', async () => {
+    cursors.set('testcortex:git:pull', 'aaaa0000');
+    const commitSha = 'dddd3333';
+    const retroLine = JSON.stringify({
+      id: 'entry-retro-3x',
+      ts: '2026-11-01T10:00:00Z',
+      author: 'teammate',
+      content: 'run migrations in a transaction',
+      origin_peer_id: 'peer-3x',
+      kind: 'retro',
+      topics: ['repo:think-cli'],
+      deleted_at: null,
+    });
+    const { impl } = buildGitMock({
+      remoteHead: 'eeee4444',
+      newCommits: [commitSha],
+      changedFiles: new Map([[commitSha, ['000001.jsonl']]]),
+      fileContents: new Map([[`${commitSha}:000001.jsonl`, retroLine]]),
+    });
+    const loop = new PullLoop('testcortex', writeLine);
+    (loop as unknown as { _gitOverride: typeof impl })._gitOverride = impl;
+
+    await runOneCycle(loop);
+
+    const args = insertedArgs.get('entry-retro-3x');
+    expect(args).toBeDefined();
+    // INSERT positional order: …, activity_seq, kind, topics_json.
+    expect(args!.at(-2)).toBe('memory');
+    expect(args!.at(-1)).toBe('["repo:think-cli"]');
+    expect(args![3]).toBe('run migrations in a transaction');
   });
 
   it('deduplicates: same entry arriving twice is only inserted once', async () => {

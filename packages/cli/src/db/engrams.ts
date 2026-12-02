@@ -669,6 +669,22 @@ export const migrations: Migration[] = [
       db.exec('DELETE FROM supersession_proposals');
     },
   },
+  {
+    version: 26,
+    up: (db) => {
+      // AGT-2860 (think 4.0, D-32): retros are retired. Every stored retro
+      // becomes an ordinary memory, so recall returns it as one. Its content
+      // and topics (the `repo:<context>` tag) are untouched; only `kind`
+      // changes. The original L1 lines still say `retro` — they are history
+      // and are never rewritten — and every path that copies a line into the
+      // index (pull loop, outbox replay, reindex) stores it as `memory`.
+      //
+      // Local index state only: `sync_version` is left alone and nothing is
+      // queued for push. Soft-deleted rows are converted too, so a later
+      // restore brings back a memory, not a retro.
+      db.exec("UPDATE memories SET kind = 'memory' WHERE kind = 'retro'");
+    },
+  },
 ];
 
 /** Returns the per-cortex SQLite connection (holds engrams, memories, and sync_cursors tables) */

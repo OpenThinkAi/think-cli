@@ -153,15 +153,13 @@ export interface CortexConfig {
    */
   usageRetentionDays?: number;
   /**
-   * Minimum trimmed-character length for a `kind=retro` write (AGT-455).
-   * Retros below this are rejected at intake unless `--force` is set.
-   * Default 40 (see `DEFAULT_RETRO_MIN_LENGTH`).
+   * @deprecated Unread since think 4.0 (AGT-2860): the retro length floor is
+   * gone. Kept so an existing config file still parses.
    */
   retroMinLength?: number;
   /**
-   * Cosine-similarity threshold above which a new retro is folded into an
-   * existing near-duplicate retro (occurrences++) instead of inserted
-   * (AGT-455). Default 0.95 (see `DEFAULT_RETRO_NEAR_DUP_THRESHOLD`).
+   * @deprecated Unread since think 4.0 (AGT-2860): the retro near-duplicate
+   * fold is gone. Kept so an existing config file still parses.
    */
   retroNearDupThreshold?: number;
   /**

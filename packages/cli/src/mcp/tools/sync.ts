@@ -11,13 +11,14 @@
 
 import type { ThinkToolEntry } from '../server.js';
 import { getConfig } from '../../lib/config.js';
+import { storedKind } from '../../lib/l1-entry.js';
 
 const VALID_KINDS = new Set(['memory', 'retro', 'event']);
 
 export const thinkSyncTool: ThinkToolEntry = {
   tool: {
     name: 'think_sync',
-    description: "Record a new entry in the user's think knowledge base. Use kind='memory' for ongoing work observations, 'retro' for durable lessons about a codebase, 'event' for notable things-that-happened.",
+    description: "Record a new entry in the user's think knowledge base. Use kind='memory' for ongoing work observations, 'event' for notable things-that-happened. 'retro' is still accepted and is stored as an ordinary memory (retros are retired in think 4.0).",
     inputSchema: {
       type: 'object',
       properties: {
@@ -36,10 +37,6 @@ export const thinkSyncTool: ThinkToolEntry = {
         cortex: {
           type: 'string',
           description: 'Target cortex name. Defaults to the active cortex.',
-        },
-        force: {
-          type: 'boolean',
-          description: "For kind='retro' only: bypass the write-time quality gate (length floor + junk-shape check). Ignored for other kinds.",
         },
       },
       required: ['content'],
@@ -76,9 +73,6 @@ export const thinkSyncTool: ThinkToolEntry = {
     if (Array.isArray(params['topics'])) {
       rpcParams['topics'] = (params['topics'] as unknown[]).filter((t): t is string => typeof t === 'string');
     }
-    if (params['force'] === true) {
-      rpcParams['force'] = true;
-    }
 
     let result: unknown;
     try {
@@ -98,6 +92,7 @@ export const thinkSyncTool: ThinkToolEntry = {
       };
     }
     const abbrev = r.entry_id.slice(0, 7);
-    return { content: [{ type: 'text' as const, text: `✓ stored ${kind} ${abbrev}` }] };
+    // The daemon stores a retro as an ordinary memory (AGT-2860); say so.
+    return { content: [{ type: 'text' as const, text: `✓ stored ${storedKind(kind)} ${abbrev}` }] };
   },
 };

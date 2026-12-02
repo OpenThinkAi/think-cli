@@ -13,7 +13,8 @@
  *   think 3    the engram tier and `think curate` (AGT-1303).
  *   think 4.0  compaction (AGT-2854) and hiding (AGT-2856). Every key under
  *              `compaction` is retired, whatever its name, and so is
- *              `cortex.pruneSupersededGraceDays`.
+ *              `cortex.pruneSupersededGraceDays`. Retros became ordinary
+ *              memories (AGT-2860), retiring the retro gate's two keys.
  */
 
 export type RetiredIn = 'think 3' | 'think 4.0';
@@ -42,6 +43,8 @@ const THINK_3_CORTEX_KEYS: Readonly<Record<string, string>> = {
 /** The `cortex.*` keys think 4.0 retired. */
 const THINK_4_CORTEX_KEYS: Readonly<Record<string, string>> = {
   pruneSupersededGraceDays: 'nothing is hidden any more',
+  retroMinLength: 'retros are ordinary memories',
+  retroNearDupThreshold: 'retros are ordinary memories',
 };
 
 const COMPACTION_WHY = 'compaction was removed';

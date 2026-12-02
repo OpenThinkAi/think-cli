@@ -249,7 +249,7 @@ export const recallCommand = new Command('recall')
   // to include. Still accepted so existing scripts keep working; it prints a
   // one-line note and changes nothing.
   .addOption(new Option('--include-superseded', 'Does nothing: recall returns superseded entries').hideHelp())
-  .option('--kind <kind>', 'Filter by entry kind: memory, retro, or event')
+  .option('--kind <kind>', 'Filter by entry kind: memory or event (retro searches memories)')
   .option('--topic <topic>', 'Filter by topic — case-insensitive exact match on the entry topics array')
   .option('--context <name>', 'Boost retros tagged for this repo context (default: the git repo you are in)')
   .option('--no-context', 'Disable the working-context boost (do not auto-detect the repo)')
@@ -449,6 +449,13 @@ Response shape (AGT-2839):
     if (opts.kind !== undefined) {
       try { validateKind(opts.kind); }
       catch (e) { console.error((e as Error).message); process.exitCode = 1; return; }
+      // think 4.0 (AGT-2860): retros are stored as memories, so no entry has
+      // kind=retro any more. Say so, and search memories instead of returning
+      // an empty result with no explanation.
+      if (opts.kind === 'retro') {
+        console.warn(chalk.yellow('note: retros are stored as memories since think 4.0; --kind retro searches memories (add --topic repo:<context> for one repo).'));
+        opts.kind = 'memory';
+      }
     }
     if (opts.since !== undefined) {
       try { validateSince(opts.since); }

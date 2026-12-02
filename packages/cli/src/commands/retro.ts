@@ -1,15 +1,19 @@
 /**
- * `think retro "<content>"` — AGT-294
+ * `think retro "<content>"` — AGT-294, retired to a plain memory write in
+ * think 4.0 (AGT-2860 / D-32).
  *
- * Routes through the daemon sync RPC with kind="retro". Text is never
- * rewritten and no model is called: a retro is never marked superseded or
- * deleted as a duplicate after it is written (think 4.0). When the daemon is
- * unreachable the retro is written to the cortex's L1 outbox instead and
- * indexed on the next daemon start (AGT-1298).
+ * Retros are retired. The command stays so instructions already in repos keep
+ * working: it writes an ordinary memory (daemon sync RPC, kind="memory"),
+ * tagged `repo:<context>` with the git repo it runs in (or `--context`), text
+ * exactly as written. No length or junk-shape gate, no near-duplicate fold, no
+ * model call. When the daemon is unreachable the memory is written to the
+ * cortex's L1 outbox instead and indexed on the next daemon start (AGT-1298).
  *
  * Flags:
- *   --cortex <name>     Override active cortex (retros may target any cortex)
+ *   --cortex <name>     Override active cortex
  *   --topic <topic>     Attach a topic tag (repeatable); passed through to daemon
+ *   --context <name>    Set the repo tag when auto-detection is wrong
+ *   --force             Accepted and ignored (the gate it bypassed is gone)
  *   --silent            Suppress stdout output, like `think sync` / `think event`
  *                       (the daemon-unreachable note still goes to stderr)
  *
@@ -20,11 +24,10 @@
  * Mirror of the `think sync` pattern in commands/log.ts (AGT-293).
  */
 
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import chalk from 'chalk';
 import { connectDaemon, DaemonUnavailableError } from '../lib/daemon-client.js';
 import { writeDaemonDownEntry } from '../lib/l1-fallback.js';
-import { validateRetroContent } from '../daemon/retro-gate.js';
 import { addWriteOptions, extractWriteOpts } from '../lib/write-options.js';
 import { getConfig } from '../lib/config.js';
 import { detectWorkingContext, contextTopic, normalizeContext } from '../lib/working-context.js';
@@ -41,8 +44,6 @@ import { detectWorkingContext, contextTopic, normalizeContext } from '../lib/wor
 interface DaemonSyncResult {
   entry_id: string;
   status: 'stored' | 'queued';
-  /** AGT-455: true when this write was folded into an existing near-duplicate retro. */
-  folded?: boolean;
   warnings?: string[];
 }
 
@@ -70,51 +71,38 @@ function stripControls(s: unknown): string {
 // singleton below.
 export function makeRetroCommand(): Command {
   return addWriteOptions(new Command('retro')
-    .description('Record a durable lesson onto your home cortex, tagged by repo context')
-    .argument('<content>', 'The observation to record'))
-    .option('--force', 'Bypass the write-time quality gate (length floor + junk-shape check)')
-    .option('--context <name>', 'Context this lesson is about (default: the git repo you are in)')
+    .description('Write a memory tagged with the repo you are in')
+    .argument('<content>', 'The text to record, stored exactly as written'))
+    // Kept so older invocations still parse; the gate it bypassed is gone.
+    .addOption(new Option('--force', 'No effect (kept for older scripts)').hideHelp())
+    .option('--context <name>', 'Repo tag to add (default: the git repo you are in)')
     .option('--silent', 'Suppress output (the daemon-unreachable note still goes to stderr)')
     .addHelpText('after', `
+Retros are retired in think 4.0. 'think retro' is kept so instructions already in
+repos keep working: it writes an ordinary memory, exactly like 'think sync', and
+adds a 'repo:<context>' topic naming the repo it is about. Recall returns it
+like any other memory, and so it returns retros stored before 4.0.
+
+The context is auto-detected from the git repo you run the command in (its root
+basename). Outside a git repo the memory gets no repo tag. Use '--context <name>'
+when auto-detection is wrong. The memory is stored on your home cortex (the
+active cortex, or -C <name>).
+
+Text is stored exactly as written. There is no length floor, no near-duplicate
+check, and no model call.
+
 Requirements:
   Routes through the think daemon (start it with: think daemon start). With the
-  daemon down the retro is still written — to L1, and indexed into recall when
+  daemon down the memory is still written — to L1, and indexed into recall when
   the daemon next starts.
-
-Storage model (see docs/retro-locality.md):
-  A retro is stored on your HOME cortex (the active cortex, or -C <name>) and
-  TAGGED with the context it is about — it is no longer routed to a separate
-  per-context branch. The context is auto-detected from the git repo you run the
-  command in (its root basename), encoded as a 'repo:<context>' topic so recall
-  and 'think brief' can scope to it. Different teams/home cortices can hold
-  different lessons for the same context — that is intended.
-
-  Common case is zero-flag:  think retro "<lesson>"   (context auto-detected)
-  Outside a git repo, the retro is stored untagged (a global lesson).
-
-  Retros have no TTL and are never purged. Text is preserved exactly as written.
-  No model is called when a retro is written.
-
-Cortex vs context (v3):
-  '-C <name>' / '--cortex <name>' now selects the HOME cortex to STORE on
-  (your team/personal corpus). It no longer routes to a per-context branch.
-  Use '--context <name>' to set the repo tag when auto-detection is wrong.
-  Old 'think retro "..." --cortex <repo>' invocations now store on a cortex
-  named <repo>; update them to '--context <repo>' (run 'think retro-migrate'
-  to fold legacy per-repo cortices into your home cortex).
-
-Reads:
-  To recall retros, use: think recall --kind retro [--topic repo:<context>]
-  At task start:          think brief        (scopes to the current repo context)
 
 Examples:
   think retro "tests run after merge, before push — don't push without checks"
-  think retro "users hate the modal" --topic ux
   think retro "strategy engine type contracts are undocumented" --context fx-tracker
-  think -C engineering retro "always run migrations in a transaction"
-  think retro "lesson logged by an agent hook" --silent
+
+Find them again with: think recall "<query>" --topic repo:<context>
 `)
-    .action(async function (this: Command, content: string, opts: { topic: string[]; cortex?: string; context?: string; force?: boolean; silent?: boolean }) {
+    .action(async function (this: Command, content: string, opts: { topic: string[]; cortex?: string; context?: string; silent?: boolean }) {
 
       // Guard against v2 muscle memory: "think retro add <obs>" or
       // "think retro recall" — the former would silently write "add" as the
@@ -129,7 +117,7 @@ Examples:
       }
       if (content === 'recall') {
         console.error(chalk.red('think retro: "recall" is no longer a subcommand.'));
-        console.error(chalk.yellow('  To read retros, use: think recall --kind retro [--topic repo:<context>]'));
+        console.error(chalk.yellow('  To read them, use: think recall "<query>" [--topic repo:<context>]'));
         process.exitCode = 1;
         return;
       }
@@ -173,31 +161,17 @@ Examples:
       /**
        * Degraded write — the daemon could not be reached (AGT-1298).
        *
-       * The retro is enqueued to the cortex's l1_outbox with kind="retro"
-       * intact; the daemon drains it into L1 and indexes it into L2 on its next
-       * start. The near-duplicate fold needs an embedding so it cannot run here
-       * — the entry is indexed as a fresh retro and `think curate-retros` merges
-       * duplicates later. Sets a non-zero exit code if the entry cannot be made
-       * durable.
+       * The memory is enqueued to the cortex's l1_outbox; the daemon drains it
+       * into L1 and indexes it into L2 on its next start. Sets a non-zero exit
+       * code if the entry cannot be made durable.
        */
       const writeRetroToL1WhileDaemonDown = (connectErr: unknown): void => {
-        // The content-only half of the AGT-455 intake gate still runs, so a junk
-        // retro cannot walk past it just because the daemon happened to be down.
-        try {
-          validateRetroContent(content, opts.force === true);
-        } catch (gateErr: unknown) {
-          const msg = gateErr instanceof Error ? gateErr.message : String(gateErr);
-          console.error(chalk.red(`think retro: ${stripControls(msg)}`));
-          process.exitCode = 1;
-          return;
-        }
-
         let written: { id: string; ts: string };
         try {
           written = writeDaemonDownEntry({
             cortex: storageCortex,
             content,
-            kind: 'retro',
+            kind: 'memory',
             topics: finalTopics.length > 0 ? finalTopics : undefined,
           });
         } catch (writeErr: unknown) {
@@ -219,14 +193,14 @@ Examples:
         const ctxTag = context ? chalk.dim(` (context: ${context})`) : chalk.dim(' (untagged — not in a git repo)');
         const badge = chalk.cyan(`[${storageCortex}]`) + ctxTag;
         const excerpt = content.length > 60 ? content.slice(0, 60) + '…' : content;
-        console.log(`${chalk.green('✓')} ${badge} stored retro ${written.id}`);
+        console.log(`${chalk.green('✓')} ${badge} stored memory ${written.id}`);
         console.log(`  ${excerpt}`);
       };
 
       // Connecting and calling are caught separately on purpose: a daemon we
       // could not REACH degrades to an L1 write (AGT-1298), while a daemon that
-      // answered and refused (e.g. the AGT-455 quality gate) is a real refusal —
-      // routing around it would defeat the gate.
+      // answered and refused (e.g. an unknown cortex) is a real refusal and is
+      // surfaced, not routed around.
       let client: Awaited<ReturnType<typeof connectDaemon>>;
       try {
         client = await connectDaemon();
@@ -241,9 +215,8 @@ Examples:
           result = await client.call('sync', {
             cortex: storageCortex,
             content,
-            kind: 'retro',
+            kind: 'memory',
             ...(finalTopics.length > 0 ? { topics: finalTopics } : {}),
-            ...(opts.force ? { force: true } : {}),
           }) as DaemonSyncResult;
         } finally {
           try { client.close(); } catch { /* best-effort */ }
@@ -255,14 +228,10 @@ Examples:
         const ctxTag = context ? chalk.dim(` (context: ${context})`) : chalk.dim(' (untagged — not in a git repo)');
         const badge = chalk.cyan(`[${storageCortex}]`) + ctxTag;
         const excerpt = content.length > 60 ? content.slice(0, 60) + '…' : content;
-        if (result.folded) {
-          // AGT-455: the write was a near-duplicate of an existing retro and was
-          // folded into it (occurrences++). entry_id is the existing canonical row.
-          console.log(`${chalk.green('✓')} ${badge} folded into existing retro ${safeEntryId} (near-duplicate)`);
-        } else if (result.status === 'queued') {
-          console.log(`${chalk.yellow('⏳')} ${badge} queued retro ${safeEntryId}`);
+        if (result.status === 'queued') {
+          console.log(`${chalk.yellow('⏳')} ${badge} queued memory ${safeEntryId}`);
         } else {
-          console.log(`${chalk.green('✓')} ${badge} stored retro ${safeEntryId}`);
+          console.log(`${chalk.green('✓')} ${badge} stored memory ${safeEntryId}`);
         }
         console.log(`  ${excerpt}`);
 

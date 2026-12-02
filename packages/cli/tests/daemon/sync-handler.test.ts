@@ -198,7 +198,7 @@ describe('sync handler (AGT-286)', () => {
     }
   });
 
-  it('stores a retro with topics in L1 and L2', async () => {
+  it('stores a retro as an ordinary memory, topics kept, in L1 and L2 (AGT-2860)', async () => {
     const { handleSync } = await import('../../src/daemon/sync-handler.js');
     const { getCortexDb } = await import('../../src/db/engrams.js');
 
@@ -215,7 +215,7 @@ describe('sync handler (AGT-286)', () => {
 
     const l1Lines = await readL1Lines(thinkHome, cortexName);
     expect(l1Lines.length).toBe(1);
-    expect(l1Lines[0]['kind']).toBe('retro');
+    expect(l1Lines[0]['kind']).toBe('memory');
     expect(l1Lines[0]['topics']).toEqual(['testing', 'validation']);
 
     // Verify L2 has kind and topics_json populated
@@ -225,7 +225,7 @@ describe('sync handler (AGT-286)', () => {
       topics_json: string | null;
     } | undefined;
     expect(row).toBeDefined();
-    expect(row!.kind).toBe('retro');
+    expect(row!.kind).toBe('memory');
     expect(JSON.parse(row!.topics_json ?? '[]')).toEqual(['testing', 'validation']);
   });
 

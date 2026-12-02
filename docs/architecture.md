@@ -64,7 +64,7 @@ Single unified L1 entry shape across all kinds:
   "ts": "2026-05-12T19:00:00Z",
   "author": "Matt",
   "origin_peer_id": "2220...",
-  "kind": "memory",                 // memory | retro | event
+  "kind": "memory",                 // memory | event (retro on lines written before think 4.0)
   "content": "...",                 // for memory: compacted by daemon; for retro/event: preserved as-written
   "topics": ["..."],                // from --topic (and `repo:<context>` for retros); no model adds topics since think 4.0
   "supersedes": [],                 // ids this entry replaced; set by compaction or the retro supersession check (both removed in think 4.0)
@@ -82,7 +82,7 @@ Two L1 line kinds are not entries: `delete-batch` and `restore-batch` name other
 | Kind | Semantics | Compaction? | Supersession check? |
 |---|---|---|---|
 | `memory` | Freeform observation, the sync stream | No (removed in think 4.0) | No |
-| `retro` | Durable wisdom about a codebase | No (text preserved exactly) | No (removed in think 4.0) |
+| `retro` | Retired in think 4.0. Found only on L1 lines written earlier; every ingest path (pull loop, outbox replay, `think reindex`) and the daemon's `sync` store it as `memory`, topics kept | No | No |
 | `event` | Notable thing happened — milestone, decision, incident | No | No (events accumulate, don't conflict) |
 | `tombstone` | Not an entry: `think forget` erasure marker carrying only target `ids`. Peers delete the targeted rows and never re-ingest them. See [cortex-sync-protocol.md](cortex-sync-protocol.md#tombstones-in-l1-and-the-gitfs-adapters) | No | No |
 
@@ -123,7 +123,7 @@ A tag never modifies the memory it points at, and `think recall` does not read t
 ```
 # Writes
 think sync "<content>" [--topic <t>]         # kind=memory
-think retro "<content>" [--topic <t>]        # kind=retro
+think retro "<content>" [--topic <t>]        # kind=memory, plus topic repo:<git repo> (or --context)
 think event "<content>" [--topic <t>]        # kind=event
 
 # Reads
@@ -178,13 +178,15 @@ For those older entries, recall returns compacted entries and the raw entries th
 
 **What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two marks a compaction leaves are local L2 state on the peer that compacted: `compaction_links` (which raw entries a compaction folds, reported by recall as `compacted_from`) and `superseded_at` / `superseded_by` (which entries the compaction replaced, reported as `superseded_by`). Recall reports both and filters on neither. No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones.
 
+**Retros become memories.** Migration v26 sets `kind = 'memory'` on every row stored as `retro`, once, locally, without bumping `sync_version`; content and topics are untouched.
+
 **Upgrading to 4.0.** Migration v25 clears `superseded_at` / `superseded_by` on every memory and empties `supersession_proposals`, once, locally, without bumping `sync_version`. Entries whose embeddings were cleared while hidden are embedded again by the daemon in the background (`daemon/embedding-backfill.ts`), which embeds every live memory that has no embedding after each start. The embedding-prune pass clears only deleted entries' embeddings.
 
-## Write path (kind=retro and kind=event)
+## Write path (kind=event, and `think retro`)
 
 Synchronous: same as memory but `compacted_from: null` permanently. Text never gets rewritten.
 
-No model is called. think 4.0 removed the async retro supersession check, which sent a new retro and its most similar retros to a model and could mark older retros superseded or delete the new one as a duplicate. A retro is never marked superseded or deleted as a duplicate after it is written. The one dedupe left is local: a retro whose embedding is 0.95 cosine or more to an existing retro increments that retro's `occurrences` instead of being stored again.
+No model is called. `think retro` writes a memory tagged `repo:<context>`; think 4.0 removed the retro supersession check, the retro length and junk-shape gate, and the 0.95-cosine near-duplicate fold, so nothing is checked, folded, marked superseded or deleted as a duplicate.
 
 Events accumulate.
 

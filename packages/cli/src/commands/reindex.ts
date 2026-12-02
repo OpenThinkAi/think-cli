@@ -28,6 +28,7 @@ import {
   fetchBranch,
 } from '../lib/git.js';
 import { parseMemoriesJsonl } from '../lib/curator.js';
+import { storedKind } from '../lib/l1-entry.js';
 import { applyMemoryTombstone, forgottenIdSet, parseTombstonesJsonl } from '../lib/memory-tombstones.js';
 import { parseDeleteOpsJsonl, reapplyDeleteBatches } from '../lib/delete-batches.js';
 import { resolveMemoryId } from '../lib/deterministic-id.js';
@@ -191,7 +192,8 @@ export async function reindexOneCortex(
           entry.deleted_at ?? null,
           /* sync_version subquery param */ id,
           embeddingBytes, EMBEDDING_MODEL_NAME,
-          entry.kind,
+          // A retro line from L1 is rebuilt as an ordinary memory (AGT-2860).
+          storedKind(entry.kind),
           JSON.stringify(entry.topics ?? []),
         );
       } catch (err) {

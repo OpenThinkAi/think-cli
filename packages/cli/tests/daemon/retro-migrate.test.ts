@@ -84,11 +84,14 @@ async function seedRetro(cortex: string, content: string, topics: string[] = [])
   return mem.id;
 }
 
-async function liveRetros(cortex: string): Promise<{ id: string; content: string; topics_json: string | null }[]> {
+async function liveRetroOrMemoryRows(cortex: string): Promise<{ id: string; content: string; topics_json: string | null }[]> {
   const { getCortexDb } = await import('../../src/db/engrams.js');
   const db = getCortexDb(cortex);
   return db.prepare(
-    `SELECT id, content, topics_json FROM memories WHERE kind = 'retro' AND deleted_at IS NULL`,
+    // A migrated copy goes through the sync handler, which stores a retro as
+    // an ordinary memory since think 4.0 (AGT-2860); seeded sources stay
+    // kind='retro'. Either counts here.
+    `SELECT id, content, topics_json FROM memories WHERE kind IN ('retro', 'memory') AND deleted_at IS NULL`,
   ).all() as { id: string; content: string; topics_json: string | null }[];
 }
 
@@ -105,9 +108,9 @@ describe('handleRetroMigrate', () => {
     expect(res.totalSkipped).toBe(0);
     expect(res.apply).toBe(false);
     // Nothing moved.
-    expect((await liveRetros('home')).length).toBe(0);
-    expect((await liveRetros('src-a')).length).toBe(2);
-    expect((await liveRetros('src-b')).length).toBe(1);
+    expect((await liveRetroOrMemoryRows('home')).length).toBe(0);
+    expect((await liveRetroOrMemoryRows('src-a')).length).toBe(2);
+    expect((await liveRetroOrMemoryRows('src-b')).length).toBe(1);
   });
 
   it('apply copies tagged retros to target and tombstones sources', async () => {
@@ -120,11 +123,11 @@ describe('handleRetroMigrate', () => {
 
     expect(res.totalMigrated).toBe(3);
 
-    const home = await liveRetros('home');
+    const home = await liveRetroOrMemoryRows('home');
     expect(home.length).toBe(3);
     // Sources are tombstoned.
-    expect((await liveRetros('src-a')).length).toBe(0);
-    expect((await liveRetros('src-b')).length).toBe(0);
+    expect((await liveRetroOrMemoryRows('src-a')).length).toBe(0);
+    expect((await liveRetroOrMemoryRows('src-b')).length).toBe(0);
 
     // Each migrated copy carries repo:<source> + migrated:<source>; the original
     // free topic survives.
@@ -147,7 +150,7 @@ describe('handleRetroMigrate', () => {
     const again = await handleRetroMigrate({ from: ['src-a'], to: 'home', apply: true });
 
     expect(again.totalMigrated).toBe(0);
-    expect((await liveRetros('home')).length).toBe(1);
+    expect((await liveRetroOrMemoryRows('home')).length).toBe(1);
   });
 
   it('skips a source retro already present in target (migrated marker idempotency)', async () => {
@@ -161,7 +164,7 @@ describe('handleRetroMigrate', () => {
     expect(res.totalSkipped).toBe(1);
     expect(res.totalMigrated).toBe(0);
     // Source NOT tombstoned (it was skipped, not migrated).
-    expect((await liveRetros('src-a')).length).toBe(1);
+    expect((await liveRetroOrMemoryRows('src-a')).length).toBe(1);
   });
 
   it('excludes the target from sources and ignores empty source lists', async () => {

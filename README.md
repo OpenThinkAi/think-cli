@@ -18,18 +18,18 @@ npm install -g @openthink/think
 
 ## The contract
 
-> **Every write is a memory, an event, or a retro, and every one of them goes through the resident daemon.** There is no other write tier.
+> **Every write is a memory or an event, and every one of them goes through the resident daemon.** There is no other write tier.
 
-Three kinds, three write commands. Reads go through the same daemon, so a write is recallable as soon as it is indexed.
+Two kinds, three write commands (`think retro` writes a memory tagged with its repo). Reads go through the same daemon, so a write is recallable as soon as it is indexed.
 
 ```bash
 # Writes
 think sync "shipped the auth fix"                     # memory — something you did
 think event "Decided to drop the Redis cache"         # event — a decision, deploy, incident, milestone
-think retro "hub tests need TEST_DATABASE_URL set"    # retro — a durable lesson, tagged with this repo
+think retro "hub tests need TEST_DATABASE_URL set"    # memory, tagged repo:<this repo> (retros are retired)
 
 # Reads
-think recall "auth token rotation"                    # semantic search across memories, events and retros
+think recall "auth token rotation"                    # semantic search across memories and events
 think tag "auth token rotation" 019a3f2c 019a41d7     # mark the recalled memories that had real value
 think untag 019a3f2c                                  # remove a memory's tags (--all clears the cortex's)
 think about "auth token rotation"                     # the memories tagged under similar searches (reads tags only)
@@ -160,7 +160,7 @@ think init --yes --recall cli              # no hook, no MCP server: agents run 
 
 There is one template. think records every file it wrote a block into, so `think update` can refresh all of them and `think doctor` can enumerate them.
 
-Retros were retired in 4.0. `think init --retro` writes nothing and says so, and `think update` removes the retro block earlier versions wrote into a repo's `CLAUDE.md` or `AGENTS.md`, leaving the text around it as it was.
+Retros were retired in 4.0. Retros already stored became ordinary memories, and recall returns them as memories; a retro a teammate on 3.x writes is stored as a memory when it is pulled. `think retro "<text>"` is kept so instructions already in repos keep working: it writes a memory, text exactly as written, tagged `repo:<context>` with the git repo it runs in (or `--context <name>`), with no length floor and no near-duplicate check. `think init --retro` writes nothing and says so, and `think update` removes the retro block earlier versions wrote into a repo's `CLAUDE.md` or `AGENTS.md`, leaving the text around it as it was.
 
 The block opens with one paragraph on recall. Every version of it says to run `think recall "<topic>"` at the start of a session and before anything significant; what it adds matches the machine:
 
@@ -437,7 +437,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think subscribe status` |  | Show auto-subscribe scheduler status |
 | `think subscribe show` |  | Show the configured proxy URL (token is redacted) |
 | `think subscribe redact-set` | `<id> [paths...]` | Set per-subscription redact selectors on the proxy (e.g. `$.user.email`) |
-| `think retro` | `<content>` | Record a durable lesson onto your home cortex, tagged by repo context |
+| `think retro` | `<content>` | Write a memory tagged with the repo you are in |
 | `think retro-migrate` |  | Fold legacy per-repo cortices into your home cortex (dry-run by default) |
 | `think event` | `<message>` | Record a notable event (milestone, deploy, decision, incident) |
 | `think curate-retros` |  | Run retro curator: dedupe, promote, and relegate retros (no deletion) |
