@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.2] — 2026-12-02
+
 ### Fixed
 
 - **`think update` checks that the install worked.** After npm finishes, it checks that the package is installed at the expected version and that the `think` command and its entry point exist. If any of that is missing, or npm itself failed, it says what is wrong, prints the command that recovers (`npm install -g @openthink/think@latest`) and exits non-zero. Before, a failed install could exit 0 and print nothing, leaving no `think` installed (#132).
