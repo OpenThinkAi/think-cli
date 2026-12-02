@@ -82,6 +82,8 @@ describe('transcript parsing (AGT-2865)', () => {
     expect(recallSearchesInCommand('think recall --kind=retro deploy\\ steps', spec)).toEqual(['deploy steps']);
     expect(recallSearchesInCommand('THINK_NO_EMBED=1 think recall -C work "a \\"b\\""', spec)).toEqual(['a "b"']);
     expect(recallSearchesInCommand('think recall "one"; think recall "two" 2>&1', spec)).toEqual(['one', 'two']);
+    // Text that starts with a dash only runs after `--`.
+    expect(recallSearchesInCommand('think recall --limit 3 -- "--engrams flag"', spec)).toEqual(['--engrams flag']);
     expect(recallSearchesInCommand('think recall --all', spec)).toEqual([]);
     expect(recallSearchesInCommand('echo think recall', spec)).toEqual([]);
   });
