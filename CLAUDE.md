@@ -1,27 +1,9 @@
-<!-- think:retro:begin (managed by `think init --retro` — do not edit between markers) -->
-# Iterative Learning
+# Prior context for this repo
 
-This repo participates in agentic iterative learning via `think retro`. Treat retros as a peer-to-future-agents channel: read what others have left for you, and leave behind what would have helped you.
-
-**Read at task start.** Before any non-trivial task in this repo, run:
+Before any non-trivial task in this repo, look for what other agents already learned about it:
 
 ```
-think brief --context think-cli
+think recall "think-cli <topic>"
 ```
 
-Use the output to inform the work — prior conventions, invariants, decisions, and gotchas other agents have already learned. (Retros are stored on your home cortex, scoped to the `think-cli` context; `think brief` alone also works when you run it inside this repo.)
-
-**Write when you notice something worth remembering.** When you discover a convention, invariant, prior decision, or gotcha another agent would benefit from knowing, run:
-
-```
-think retro "<observation>" --context think-cli
-```
-
-Loose guidance — you decide when to emit. Examples:
-
-- an undocumented convention you had to figure out
-- a missing or stale type contract that blocked work
-- a surprising invariant in the code
-- a gotcha that looks like a bug but is intentional
-- a prior decision worth not re-litigating
-<!-- think:retro:end -->
+Use the results to inform the work: prior conventions, invariants, decisions, and gotchas. When you discover one another agent would benefit from knowing, write it down with `think sync "<observation>"` (or `think event "<decision>"` for a decision).

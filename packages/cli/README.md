@@ -47,7 +47,6 @@ think recall "auth token rotation"                    # semantic search across m
 think tag "auth token rotation" 019a3f2c 019a41d7     # mark the recalled memories that had real value
 think untag 019a3f2c                                  # remove a memory's tags (--all clears the cortex's)
 think about "auth token rotation"                     # the memories tagged under similar searches (reads tags only)
-think brief --context think-cli                       # task-start brief: your context + retros for this repo
 
 # The daemon, and the two surfaces that talk to it
 think daemon status                                   # running state, pid, socket path, version
@@ -455,7 +454,6 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think retro-migrate` |  | Fold legacy per-repo cortices into your home cortex (dry-run by default) |
 | `think event` | `<message>` | Record a notable event (milestone, deploy, decision, incident) |
 | `think curate-retros` |  | Run retro curator: dedupe, promote, and relegate retros (no deletion) |
-| `think brief` | `[query]` | Task-start brief: home-cortex context + retros scoped to this repo |
 | `think daemon` |  | Manage the think resident daemon process |
 | `think daemon start` |  | Start the think daemon in the background (no-op if already running) |
 | `think daemon stop` |  | Send the shutdown RPC to the daemon and wait up to 5s for it to exit. |
