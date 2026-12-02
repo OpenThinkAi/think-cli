@@ -56,7 +56,7 @@ JSON, at most 32 KiB.
 | `llm.default` | a provider selector | Default for `cortex.llm.default`. |
 | `llm.operations.<operation>` | a provider selector | Default for `cortex.llm.operations.<operation>`. Operation names are the ones in [Choosing which model runs what](../README.md#choosing-which-model-runs-what). |
 | `llm.fallback` | `"skip"` or a provider selector | Default for `cortex.llm.fallback`. |
-| `compaction.startupBackfill` | `"own"`, `"all"` or `"off"` | Default for `compaction.startupBackfill`. |
+| `compaction.startupBackfill` | `"own"`, `"all"` or `"off"` | Default for `compaction.startupBackfill`, which no longer does anything: the daemon picks nothing up for compaction at start. Still accepted, so an existing document is not refused. |
 | `compaction.supersedes` | `"apply"`, `"hold"` or `"off"` | Default for `compaction.supersedes`: whether a compaction hides the entries it replaces. |
 | `addendum` | Markdown, at most 4,000 characters, no HTML comments | Agent guidance. Written to files only after per-machine acceptance; see [The addendum](#the-addendum). |
 

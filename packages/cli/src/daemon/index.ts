@@ -21,9 +21,9 @@
  *    process.on('exit') provides last-ditch cleanup for unexpected exits.
  *  - AGT-286: sync RPC method writes to L1 and L2.
  *
- * NOT in this ticket:
- *  - Compaction queue (AGT-299)
- *  - Push-to-remote debounce (AGT-309)
+ * The daemon picks up nothing for compaction: not at start, not on a timer
+ * (think 4.0, AGT-2853). The compaction worker only runs entries a person
+ * asks for by name (`think compaction retry` / `run`).
  */
 
 import fs from 'node:fs';
@@ -44,18 +44,12 @@ import { handleAbout } from './about-handler.js';
 import { handleDeleteBatches, handleDeleteBulk, handleDeleteRestore } from './delete-bulk-handler.js';
 import { handleRetroMigrate } from './retro-migrate-handler.js';
 import { handleStatus } from './status.js';
-import {
-  compactionQueue,
-  recoverInterruptedCompactions,
-  scanAndEnqueueUncompacted,
-} from './compaction/queue.js';
+import { compactionQueue, resetInterruptedCompactions } from './compaction/queue.js';
 import {
   handleCompactionBackfillPlan,
   handleCompactionRetry,
   handleCompactionRunOne,
 } from './compaction/handlers.js';
-import { startDesignatedCompactor, type DesignatedCompactorHandle } from './compaction/designated.js';
-import { resolveBackfillConfig, resolveSupersedesMode } from '../lib/compaction-config.js';
 import { pushDebouncer } from './push-debouncer.js';
 import { indexPendingOutboxEntries } from './outbox-index.js';
 import { migrateStrandedEngrams } from '../lib/engram-migration.js';
@@ -527,13 +521,11 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   }
 
   // ---------------------------------------------------------------------------
-  // Compaction queue startup (AGT-299)
+  // Compaction worker (AGT-299)
   //
-  // 1. Start the serial worker loop.
-  // 2. Further down, once the active cortex is known: clear stale statuses,
-  //    then scan L1 for raw kind=memory entries that still need compaction
-  //    and re-enqueue them (compaction.startupBackfill picks whose; capped
-  //    per cortex). Older entries via `think compaction backfill`.
+  // Start the serial worker loop so an entry a person asks for by name
+  // (`think compaction retry` / `run`) still runs. Nothing is enqueued
+  // automatically: no write, no start-up scan, no timer (AGT-2853).
   // ---------------------------------------------------------------------------
 
   compactionQueue.start();
@@ -576,7 +568,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   }
 
   const activeCortex = getConfig().cortex?.active;
-  let designatedCompactor: DesignatedCompactorHandle | null = null;
 
   // ---------------------------------------------------------------------------
   // Activity-seq backfill on startup (AGT-292 AC #2)
@@ -597,19 +588,18 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       const msg = backfillErr instanceof Error ? backfillErr.message : String(backfillErr);
       writeLine(`activity_seq backfill for cortex '${activeCortex}' failed (continuing without backfill): ${msg}`);
     }
-    // Clear the statuses the previous daemon left behind and re-queue what it
-    // was in the middle of (think-cli#120), then scan for the rest.
-    // A bad backfill setting is reported here, once, with what was used
-    // instead (think-cli#121); it never silently means "compact everything".
-    for (const problem of [
-      ...resolveBackfillConfig(getConfig().compaction).problems,
-      ...resolveSupersedesMode(getConfig().compaction).problems,
-    ]) {
-      writeLine(`[ERROR] config: ${problem}`);
+    // Clear the compaction statuses a previous daemon left behind
+    // (think-cli#120) so nothing reads as queued or running for good. Nothing
+    // is re-queued and nothing is scanned for: the daemon no longer picks up
+    // entries for compaction at start or on a timer (AGT-2853).
+    const reset = resetInterruptedCompactions(activeCortex);
+    const cleared = reset.running + reset.deferred + reset.queued;
+    if (cleared > 0) {
+      writeLine(
+        `startup: cleared stale compaction status on ${cleared} entries in cortex ` +
+        `'${sanitizeForLog(activeCortex)}'; nothing re-queued`,
+      );
     }
-    recoverInterruptedCompactions(compactionQueue, activeCortex);
-    scanAndEnqueueUncompacted(compactionQueue, [activeCortex]);
-    designatedCompactor = startDesignatedCompactor(compactionQueue, activeCortex);
   }
 
   // ---------------------------------------------------------------------------
@@ -719,7 +709,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     writeLine(`shutting down (reason=${reason}, inFlightRequests=${inFlight})`);
 
     // Stop background loops so they don't issue network calls during drain.
-    if (designatedCompactor !== null) designatedCompactor.stop();
     if (pullLoopHandle !== null) {
       pullLoopHandle.stop();
     }

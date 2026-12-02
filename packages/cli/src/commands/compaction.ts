@@ -420,7 +420,7 @@ could not compact because the provider failed stay eligible for the next run.`,
   });
 
 export const compactionCommand = new Command('compaction')
-  .description('Retry and backfill write-time compaction');
+  .description('Compact entries by hand: retry and backfill');
 
 compactionCommand.addCommand(retrySubcommand);
 compactionCommand.addCommand(backfillSubcommand);
