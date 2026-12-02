@@ -282,6 +282,7 @@ describe('think recall flags (AGT-319)', () => {
     // The raw JSON string should not contain recall-result tags.
     expect(written).not.toContain('<recall-result');
   });
+
   // ---------------------------------------------------------------------------
   // AGT-2839: search text, short ids and the tag line on the keyword-search path
   // ---------------------------------------------------------------------------
