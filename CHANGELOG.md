@@ -6,6 +6,9 @@
 
 - **The daemon remembers each session's searches.** A recall that carries a session id (`think recall` and the `think_recall` MCP tool pass Claude Code's) notes its exact search text and the ids of the memories it returned against that session. A new daemon request, `session_searches`, returns them, oldest first. The record is held in the daemon's memory only: nothing is written to disk, and a daemon restart (including the one `think update` does) loses it. A session's record is dropped after six idle hours, and the daemon holds at most 500 sessions of 200 searches each. The hook's own recall of the user's message is not noted.
 - **A local `tags` table in each cortex's index (think 4.0).** A tag is one row: a search text, its embedding and model, the id of one memory, when it was written, and whether it came from a live session or a backfill. A forward-only migration adds the table; an existing index upgrades in place and its memories are not changed. Tags never leave the machine: no sync path reads or writes the table, a tag write queues nothing for the cortex, and `think reindex --force` keeps the rows. Nothing writes tags yet.
+### Changed
+
+- **Internal: code shared with compaction moved out of it.** The page reader bulk delete uses and the glossary loader `think serve` uses no longer live in compaction code, so compaction can be removed without touching them. No change in behaviour.
 
 ## [3.11.1] — 2026-12-01
 

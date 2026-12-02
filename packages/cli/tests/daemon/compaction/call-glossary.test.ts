@@ -24,7 +24,7 @@ vi.mock('../../../src/lib/llm-consent.js', () => ({
 }));
 
 import { runCompaction } from '../../../src/daemon/compaction/call.js';
-import { _resetGlossaryCachesForTests } from '../../../src/lib/curation-glossary.js';
+import { _resetCompactionGlossaryCacheForTests } from '../../../src/daemon/compaction/glossary.js';
 import { getConfig, saveConfig } from '../../../src/lib/config.js';
 
 const NEW_ENTRY = { ts: '2026-11-30T10:00:00Z', content: 'Shipped the ECP export behind a flag' };
@@ -57,7 +57,7 @@ beforeEach(() => {
   process.env.THINK_ANTHROPIC_KEY = 'test-key';
   delete process.env.THINK_CURATION_GLOSSARY;
   savedConfig = getConfig();
-  _resetGlossaryCachesForTests();
+  _resetCompactionGlossaryCacheForTests();
 });
 
 afterEach(() => {
@@ -66,7 +66,7 @@ afterEach(() => {
     else process.env[k] = v;
   }
   saveConfig(savedConfig);
-  _resetGlossaryCachesForTests();
+  _resetCompactionGlossaryCacheForTests();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   vi.restoreAllMocks();
 });

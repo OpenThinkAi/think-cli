@@ -24,7 +24,8 @@ import {
 } from './prompt.js';
 import type { NewEntry, CandidateEntry } from './prompt.js';
 import { getConfig } from '../../lib/config.js';
-import { getCompactionGlossaryEntries, type GlossaryEntry } from '../../lib/curation-glossary.js';
+import type { GlossaryEntry } from '../../lib/curation-glossary.js';
+import { getCompactionGlossaryEntries } from './glossary.js';
 import { daemonLog } from '../log.js';
 
 
