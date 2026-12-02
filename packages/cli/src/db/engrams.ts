@@ -643,6 +643,32 @@ export const migrations: Migration[] = [
       db.exec('CREATE INDEX IF NOT EXISTS idx_tags_memory_id ON tags(memory_id);');
     },
   },
+  {
+    version: 25,
+    up: (db) => {
+      // AGT-2856 (think 4.0, D-1/D-28/D-37): every hide is reverted. 4.0 hides
+      // nothing, so no memory stays marked superseded and the hide proposals
+      // a compaction held for review (`compaction.supersedes = hold`) are
+      // discarded: nobody is asked to review them.
+      //
+      // Both are local index state on this machine only — never in L1, never
+      // synced — so the revert is local too: `sync_version` is left alone and
+      // nothing is queued for push. No memory row is deleted; only the two
+      // columns are cleared and the proposal rows dropped. It runs inside the
+      // migration runner's transaction, so an interrupted upgrade leaves the
+      // index exactly as it was and the next open runs it again.
+      //
+      // Hidden entries whose embeddings were cleared while hidden (the old
+      // embedding-prune Tier 1) are re-embedded by the daemon in the
+      // background (daemon/embedding-backfill.ts), not here: embedding needs
+      // the model, and a migration must stay quick and synchronous.
+      db.exec(
+        'UPDATE memories SET superseded_at = NULL, superseded_by = NULL ' +
+        'WHERE superseded_at IS NOT NULL OR superseded_by IS NOT NULL',
+      );
+      db.exec('DELETE FROM supersession_proposals');
+    },
+  },
 ];
 
 /** Returns the per-cortex SQLite connection (holds engrams, memories, and sync_cursors tables) */

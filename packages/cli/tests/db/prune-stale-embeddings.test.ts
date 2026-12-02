@@ -1,6 +1,6 @@
 /**
- * Tests for pruneStaleEmbeddings — Tier 0 (tombstoned) + Tier 1 (superseded
- * past grace) embedding reclamation.
+ * Tests for pruneStaleEmbeddings — tombstoned-row embedding reclamation. Since
+ * think 4.0 (AGT-2856) a hidden (superseded) row's embedding is never cleared.
  *
  * The function clears the local, rebuildable `embedding` BLOB (and its
  * `memories_vec` shadow row) for rows recall no longer uses, without touching
@@ -82,7 +82,7 @@ describe('pruneStaleEmbeddings', () => {
     insertRow({ id: 'live', embedding: fakeEmbedding() });
     insertRow({ id: 'dead', embedding: fakeEmbedding(), deleted_at: daysAgo(1) });
 
-    const result = pruneStaleEmbeddings(cortex, 14);
+    const result = pruneStaleEmbeddings(cortex);
 
     expect(result.prunedRows).toBe(1);
     expect(result.bytesFreed).toBe(1536);
@@ -90,16 +90,14 @@ describe('pruneStaleEmbeddings', () => {
     expect(embeddingOf('live')).not.toBeNull();
   });
 
-  it('clears embeddings on rows superseded past the grace window only', () => {
+  it('never clears the embedding of a row marked superseded, however old (AGT-2856)', () => {
     insertRow({ id: 'live', embedding: fakeEmbedding() });
     insertRow({ id: 'old-super', embedding: fakeEmbedding(), superseded_at: daysAgo(30) });
-    insertRow({ id: 'fresh-super', embedding: fakeEmbedding(), superseded_at: daysAgo(2) });
 
-    const result = pruneStaleEmbeddings(cortex, 14);
+    const result = pruneStaleEmbeddings(cortex);
 
-    expect(result.prunedRows).toBe(1);
-    expect(embeddingOf('old-super')).toBeNull();
-    expect(embeddingOf('fresh-super')).not.toBeNull(); // within 14-day grace
+    expect(result.prunedRows).toBe(0);
+    expect(embeddingOf('old-super')).not.toBeNull();
     expect(embeddingOf('live')).not.toBeNull();
   });
 
@@ -109,7 +107,7 @@ describe('pruneStaleEmbeddings', () => {
     const db = getCortexDb(cortex);
     const before = (db.prepare('SELECT sync_version FROM memories WHERE id = ?').get('dead') as { sync_version: number }).sync_version;
 
-    pruneStaleEmbeddings(cortex, 14);
+    pruneStaleEmbeddings(cortex);
 
     const after = (db.prepare('SELECT sync_version FROM memories WHERE id = ?').get('dead') as { sync_version: number }).sync_version;
     expect(after).toBe(before);
@@ -118,9 +116,9 @@ describe('pruneStaleEmbeddings', () => {
   it('refuses to clear the cortex\'s last embeddings (safety guard)', () => {
     // Every embedded row is stale → clearing all would force a full reindex.
     insertRow({ id: 'dead1', embedding: fakeEmbedding(), deleted_at: daysAgo(1) });
-    insertRow({ id: 'dead2', embedding: fakeEmbedding(), superseded_at: daysAgo(30) });
+    insertRow({ id: 'dead2', embedding: fakeEmbedding(), deleted_at: daysAgo(30) });
 
-    const result = pruneStaleEmbeddings(cortex, 14);
+    const result = pruneStaleEmbeddings(cortex);
 
     expect(result.skippedToProtectLastEmbeddings).toBe(true);
     expect(result.prunedRows).toBe(0);
@@ -132,7 +130,7 @@ describe('pruneStaleEmbeddings', () => {
     insertRow({ id: 'live1', embedding: fakeEmbedding() });
     insertRow({ id: 'live2', embedding: fakeEmbedding() });
 
-    const result = pruneStaleEmbeddings(cortex, 14);
+    const result = pruneStaleEmbeddings(cortex);
 
     expect(result.prunedRows).toBe(0);
     expect(result.bytesFreed).toBe(0);
@@ -143,7 +141,7 @@ describe('pruneStaleEmbeddings', () => {
     insertRow({ id: 'live', embedding: fakeEmbedding() });
     insertRow({ id: 'dead-noembed', embedding: null, deleted_at: daysAgo(1) });
 
-    const result = pruneStaleEmbeddings(cortex, 14);
+    const result = pruneStaleEmbeddings(cortex);
 
     expect(result.prunedRows).toBe(0);
   });

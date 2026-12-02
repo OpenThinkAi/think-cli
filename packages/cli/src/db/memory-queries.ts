@@ -207,12 +207,11 @@ export interface PruneEmbeddingsResult {
  * clearing one is a pure local-index operation. Content, FTS keyword recall, and
  * all metadata are preserved, and the row can be re-embedded later.
  *
- * Two tiers of "stale", neither of which targets a row recall still uses:
- *   - Tier 0: tombstoned rows (`deleted_at IS NOT NULL`). Recall already filters
- *     these out, so their vectors are pure dead weight.
- *   - Tier 1: rows superseded longer than `supersededGraceDays` ago. The grace
- *     window keeps a freshly-superseded row's vector around briefly in case it
- *     is still a useful recall bridge.
+ * "Stale" means tombstoned (`deleted_at IS NOT NULL`): recall already filters
+ * these out, so their vectors are pure dead weight. A live row's embedding is
+ * never cleared. (Until think 4.0 a second tier also cleared rows hidden for
+ * more than 14 days; 4.0 hides nothing, so it was removed, and the rows it had
+ * cleared are re-embedded by `embedMissingEmbeddings` — AGT-2856.)
  *
  * `sync_version` is intentionally NOT bumped — embeddings are not synced, so a
  * prune must stay invisible to the sync pipeline.
@@ -221,19 +220,15 @@ export interface PruneEmbeddingsResult {
  * current-model embedding survives the prune, the daemon's `sampleEmbeddingModel`
  * check (`embed-model-check.ts`) would read `null` ("no embeddings yet") on the
  * next boot and trigger a full reindex from L1, re-embedding everything and
- * undoing the prune. Tier 0+1 never targets live rows, so in practice survivors
+ * undoing the prune. The prune never targets live rows, so in practice survivors
  * always remain; the guard makes the invariant explicit and abort-safe.
  *
  * Does NOT VACUUM. Clearing a BLOB returns its pages to SQLite's free-list but
  * does not shrink the file on disk; the caller (the prune loop) decides when to
  * VACUUM, since VACUUM rewrites the whole DB and is comparatively expensive.
  */
-export function pruneStaleEmbeddings(
-  cortexName: string,
-  supersededGraceDays: number,
-): PruneEmbeddingsResult {
+export function pruneStaleEmbeddings(cortexName: string): PruneEmbeddingsResult {
   const db = getCortexDb(cortexName);
-  const cutoff = new Date(Date.now() - supersededGraceDays * 24 * 60 * 60 * 1000).toISOString();
 
   // Rows eligible to have their embedding cleared, with byte cost and rowid
   // (rowid is needed to drop the matching sqlite-vec shadow row).
@@ -241,11 +236,8 @@ export function pruneStaleEmbeddings(
     `SELECT rowid, length(embedding) AS bytes
        FROM memories
       WHERE embedding IS NOT NULL
-        AND (
-          deleted_at IS NOT NULL
-          OR (superseded_at IS NOT NULL AND superseded_at < ?)
-        )`
-  ).all(cutoff) as { rowid: number; bytes: number }[];
+        AND deleted_at IS NOT NULL`
+  ).all() as { rowid: number; bytes: number }[];
 
   if (stale.length === 0) {
     return { prunedRows: 0, bytesFreed: 0, skippedToProtectLastEmbeddings: false };
@@ -265,8 +257,8 @@ export function pruneStaleEmbeddings(
 
   // The sqlite-vec shadow table (`memories_vec`) never self-deletes; without
   // this cleanup a cleared row's vector would still be returned by the
-  // sqlite-vec KNN backend (it JOINs back to a row that now has embedding=NULL
-  // but deleted_at possibly NULL for the superseded case). The shadow table is
+  // sqlite-vec KNN backend (it JOINs back to a row that now has embedding=NULL).
+  // The shadow table is
   // a vec0 virtual table, so it can only be touched once the sqlite-vec
   // extension is loaded into this connection. If the table is absent (engine
   // never used) or the extension can't load on this platform, the brute-force
@@ -304,6 +296,52 @@ export function pruneStaleEmbeddings(
   }
 
   return { prunedRows: rowids.length, bytesFreed, skippedToProtectLastEmbeddings: false };
+}
+
+/** A live memory with no embedding: what `embedMissingEmbeddings` works through. */
+export interface MissingEmbeddingRow {
+  rowid: number;
+  content: string;
+}
+
+/**
+ * Live memories (not tombstoned) that have no embedding, oldest rowid first,
+ * starting after `afterRowid`. AGT-2856: entries hidden under 3.x for more
+ * than 14 days had their embeddings cleared, so vector search could not find
+ * them once the hide was reverted. Read in pages so a large index is never
+ * loaded whole.
+ */
+export function listMemoriesMissingEmbedding(
+  cortexName: string,
+  afterRowid: number,
+  limit: number,
+): MissingEmbeddingRow[] {
+  const db = getCortexDb(cortexName);
+  return db.prepare(
+    `SELECT rowid, content FROM memories
+      WHERE embedding IS NULL AND deleted_at IS NULL AND rowid > ?
+      ORDER BY rowid LIMIT ?`
+  ).all(afterRowid, limit) as unknown as MissingEmbeddingRow[];
+}
+
+/**
+ * Store an embedding on a live memory that still has none. Returns true when
+ * the row was written. A row that gained an embedding meanwhile (a reindex)
+ * or was deleted meanwhile is left alone, so the write is safe to repeat.
+ * `sync_version` is not bumped: embeddings are local and never synced.
+ */
+export function setMissingEmbedding(
+  cortexName: string,
+  rowid: number,
+  embedding: Uint8Array,
+  embeddingModel: string,
+): boolean {
+  const db = getCortexDb(cortexName);
+  const res = db.prepare(
+    `UPDATE memories SET embedding = ?, embedding_model = ?
+      WHERE rowid = ? AND embedding IS NULL AND deleted_at IS NULL`
+  ).run(embedding, embeddingModel, rowid);
+  return Number(res.changes) > 0;
 }
 
 export function getSyncCursor(cortexName: string, backend: string, direction: string): string | null {

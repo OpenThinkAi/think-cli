@@ -65,6 +65,7 @@ import { startProxySubscribe } from './proxy-subscribe.js';
 import { startPullLoop, notifyCliCall } from './pull-loop.js';
 import { startCurationLoop } from './curation-loop.js';
 import { startEmbeddingPruneLoop } from './embedding-prune-loop.js';
+import { startEmbeddingBackfill } from './embedding-backfill.js';
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -638,12 +639,23 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   // starts. Failures are logged but do not crash the daemon.
   // ---------------------------------------------------------------------------
 
-  if (activeCortex) {
-    runEmbedModelChecks([activeCortex], writeLine).catch((err: unknown) => {
+  const embedModelChecks: Promise<unknown> = activeCortex
+    ? runEmbedModelChecks([activeCortex], writeLine).catch((err: unknown) => {
       const msg = (err instanceof Error ? err.message : String(err)).replace(/[\r\n]/g, ' ');
       writeLine(`embed-model-check: unexpected error: ${msg}`);
-    });
-  }
+    })
+    : Promise.resolve();
+
+  // ---------------------------------------------------------------------------
+  // Embedding backfill — AGT-2856 (think 4.0)
+  //
+  // Upgrading reverts every hide (migration v25), and entries hidden for more
+  // than 14 days under 3.x had their embeddings cleared. Embed every live
+  // memory with no embedding, in the background, once the model check above
+  // has finished. Interruptible: stopped on shutdown, resumed next start.
+  // ---------------------------------------------------------------------------
+
+  const embeddingBackfillHandle = startEmbeddingBackfill(embedModelChecks, activeCortex ?? null);
 
   // ---------------------------------------------------------------------------
   // Pull loop — active/idle git-fetch polling per cortex (AGT-310)
@@ -688,8 +700,8 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   // ---------------------------------------------------------------------------
   // Embedding prune loop — automatic disk/RAM reclamation per cortex.
   //
-  // Clears stale, locally-rebuildable embedding BLOBs (tombstoned rows + rows
-  // superseded past a grace window) and VACUUMs reclaimed space, on a
+  // Clears stale, locally-rebuildable embedding BLOBs (tombstoned rows) and
+  // VACUUMs reclaimed space, on a
   // configurable cadence (cortex.pruneIntervalHours; 0 disables). Fires shortly
   // after boot so pruning "just happens" after a `think update`. Self-guards
   // against errors and never crashes the daemon.
@@ -737,6 +749,8 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     curationLoopHandle.stop();
     // Stop the scheduled embedding-prune loop (no-op if disabled).
     embeddingPruneLoopHandle.stop();
+    // Stop the background embedding backfill at its next row.
+    embeddingBackfillHandle.stop();
     // Stop proxy-subscribe WS client (no-op if proxy not configured).
     proxySubscribeHandle.stop();
 
