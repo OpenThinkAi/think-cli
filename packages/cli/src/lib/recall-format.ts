@@ -260,7 +260,7 @@ export function escapeRecallDelimiters(content: string): string {
  * HTML-escape a string for use in an XML attribute value (double-quoted).
  * Escapes `"` → `&quot;` and `<` → `&lt;`.
  */
-function escapeAttr(value: string): string {
+export function escapeAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 

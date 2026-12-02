@@ -17,15 +17,11 @@
  */
 
 import type { AboutMemory } from '../daemon/about-handler.js';
-import { escapeRecallDelimiters, quoteSearchText, truncateUnicode } from './recall-format.js';
+import { escapeAttr, escapeRecallDelimiters, quoteSearchText, truncateUnicode } from './recall-format.js';
 import { stripControls } from './sanitize.js';
 
 /** Most characters of one memory's text that are shown. */
 export const ABOUT_CONTENT_MAX_CHARS = 2_000;
-
-function escapeAttr(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-}
 
 /** Cortex names and kinds can come from a peer; keep them on one line inside their brackets. */
 function label(text: string): string {

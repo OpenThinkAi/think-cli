@@ -24,7 +24,6 @@ import {
   handleAbout,
   DEFAULT_ABOUT_LIMIT,
   DEFAULT_ABOUT_THRESHOLD,
-  MAX_ABOUT_LIMIT,
   type AboutMemory,
 } from '../../src/daemon/about-handler.js';
 import { formatAboutResponse, ABOUT_CONTENT_MAX_CHARS } from '../../src/lib/about-format.js';
@@ -32,7 +31,7 @@ import { aboutCommand, daemonErrorLines } from '../../src/commands/about.js';
 import { configCommand } from '../../src/commands/config-cmd.js';
 import { DaemonUnavailableError } from '../../src/lib/daemon-client.js';
 import * as daemonClient from '../../src/lib/daemon-client.js';
-import { getConfigDir, saveConfig, type Config } from '../../src/lib/config.js';
+import { getConfigDir, saveConfig, MAX_ABOUT_LIMIT, type Config } from '../../src/lib/config.js';
 import { buildProgram } from '../../src/program.js';
 import * as embedModule from '../../src/lib/embed.js';
 import * as gitModule from '../../src/lib/git.js';

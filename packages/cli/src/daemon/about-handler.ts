@@ -52,8 +52,6 @@ import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { getIndexDbPath } from '../lib/paths.js';
 import { accessibleCortexNames, deriveProvenance, deriveTrustTier } from './recall.js';
 
-export { MAX_ABOUT_LIMIT };
-
 /** Most memories returned when neither the call nor config says (D-38). */
 export const DEFAULT_ABOUT_LIMIT = 5;
 
