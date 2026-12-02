@@ -2,8 +2,8 @@
  * `think retro "<content>"` — AGT-294
  *
  * Routes through the daemon sync RPC with kind="retro". Text is never
- * rewritten (no compaction); supersession check runs asynchronously on
- * the daemon side (AGT-305, out of scope here). When the daemon is
+ * rewritten and no model is called: a retro is never marked superseded or
+ * deleted as a duplicate after it is written (think 4.0). When the daemon is
  * unreachable the retro is written to the cortex's L1 outbox instead and
  * indexed on the next daemon start (AGT-1298).
  *
@@ -93,7 +93,7 @@ Storage model (see docs/retro-locality.md):
   Outside a git repo, the retro is stored untagged (a global lesson).
 
   Retros have no TTL and are never purged. Text is preserved exactly as written.
-  Supersession check runs asynchronously on the daemon side.
+  No model is called when a retro is written.
 
 Cortex vs context (v3):
   '-C <name>' / '--cortex <name>' now selects the HOME cortex to STORE on

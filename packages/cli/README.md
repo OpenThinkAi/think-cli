@@ -212,7 +212,7 @@ With no configuration, everything runs on Anthropic.
     "claude":   { "kind": "anthropic" }
   },
   "default": "claude",
-  "operations": { "supersession": "qwen", "retro-dedupe": "qwen", "summary": "deepseek" },
+  "operations": { "long-term": "qwen", "retro-dedupe": "qwen", "summary": "deepseek" },
   "fallback": "claude"
 }
 ```
@@ -220,7 +220,7 @@ With no configuration, everything runs on Anthropic.
 An `anthropic` provider's `model` is the model every operation routed to it calls,
 whether it is routed there by name, by `default` or as the `fallback`. Leave `model`
 out and each operation uses its own built-in model: `claude-haiku-4-5` for
-`supersession`, `retro-dedupe`, `summary` and `dashboard`,
+`retro-dedupe`, `summary` and `dashboard`,
 `claude-sonnet-4-6` for `terminal-event` and `long-term`. `think doctor` prints the
 model each operation will call. Any model id works, including one released after your
 think: there is no list of supported models. Every model starts on the same request, and think
@@ -228,11 +228,12 @@ drops an optional setting a model refuses and tries again; `think doctor` shows 
 each model ended up on. The dashboard's ask box is the exception: it does not
 go through a provider and uses `dashboard.ask.model`, or `claude-haiku-4-5`.
 
-Operations you can assign: `supersession`, `terminal-event`,
-`retro-dedupe`, `summary`, `dashboard`, `long-term`. Anything unassigned uses
-`default`. The names `curation`, `event-detection` and `episode` are still
-accepted so an older config doesn't error, but they route nothing — the work
-behind them was removed in 3.0. `compaction` is the same since 4.0.
+Operations you can assign: `terminal-event`, `retro-dedupe`, `summary`,
+`dashboard`, `long-term`. Anything unassigned uses `default`. The names
+`curation`, `event-detection` and `episode` are still accepted so an older
+config doesn't error, but they route nothing — the work behind them was
+removed in 3.0. `compaction` and `supersession` are the same since 4.0:
+writing a memory, an event or a retro calls no model.
 
 **Moving everything to one model** is just `default` — you don't have to
 enumerate operations at all:
@@ -252,7 +253,7 @@ enumerate operations at all:
 With no `fallback` and a loopback endpoint, think stops contacting Anthropic
 entirely (bar the dashboard's `ask`) and needs no LLM consent, because nothing
 leaves the machine. Read the structured-output note below before doing this —
-two operations are pickier than the rest.
+some operations are pickier than the rest.
 
 The `model` must match the id your server was launched with. `mlx_lm.server`
 loads whatever id a request names, so a mismatch silently unloads the running
@@ -292,11 +293,10 @@ the fallback cannot take the task either, the work is left pending rather than
 retried elsewhere.
 
 **Structured output — check this before routing everything.** Operations fall
-into three tiers:
+into two tiers:
 
 | Tier | Operations | Behaviour |
 | --- | --- | --- |
-| Strict | `supersession` | Demand server-side enforcement. Forced `tool_use` on Anthropic, `response_format: json_schema` elsewhere. |
 | Schema-assisted | `terminal-event`, `retro-dedupe` | Advisory on Anthropic (prompts are tuned to emit JSON unaided), enforced elsewhere. |
 | Prose | `summary`, `dashboard`, `long-term` | No schema; output is prose or parsed leniently. |
 
@@ -305,10 +305,9 @@ Not every OpenAI-compatible server implements `response_format`. Notably
 returns whatever the model felt like. LM Studio and vLLM do honour it.
 
 On a server that ignores it, only the prompt holds the shape. For the prose tier
-that is fine. For the strict tier it is not: `supersession` retries once then
-fails. That failure is loud and skip-safe — it writes no corrupted memories —
-but the operation will not do useful work. Either keep it on a provider that
-enforces schemas, or verify yours does:
+that is fine. For the schema-assisted tier, expect parse failures from a small
+model. Either keep those operations on a provider that enforces schemas, or
+verify yours does:
 
 ```bash
 curl -s $ENDPOINT/chat/completions -H 'content-type: application/json' -d '{
@@ -320,7 +319,7 @@ curl -s $ENDPOINT/chat/completions -H 'content-type: application/json' -d '{
     "additionalProperties":false}}}}'
 ```
 
-JSON back means the strict tier is safe there. Prose back means it isn't.
+JSON back means the server enforces schemas. Prose back means it doesn't.
 
 ## Data
 
