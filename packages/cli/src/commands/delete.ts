@@ -257,8 +257,8 @@ export const deleteCommand = new Command('delete')
   .option('--batches', 'List the bulk deletes known on this machine')
   .addHelpText('after', `
 Bulk deletes:
-  --author, --since, --until and --source select live memories (never retros
-  or events) and can be combined with each other and with --match. The run
+  --author, --since, --until and --source select live memories (never events)
+  and can be combined with each other and with --match. The run
   shows what it selected, then asks before hiding anything; --yes skips the
   question and --dry-run stops after the preview. One run hides at most
   ${BULK_DELETE_MAX} entries and is written to the cortex as one batch.
