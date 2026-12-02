@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory, tombstoneMemory } from '../../src/db/memory-queries.js';
 import { handleTag, type TagResult } from '../../src/daemon/tag-handler.js';
-import { formatTagResult, daemonErrorLines, tagCommand } from '../../src/commands/tag.js';
+import { formatTagResult, daemonErrorLines, oldDaemonBackfillLines, tagCommand } from '../../src/commands/tag.js';
 import { DaemonUnavailableError } from '../../src/lib/daemon-client.js';
 import { buildProgram } from '../../src/program.js';
 import * as embedModule from '../../src/lib/embed.js';
@@ -277,6 +277,22 @@ describe('think tag — daemon endpoint (AGT-2843)', () => {
     expect(out.join('\n')).toContain('time updated');
     expect(out.join('\n')).toContain('de → def');
     expect(out[1]).not.toContain('→');
+  });
+
+  it('an older daemon that wrote live tags for a backfill: names the tags it added and how to remove them', () => {
+    const lines = oldDaemonBackfillLines("it's here", [
+      { cortex: A, id: 'abc', given: 'abc', updated: false },
+      { cortex: B, id: 'abc', given: 'abc', updated: false },
+      { cortex: A, id: 'def', given: 'def', updated: true }, // was live before this call
+    ]);
+    expect(lines.join('\n')).toContain('wrote live tags');
+    expect(lines).toContain(`  think untag abc --search "it's here"`);
+    expect(lines.join('\n')).not.toContain('def');
+    expect(lines.at(-1)).toContain('think daemon stop');
+
+    const none = oldDaemonBackfillLines('q', [{ cortex: A, id: 'def', given: 'def', updated: true }]);
+    expect(none.join('\n')).toContain('added no tags');
+    expect(none.join('\n')).not.toContain('think untag');
   });
 
   it('explains daemon failures without a doubled prefix', () => {

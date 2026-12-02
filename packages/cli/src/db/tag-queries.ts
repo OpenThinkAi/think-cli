@@ -64,7 +64,7 @@ export interface UpsertedTags {
  */
 export function upsertTags(cortexName: string, tags: NewTag[]): UpsertedTags {
   const db = getCortexDb(cortexName);
-  const updateAny = db.prepare(
+  const updateToLive = db.prepare(
     `UPDATE tags SET created_at = ?, embedding = ?, embedding_model = ?, source = 'live'
      WHERE memory_id = ? AND query = ?`,
   );
@@ -86,7 +86,7 @@ export function upsertTags(cortexName: string, tags: NewTag[]): UpsertedTags {
         kept.push(tag.memoryId);
         continue;
       }
-      const update = tag.source === 'backfill' ? updateBackfill : updateAny;
+      const update = tag.source === 'backfill' ? updateBackfill : updateToLive;
       const changed = Number(update.run(at, bytes, tag.embeddingModel, tag.memoryId, tag.query).changes);
       if (changed > 0) {
         updated.push(tag.memoryId);
