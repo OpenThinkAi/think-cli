@@ -35,7 +35,7 @@ export interface FormatOptions {
   /**
    * AGT-2839: when true, each entry line carries the entry's short id right
    * after the date (`YYYY-MM-DD  <short id>  [kind]  …`) so a reader can name
-   * the memory to `think tag`. `think recall` sets this; `think brief` does not.
+   * the memory to `think tag`. `think recall` sets this; callers that format without ids leave it off.
    */
   showIds?: boolean;
   /**
@@ -371,7 +371,7 @@ export function wrapForAgent(
     ];
     // Find the next occurrence of this entry's prefix starting at searchFrom.
     // Order: id-bearing single, id-bearing multi, then the plain forms
-    // (`think brief` and older callers format without ids).
+    // (callers that format without ids).
     const candidates = [...prefixesFor(`${day}  ${sids.get(entry.id)}`), ...prefixesFor(day)];
     let idx = -1;
     let prefix = '';

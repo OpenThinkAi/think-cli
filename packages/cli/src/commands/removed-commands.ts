@@ -88,3 +88,10 @@ export const expandCommand = removedCommand(
   'expand',
   'think expand was removed in 4.0; it only showed compaction links, and compaction is gone (use `think recall` to read a memory)',
 );
+
+// think 4.0 (AGT-2863): `think brief` mainly surfaced a repo's retros at task
+// start; retros are ordinary memories now, so recall does that job.
+export const briefCommand = removedCommand(
+  'brief',
+  'think brief was removed in 4.0; run `think recall "<repo> <topic>"` (or `think about "<topic>"`) instead',
+);

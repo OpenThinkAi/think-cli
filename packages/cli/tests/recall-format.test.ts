@@ -702,7 +702,7 @@ describe('formatRecallResponse (AGT-2839)', () => {
     }
   });
 
-  it('formatRecallOutput without showIds keeps its old line shape (think brief)', () => {
+  it('formatRecallOutput without showIds keeps its old line shape', () => {
     const out = formatRecallOutput(entries, cortexSet(entries));
     expect(out).toContain('2026-05-01  [memory]  first memory');
     expect(out).not.toContain('0193a1b2');
