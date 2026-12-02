@@ -1,6 +1,6 @@
 # Team settings
 
-A cortex can carry one small settings document. Each machine that chooses to trust it takes the document's values as defaults: which of the machine's own LLM providers runs which operation, the startup-backfill mode, a minimum think version, and an optional addendum of agent guidance. It replaces a per-machine wrapper script that everyone has to re-run when the team changes its mind.
+A cortex can carry one small settings document. Each machine that chooses to trust it takes the document's values as defaults: which of the machine's own LLM providers runs which operation, a minimum think version, and an optional addendum of agent guidance. It replaces a per-machine wrapper script that everyone has to re-run when the team changes its mind.
 
 Nothing in the document is applied on a machine until that machine's user runs `think team trust`.
 
@@ -62,7 +62,7 @@ A **provider selector** is `{ "kind": "openai" | "anthropic", "model": "<model i
 ### What the document cannot carry
 
 - A key that is not in the table is ignored and reported by `think team validate`, `think team show` and `think doctor`.
-- A key think 4.0 retired is ignored and listed as retired, never refused, so a document written for 3.x still applies: the whole `compaction` block (`compaction.startupBackfill`, `compaction.supersedes` and any other key in it, whatever its value) and `llm.operations.compaction` / `llm.operations.supersession`. `think team show`, `think team apply` (and `think update`, daemon start) and `think doctor` list them.
+- A key think 4.0 retired is ignored and listed as retired, never refused, so a document written for 3.x still applies: the whole `compaction` block (`compaction.startupBackfill`, `compaction.supersedes` and any other key in it, whatever its value) and `llm.operations.compaction`, `llm.operations.supersession` and `llm.operations.retro-dedupe`. `think team show`, `think team apply` (and `think update`, daemon start) and `think doctor` list them.
 - A key that names a credential, an endpoint, a command, a path or consent (`endpoint`, `baseUrl`, `apiKey`, `apiKeyEnv`, `headers`, `command`, `path`, `providers`, `llmConsent`, `offMachine` and similar), anywhere in the document, refuses the whole document.
 - One invalid value refuses the whole document.
 
@@ -121,7 +121,7 @@ Removing it restores the file to what it was before.
 
 `think team publish` on a git-backed cortex commits the file on top of the remote tip and pushes it, without touching the local branch, index or working tree.
 
-The document is outside the memory stream: it is not an entry, is not recalled, compacted or superseded, and does not appear in `think list`.
+The document is outside the memory stream: it is not an entry, is not recalled, cannot be tagged, and does not appear in `think list`.
 
 ## A document this machine has not trusted
 
