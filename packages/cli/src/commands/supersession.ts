@@ -153,7 +153,7 @@ function listProposals(db: ReturnType<typeof getCortexDb>, safeCortex: string, l
 const listSubcommand = new Command('list')
   .description('List superseded (hidden) entries in the active cortex, most recent first')
   .option('--limit <n>', 'Maximum entries to show', '20')
-  .option('--proposed', 'List supersessions a backfill proposed but did not apply')
+  .option('--proposed', 'List leftover proposed supersessions (nothing creates new ones since think 4.0)')
   .action(function (this: Command, opts: { limit: string; proposed?: boolean }) {
     const cortex = resolveCortex(this);
     if (!cortex) {
