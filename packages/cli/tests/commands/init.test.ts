@@ -154,8 +154,8 @@ describe('think init — scoped marker block', () => {
     expect(content.startsWith(before)).toBe(true);
     expect(content.endsWith(after)).toBe(true);
     expect(content).not.toContain('stale body');
-    // AGT-1300: WORKLOG_BLOCK collapsed onto the single (formerly "v3")
-    // shape — hook/MCP recall note plus the three write verbs.
+    // AGT-1300: WORKLOG_BLOCK collapsed onto a single shape; since think 4.0
+    // (AGT-2851) the recall paragraph, the tag paragraph and the write verbs.
     expect(content).toContain('Writing:');
   });
 
@@ -757,8 +757,14 @@ describe('think init — forbidden vocabulary is absent everywhere (AGT-1300)', 
   it('the interactive disclosure copy contains none of the forbidden strings', () => {
     const allLines = [...DISCLOSURE_YELLOW_LINES, ...DISCLOSURE_DIM_LINES].join('\n');
     for (const s of FORBIDDEN_STRINGS) expect(allLines).not.toContain(s);
-    // And it should still name the actual data flow.
-    expect(allLines).toContain('THINK_LLM_CONSENT');
+    // It names the same data flow as the block's privacy paragraph
+    // (AGT-2851): local writes, tags stay on the machine, no compaction.
+    expect(allLines).toContain('nothing is sent anywhere at write time');
+    expect(allLines).toContain('tags never leave it');
+    expect(allLines.toLowerCase()).not.toContain('compaction');
+    expect(allLines).not.toContain('THINK_LLM_CONSENT');
+    expect(allLines).toContain('`think recall`');
+    expect(allLines).toContain('`think tag`');
   });
 });
 

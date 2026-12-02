@@ -7,7 +7,7 @@
  * three ways, and the one path that works there (`think recall` in a shell)
  * is the one the paragraph waved off. The paragraph now comes in four
  * variants, chosen by the rules below. Since think 4.0 every variant carries
- * with the same instruction to run `think recall` at the start of a session
+ * the same instruction to run `think recall` at the start of a session
  * and before anything significant; they differ in what they add about the
  * hook and the MCP tool. The variant is chosen by:
  *

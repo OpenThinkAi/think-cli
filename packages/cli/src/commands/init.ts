@@ -105,17 +105,18 @@ export function buildBlock(minimal: boolean, recall: RecallVariant): string {
 // through readline end-to-end.
 export const DISCLOSURE_YELLOW_LINES: readonly string[] = [
   'Heads up: this writes a CLAUDE.md block instructing Claude Code to run `think recall` before significant work, `think tag` on recalled memories that had real value, and `think sync`/`think event` on shipped outcomes and decisions.',
-  'Entries write to your local cortex only. Compaction later runs through the configured LLM provider.',
-  'An off-machine provider needs `THINK_LLM_CONSENT=1` (or `cortex.llmConsent`) before anything is sent.',
+  'Entries write to your local cortex only; nothing is sent anywhere at write time.',
+  '`think recall` and `think tag` run on this machine, and tags never leave it.',
 ];
 
 export const DISCLOSURE_DIM_LINES: readonly string[] = [
-  'This template (the non-minimal default) logs shipped outcomes + decisions, no conversational deliberation.',
+  'This template (the non-minimal default) has agents recall before significant work, tag the few memories that had real value, and log shipped outcomes + decisions, no conversational deliberation.',
   'To skip this prompt: `think init --yes` (this template) or `think init --minimal` (more conservative).',
 ];
 
-// Pre-write disclosure of the write → compaction/supersession → LLM provider
-// data flow for interactive sessions. Returns true if the user confirms;
+// Pre-write disclosure of what the block asks agents to do and what stays on
+// the machine (the same claims as the block's privacy paragraph), for
+// interactive sessions. Returns true if the user confirms;
 // false to abort. `--yes` and `--minimal` skip this entirely (non-interactive
 // bypass). Non-interactive sessions without a bypass flag refuse with
 // an actionable error before printing any disclosure text.
