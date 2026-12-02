@@ -41,20 +41,35 @@ export interface FormatOptions {
 }
 
 // AGT-2839: minimum length of a displayed short id. Ids are 36-character
-// UUIDs; `think tag` accepts a shortened id when it matches one memory.
+// UUIDs; `think tag` (a separate 4.0 change) takes a shortened id.
 const SHORT_ID_MIN = 8;
+// A short id never grows past a full UUID.
+const SHORT_ID_MAX = 36;
+// The short id is printed OUTSIDE the <recall-result> envelope, in the part of
+// the line that is think's own text, while an id can come from a peer cortex.
+// Only ids made of UUID characters are shown; anything else prints this
+// placeholder (the full id still reaches agents, attribute-escaped, inside
+// the envelope).
+const SAFE_ID = /^[0-9A-Za-z-]+$/;
+const UNSAFE_ID_PLACEHOLDER = '?';
 
 /**
  * Short id for every entry: the id's first eight characters, lengthened
- * (git-style) until no other entry in the same result set shares the prefix.
- * Entries that share a full id (the same memory) share a short id.
+ * (git-style, up to 36) until no other entry in the same result set shares
+ * the prefix. Entries that share a full id (the same memory) share a short
+ * id. An id with characters outside `[0-9A-Za-z-]` gets `?`.
  */
 export function shortIds(entries: RecallEntry[]): Map<string, string> {
   const ids = [...new Set(entries.map(e => e.id))];
   const out = new Map<string, string>();
   for (const id of ids) {
-    let len = Math.min(SHORT_ID_MIN, id.length);
-    while (len < id.length && ids.some(other => other !== id && other.startsWith(id.slice(0, len)))) {
+    if (!SAFE_ID.test(id)) {
+      out.set(id, UNSAFE_ID_PLACEHOLDER);
+      continue;
+    }
+    const max = Math.min(SHORT_ID_MAX, id.length);
+    let len = Math.min(SHORT_ID_MIN, max);
+    while (len < max && ids.some(other => other !== id && other.startsWith(id.slice(0, len)))) {
       len++;
     }
     out.set(id, id.slice(0, len));
@@ -406,7 +421,7 @@ export function quoteSearchText(text: string): string {
 }
 
 /** First line of every recall response: the search text it answers. */
-export function formatSearchLine(query: string): string {
+function formatSearchLine(query: string): string {
   return `search: ${quoteSearchText(query)}`;
 }
 
@@ -416,7 +431,7 @@ export function formatSearchLine(query: string): string {
  * choose — only the memories that had real value get tagged, not every one
  * recall returned.
  */
-export function formatTagLine(query: string): string {
+function formatTagLine(query: string): string {
   return `tag the memories that had real value: think tag ${quoteSearchText(query)} <id>...`;
 }
 
