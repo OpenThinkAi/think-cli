@@ -26,7 +26,7 @@
 import fs from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { getCortexDb } from '../db/engrams.js';
-import { pageSource } from '../lib/compaction-scan.js';
+import { pageSource } from '../lib/cortex-pages.js';
 import { getConfig, getPeerId } from '../lib/config.js';
 import {
   applyDeleteOpNoTx,

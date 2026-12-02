@@ -7,10 +7,9 @@
  *
  *   - `think serve` terminal-event curation (`THINK_CURATION_GLOSSARY`).
  *     Read once at boot; a set-but-unreadable path stops the proxy at boot.
- *   - write-time compaction in the daemon (`compaction.glossaryPath` in
- *     config, else `THINK_CURATION_GLOSSARY`). Re-read when the file's mtime
- *     or size changes; an unreadable file logs one warning and compaction
- *     continues without it.
+ *   - write-time compaction in the daemon, whose own loader
+ *     (`daemon/compaction/glossary.ts`) reads the file with `loadGlossaryFile`.
+ *     This module calls nothing in compaction.
  *
  * Only the entries whose TERM appears in the text being curated are sent
  * (whole-word, case-sensitive), so the prompt does not grow with the file.
@@ -137,7 +136,8 @@ export function loadGlossaryFile(filePath: string): ParsedGlossary {
   return parseGlossary(text);
 }
 
-function describeFsError(err: unknown): string {
+/** Short reason for a failed read of the glossary file. */
+export function describeFsError(err: unknown): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') return 'no such file';
   if (code === 'EACCES' || code === 'EPERM') return 'permission denied';
@@ -222,84 +222,7 @@ export function getServeGlossaryEntries(env: NodeJS.ProcessEnv = process.env): G
   return loadServeGlossary(env)?.entries ?? [];
 }
 
-// ---------------------------------------------------------------------------
-// Daemon compaction: compaction.glossaryPath, else THINK_CURATION_GLOSSARY
-// ---------------------------------------------------------------------------
-
-interface CompactionGlossaryCache {
-  path: string;
-  mtimeMs: number;
-  size: number;
-  entries: GlossaryEntry[];
-}
-
-let compactionCache: CompactionGlossaryCache | null = null;
-let lastCompactionWarning: string | null = null;
-
-/**
- * Glossary entries for write-time compaction. `configPath` is
- * `compaction.glossaryPath`; when it is absent, `THINK_CURATION_GLOSSARY`
- * is used. The file is re-read when its mtime or size changes.
- *
- * Never throws: an unreadable or oversized file calls `warn` once (per
- * distinct problem) and returns `[]`, because the daemon runs unattended
- * and compaction must keep working. Skipped lines are reported through
- * `warn` once per load.
- */
-export function getCompactionGlossaryEntries(
-  configPath: string | undefined,
-  warn: (msg: string) => void,
-  env: NodeJS.ProcessEnv = process.env,
-): GlossaryEntry[] {
-  const fromConfig = typeof configPath === 'string' && configPath.trim() !== '';
-  const raw = fromConfig ? configPath : env[ENV_CURATION_GLOSSARY];
-  if (raw === undefined || raw.trim() === '') {
-    compactionCache = null;
-    return [];
-  }
-  const filePath = raw.trim();
-  const source = fromConfig ? 'compaction.glossaryPath' : ENV_CURATION_GLOSSARY;
-
-  const fail = (message: string): GlossaryEntry[] => {
-    compactionCache = null;
-    const text = `${source}: ${message}; compacting without a glossary`;
-    if (text !== lastCompactionWarning) {
-      lastCompactionWarning = text;
-      warn(text);
-    }
-    return [];
-  };
-
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(filePath);
-  } catch (err) {
-    return fail(`cannot read ${filePath}: ${describeFsError(err)}`);
-  }
-  if (
-    compactionCache &&
-    compactionCache.path === filePath &&
-    compactionCache.mtimeMs === stat.mtimeMs &&
-    compactionCache.size === stat.size
-  ) {
-    return compactionCache.entries;
-  }
-
-  let glossary: ParsedGlossary;
-  try {
-    glossary = loadGlossaryFile(filePath);
-  } catch (err) {
-    return fail(err instanceof Error ? err.message : String(err));
-  }
-  lastCompactionWarning = null;
-  if (glossary.skipped.length > 0) warn(`${source}: ${describeSkippedLines(glossary.skipped)}`);
-  compactionCache = { path: filePath, mtimeMs: stat.mtimeMs, size: stat.size, entries: glossary.entries };
-  return glossary.entries;
-}
-
-/** @internal Reset the module caches between tests. */
+/** @internal Reset the module cache between tests. */
 export function _resetGlossaryCachesForTests(): void {
   serveCache = null;
-  compactionCache = null;
-  lastCompactionWarning = null;
 }
