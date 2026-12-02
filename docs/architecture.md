@@ -182,13 +182,13 @@ That is all a write does: nothing is queued for compaction and no model is calle
 5. Daemon writes a NEW entry to L1: `kind=memory, compacted_from=[raw_id], supersedes=[ids], topics=[...]`, content is the compacted line
 6. L2 updated; superseded entries marked, unless `compaction.supersedes` says otherwise: `hold` records each one in the local `supersession_proposals` table and `off` drops them, and in both the L1 line is written with an empty `supersedes`
 
-Default recall surfaces compacted entries; raw entries surface when no compaction exists for them or via `--full`.
+Recall returns compacted entries and the raw entries they fold, side by side: since think 4.0 it hides nothing.
 
-**What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two things recall uses to hide entries are local L2 state on the peer that compacted: `compaction_links` (hides the raw entry behind its compaction) and `superseded_at` / `superseded_by` (hides the entries the compaction replaced). No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones. The one place a peer does read a pulled `compacted_from` is the backfill scan, which will not compact a raw entry that some peer's compaction already covers.
+**What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two marks a compaction leaves are local L2 state on the peer that compacted: `compaction_links` (which raw entries a compaction folds, reported by recall as `compacted_from`) and `superseded_at` / `superseded_by` (which entries the compaction replaced, reported as `superseded_by`). Recall reports both and filters on neither. No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones. The one place a peer does read a pulled `compacted_from` is the backfill scan, which will not compact a raw entry that some peer's compaction already covers.
 
 **Backfill.** The daemon never picks up uncompacted entries by itself: not at start and not on a timer (`compaction.startupBackfill`, `startupBackfillCap`, `designated` and `designatedIntervalMinutes` no longer do anything). At start it only clears compaction statuses a stopped daemon left behind (`queued`, `running`, `deferred`) and re-queues none of them. Uncompacted entries are compacted only by hand with `think compaction backfill` (through `lib/compaction-scan.ts`), oldest first, with filters, a limit, a dry run that estimates tokens, and `--no-apply-supersedes`, which records proposed supersessions in the local `supersession_proposals` table instead of applying them.
 
-An entry can only supersede entries with an earlier timestamp; backfill compares an old entry against the whole index, so the rule keeps it from hiding newer entries.
+An entry can only supersede entries with an earlier timestamp; backfill compares an old entry against the whole index, so the rule keeps it from marking newer entries superseded.
 
 ## Write path (kind=retro and kind=event)
 
@@ -209,7 +209,7 @@ Recall is pure vector math + retrieval + structured rendering. **No LLM at read 
 1. Daemon embeds the query (~30ms via resident model)
 2. Federate across accessible cortexes (parallel SQL queries per cortex L2 file)
 3. Per cortex: cosine similarity search ranked by `cosine x recency_weight`
-4. Filter: prefer compacted over raw, drop superseded, drop deleted
+4. Filter: drop deleted. Superseded entries and raw entries folded into a compaction are returned like any other (think 4.0)
 5. Merge results across cortexes, re-rank, truncate to `--limit`
 6. Render to CLI
 

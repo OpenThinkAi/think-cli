@@ -525,9 +525,9 @@ export interface RecallEntry {
    */
   supersedes: string[];
   /**
-   * Id of the entry that superseded this one, when it has been superseded and
-   * the caller opted in via `--include-superseded`/`--full` (issue #87 —
-   * a hidden entry must be distinguishable from an absent one). Null for live
+   * Id of the entry that superseded this one, when it has been superseded
+   * (think 4.0 returns superseded entries like any other; issue #87 marks
+   * them so a reader can tell a replaced entry from a current one). Null for live
    * entries and on schemas that pre-date migration 14.
    *
    * Optional so the addition stays non-breaking for consumers that construct
@@ -757,18 +757,6 @@ interface ParsedRecallParams {
    */
   contextBoost: number;
   /**
-   * When true, skip BOTH the superseded_at and compaction_links filters —
-   * return every entry regardless of supersession or compaction state.
-   * Set by the `--full` CLI flag (AGT-305).
-   */
-  full: boolean;
-  /**
-   * When true, skip ONLY the superseded_at filter but still apply the
-   * compaction_links filter for kind=memory entries.
-   * Set by the `--include-superseded` CLI flag (AGT-305).
-   */
-  includeSuperseded: boolean;
-  /**
    * When true, skip the embedding model entirely and use FTS5 ranking (AGT-324).
    * Set by the `--no-embed` CLI flag or `THINK_NO_EMBED=1` env var.
    */
@@ -926,8 +914,6 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   }
   const contextBoost = contextBoostRaw;
 
-  const full = params['full'] === true;
-  const includeSuperseded = params['includeSuperseded'] === true;
   const noEmbed = params['no_embed'] === true;
 
   // AGT-465: provenance source filters. Accept a string[] or a comma-joined
@@ -978,7 +964,7 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   const excludeTiers = parseTierList(params['excludeTiers']);
   const includeQuarantined = params['includeQuarantined'] === true;
 
-  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, full, includeSuperseded, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
+  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,8 +1229,6 @@ async function recallOneCortexWithVec(
   qualityBoost: number,
   qualityPenalty: number,
   contextBoost: number,
-  full: boolean,
-  includeSuperseded: boolean,
   activeCortex?: string,
 ): Promise<RecallEntry[]> {
   // Per-cortex reindex busy check (AGT-277).
@@ -1323,39 +1307,9 @@ async function recallOneCortexWithVec(
   const filterConditions: string[] = ['deleted_at IS NULL'];
   const filterBinds: (string | number)[] = [];
 
-  // AGT-305: Filter superseded entries unless --full or --include-superseded.
-  // The superseded_at column was added in migration 14; skip when absent so
-  // older DBs that haven't migrated yet continue to work without filtering.
-  if (!full && !includeSuperseded && hasSupersededAt) {
-    filterConditions.push('superseded_at IS NULL');
-  }
-
-  // AGT-305: Filter compacted-raw entries for kind=memory unless --full.
-  // Raw entries that have been folded into a compaction are hidden by default
-  // so the caller sees the compacted (summarised) version instead.
-  // This filter is ONLY applied to kind=memory — retros and events are never
-  // compacted, so hiding them via compaction_links would be incorrect.
-  // Uses NOT IN subquery — acceptable because compaction_links stays small
-  // relative to the `memories` table (one row per compaction, not per entry).
-  if (!full && hasCompactionLinks) {
-    // When kind is explicitly filtered to memory, OR when no kind filter is
-    // set (mixed results may include memories), apply the compaction filter
-    // conditionally per-row using a WHERE-clause expression that only hides
-    // memory rows in compaction_links.
-    if (kind === 'memory') {
-      // All returned rows are memories — safe to filter globally.
-      filterConditions.push(
-        'id NOT IN (SELECT raw_id FROM compaction_links)',
-      );
-    } else if (kind === undefined) {
-      // Mixed results — apply only to memory rows. Non-memory kinds pass through.
-      filterConditions.push(
-        "(kind != 'memory' OR kind IS NULL OR id NOT IN (SELECT raw_id FROM compaction_links))",
-      );
-    }
-    // If kind is set to something other than 'memory', no compaction filter
-    // is needed — retros/events are never in compaction_links.
-  }
+  // think 4.0 (D-1, D-29): nothing is hidden. A superseded entry and a raw
+  // entry folded into a compaction are returned like any other, next to the
+  // entry that superseded or compacted them; ranking is unchanged.
 
   // AGT-320: since filter — ISO-8601 lower bound (inclusive) on ts.
   if (since) {
@@ -1660,7 +1614,7 @@ async function recallSingleCortex(
   // caller gets a fast, clear error rather than a timeout waiting for embed().
   sanitizeName(cortexName);
 
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, full, includeSuperseded, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: activeCortex for provenance derivation.
   const activeCortex = getConfig().cortex?.active;
@@ -1695,7 +1649,7 @@ async function recallSingleCortex(
   }
 
   const entries = await recallOneCortexWithVec(
-    cortexName, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, full, includeSuperseded, activeCortex,
+    cortexName, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, activeCortex,
   );
   entries.sort((a, b) => b.score - a.score);
   // AGT-465: provenance filter applied post-rerank, post-limit-slice.
@@ -1779,7 +1733,7 @@ export function indexedAccessibleCortexNames(caller: string): string[] {
 async function recallFederated(
   params: Record<string, unknown>,
 ): Promise<RecallEntry[]> {
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, full, includeSuperseded, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: read activeCortex once for provenance derivation across all cortex legs.
   const activeCortex = getConfig().cortex?.active;
@@ -1855,7 +1809,7 @@ async function recallFederated(
     cortexNames.map(async (name) => {
       try {
         return await recallOneCortexWithVec(
-          name, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, full, includeSuperseded, activeCortex,
+          name, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, activeCortex,
         );
       } catch (err) {
         // Partial failure: cortex is unavailable or corrupt; contribute zero

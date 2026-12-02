@@ -224,6 +224,27 @@ describe('think recall flags (AGT-319)', () => {
     expect(ids).toContain(compactedEntry.id);
   });
 
+  it('--include-superseded is accepted, does nothing, and prints a one-line note (AGT-2855)', async () => {
+    insertMemory(CORTEX, { ts: '2026-01-01T00:00:00.000Z', author: 'tester', content: 'include superseded flag test entry' });
+    closeAllCortexDbs();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--json', 'include superseded flag test']);
+    const plain = stdoutWriteSpy.mock.calls.flat().join('');
+    expect(warnSpy).not.toHaveBeenCalled();
+    stdoutWriteSpy.mockClear();
+
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--json', '--include-superseded', 'include superseded flag test']);
+    const flagged = stdoutWriteSpy.mock.calls.flat().join('');
+
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(flagged).toBe(plain);
+    const notes = warnSpy.mock.calls.map(c => String(c[0]));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/--include-superseded does nothing/);
+    expect(notes[0]).not.toContain('\n');
+  });
+
   it('--json --all exits non-zero with clear incompatibility error', async () => {
     const prog = makeProgram();
     await prog.parseAsync(['node', 'think', 'recall', '--json', '--all', 'some query']);

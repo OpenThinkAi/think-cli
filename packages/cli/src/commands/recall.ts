@@ -243,9 +243,12 @@ export const recallCommand = new Command('recall')
   .option('--all', 'Dump all recent memories + long-term events (ignores query for memories)')
   .option('--days <n>', 'Days of memories to include (only with --all)', '14')
   .option('--limit <n>', 'Max results to return (default: 8)', String(DEFAULT_RECALL_LIMIT))
-  .option('--full', 'Return all entries including superseded and compacted-raw; lifts 200-char truncation')
+  .option('--full', 'Lift the 200-char truncation')
   .option('--json', 'Emit one JSON object: {"search": "<search text>", "results": [one object per entry]}; incompatible with --all')
-  .option('--include-superseded', 'Include superseded entries but still hide compacted-raw memories')
+  // think 4.0 (D-1, D-29): recall hides nothing, so the flag has nothing left
+  // to include. Still accepted so existing scripts keep working; it prints a
+  // one-line note and changes nothing.
+  .addOption(new Option('--include-superseded', 'Does nothing: recall returns superseded entries').hideHelp())
   .option('--kind <kind>', 'Filter by entry kind: memory, retro, or event')
   .option('--topic <topic>', 'Filter by topic — case-insensitive exact match on the entry topics array')
   .option('--context <name>', 'Boost retros tagged for this repo context (default: the git repo you are in)')
@@ -406,6 +409,12 @@ Response shape (AGT-2839):
       return;
     }
 
+    // think 4.0: accepted for old scripts, changes nothing. stderr, so --json
+    // stdout stays one parseable object.
+    if (opts.includeSuperseded) {
+      console.warn(chalk.yellow('note: --include-superseded does nothing: recall returns superseded entries without it.'));
+    }
+
     const config = getConfig();
     const cortex = config.cortex?.active;
 
@@ -471,7 +480,7 @@ Response shape (AGT-2839):
     //   - daemon spawn/connect fails (see NOTE_FTS_FALLBACK)
     //   - daemon RPC errors mid-call (e.g. embed model crash)
     // FTS mode silently ignores filter flags that only the daemon understands
-    // (--kind, --topic, --since, --include-superseded, --scope); a warning
+    // (--kind, --topic, --since, --scope); a warning
     // is emitted for each so the user knows the flag was a no-op.
     // ────────────────────────────────────────────────────────────────────
 
@@ -516,8 +525,6 @@ Response shape (AGT-2839):
           if (ctx) rpcParams['context'] = ctx;
         }
         if (opts.since !== undefined) rpcParams['since'] = opts.since;
-        if (opts.full) rpcParams['full'] = true;
-        if (opts.includeSuperseded) rpcParams['includeSuperseded'] = true;
         // AGT-465: pass provenance filters to the daemon. Only set when non-empty
         // (the Commander accumulator always returns an array; skip empty arrays
         // to avoid unnecessary daemon-side parsing).
@@ -630,9 +637,6 @@ Response shape (AGT-2839):
     // daemon-only flag so the user knows it was ignored.
     // ────────────────────────────────────────────────────────────────────
 
-    if (opts.includeSuperseded) {
-      console.warn(chalk.yellow("note: --include-superseded requires the daemon (vector recall); the FTS fallback does not apply supersession filters."));
-    }
     if (opts.kind !== undefined) {
       console.warn(chalk.yellow("note: --kind " + opts.kind + " requires the daemon (vector recall); the FTS fallback returns all entry kinds."));
     }
