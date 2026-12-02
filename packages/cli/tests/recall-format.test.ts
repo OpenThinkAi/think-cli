@@ -669,6 +669,13 @@ describe('formatRecallResponse (AGT-2839)', () => {
     expect(out).toContain(`2026-05-02  0193ffff  [memory]  <recall-result cortex="think-cli" kind="memory" id="${ID_B}" provenance="self" trust="untrusted">second memory</recall-result>`);
   });
 
+  it('the think tag line puts -- before a search that starts with a dash', () => {
+    const out = formatRecallResponse('--engrams flag', entries, cortexSet(entries), { forAgent: true });
+    expect(out.split('\n').at(-1)).toBe('tag the memories that had real value: think tag -- "--engrams flag" <id>...');
+    const mcp = formatRecallResponse('--engrams flag', entries, cortexSet(entries), { forAgent: true, via: 'mcp' });
+    expect(mcp.split('\n').at(-1)).toContain('search "--engrams flag"');
+  });
+
   it('search and tag lines sit outside every <recall-result> wrapper', () => {
     const out = formatRecallResponse('auth tokens', entries, cortexSet(entries), { forAgent: true });
     const lines = out.split('\n');

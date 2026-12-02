@@ -8,6 +8,7 @@
 - **`think config set recall.recencyDecay` works.** `think recall --help` tells you to run it, but `think config` refused the key. It takes a number, 0 or more; 0 turns recency weighting off.
 - **`think recall --json` prints only JSON on stdout.** When recall falls back to keyword search, the note now goes to stderr. Text output is unchanged.
 - **`think retro add` no longer names an old version** in its usage message.
+- **The tag line `think recall` prints works for a search that starts with a dash.** It now puts `--` before the search text; without it, `think tag` read the text as an option and failed.
 
 ## [4.0.0-rc.1] — 2026-12-02
 
