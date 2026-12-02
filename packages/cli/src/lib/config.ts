@@ -432,8 +432,8 @@ export interface LlmConfig {
    *   `summary`          `think summary`
    *   `dashboard`        `think dashboard` status digest
    *   `long-term`        `think long-term backfill`
-   *   `compaction`       daemon compaction worker
    *   `supersession`     daemon supersession worker
+   *   `compaction`       unrouted since think 4.0 (compaction was removed)
    *
    * NOT routable: the dashboard's `ask` is agentic (multi-turn, MCP tools) and
    * does not fit the one-shot client contract — it stays on the Agent SDK. See
@@ -442,7 +442,7 @@ export interface LlmConfig {
    * STRUCTURED OUTPUT — how hard the shape is enforced varies by operation, and
    * it matters when picking a provider for one:
    *
-   *   `compaction`, `supersession` — strict. Enforced server-side on BOTH
+   *   `supersession` — strict. Enforced server-side on BOTH
    *     transports (forced tool_use on Anthropic, `response_format:
    *     json_schema` elsewhere). A malformed response is treated as a bug.
    *
@@ -701,6 +701,13 @@ export interface TrustTiersConfig {
   rules?: TrustTierRule[];
 }
 
+/**
+ * Compaction was removed in think 4.0 (AGT-2854): nothing reads `enabled`,
+ * `triageThreshold`, `supersedes` or `glossaryPath` any more. The block is
+ * kept so an existing config or team document still loads; retiring the
+ * keys with a note is AGT-2858. `supersedeMinCosine` is still read by retro
+ * supersession.
+ */
 export interface CompactionConfig {
   /**
    * Master kill-switch for write-time compaction. Set to `false` to disable
@@ -754,10 +761,8 @@ export interface CompactionConfig {
    *            `think supersession list --proposed`.
    *   "off"    hide nothing and record nothing.
    *
-   * Applies to every compaction this machine runs, all of them by hand:
-   * `think compaction retry` and `think compaction backfill`. The compacted
-   * entry is written the same way in all three modes. An unrecognised value is treated as "hold" and reported in
-   * the daemon log. A team settings document can supply a default;
+   * No longer used: compaction was removed in think 4.0. A team settings
+   * document can still supply a value;
    * `resolveSupersedesMode()` in `lib/compaction-config.ts` applies
    * local-over-team precedence.
    *

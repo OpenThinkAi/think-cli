@@ -352,7 +352,7 @@ export function starterTeamDocument(): string {
             // An on-device model, matching the docs and the privacy default:
             // a starter that moved content off machines would be a bad one to
             // publish unread. Replace the model id with the one your machines serve.
-            compaction: { kind: 'openai', model: 'qwen3' },
+            summary: { kind: 'openai', model: 'qwen3' },
             supersession: { kind: 'openai', model: 'qwen3' },
           },
           fallback: 'skip',
@@ -620,7 +620,7 @@ export type SettingSource = 'team' | 'local' | 'not-applied';
 
 /** One line of "where does this setting come from". */
 export interface SettingRow {
-  /** Config-style key, e.g. `cortex.llm.operations.compaction`. */
+  /** Config-style key, e.g. `cortex.llm.operations.summary`. */
   key: string;
   /** What the team document asks for, in words. */
   teamValue: string;

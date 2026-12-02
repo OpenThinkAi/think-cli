@@ -121,7 +121,7 @@ describe('parseTeamDocument: allow-list schema', () => {
         minimumThinkVersion: '3.5.0',
         llm: {
           default: { kind: 'anthropic', model: 'claude-sonnet-4-6' },
-          operations: { compaction: { kind: 'openai', model: 'qwen3' } },
+          operations: { dashboard: { kind: 'openai', model: 'qwen3' } },
           fallback: 'skip',
         },
         compaction: { startupBackfill: 'own' },
@@ -135,7 +135,7 @@ describe('parseTeamDocument: allow-list schema', () => {
       minimumThinkVersion: '3.5.0',
       llm: {
         default: { kind: 'anthropic', model: 'claude-sonnet-4-6' },
-        operations: { compaction: { kind: 'openai', model: 'qwen3' } },
+        operations: { dashboard: { kind: 'openai', model: 'qwen3' } },
         fallback: 'skip',
       },
       compaction: { startupBackfill: 'own' },
@@ -250,7 +250,7 @@ describe('resolveEffectiveLlm: local wins, the registry is never the document\'s
       { providers: LOCAL_LLM.providers },
       {
         default: { kind: 'openai', model: 'qwen3' },
-        operations: { compaction: { kind: 'anthropic', model: 'claude-sonnet-4-6' } },
+        operations: { dashboard: { kind: 'anthropic', model: 'claude-sonnet-4-6' } },
         fallback: 'skip',
       },
       true,
@@ -258,12 +258,12 @@ describe('resolveEffectiveLlm: local wins, the registry is never the document\'s
     expect(llm).toEqual({
       providers: LOCAL_LLM.providers,
       default: 'qwen',
-      operations: { compaction: 'claude' },
+      operations: { dashboard: 'claude' },
       fallback: 'skip',
     });
     expect(rows.map((r) => [r.key, r.effective, r.source])).toEqual([
       ['cortex.llm.default', 'qwen', 'team'],
-      ['cortex.llm.operations.compaction', 'claude', 'team'],
+      ['cortex.llm.operations.dashboard', 'claude', 'team'],
       ['cortex.llm.fallback', 'skip', 'team'],
     ]);
   });
@@ -272,24 +272,24 @@ describe('resolveEffectiveLlm: local wins, the registry is never the document\'s
     const local: LlmConfig = {
       providers: LOCAL_LLM.providers,
       default: 'qwen',
-      operations: { compaction: 'qwen' },
+      operations: { dashboard: 'qwen' },
       fallback: 'claude',
     };
     const { llm, rows } = resolveEffectiveLlm(
       local,
       {
         default: { kind: 'anthropic', model: 'claude-sonnet-4-6' },
-        operations: { compaction: { kind: 'anthropic', model: 'claude-sonnet-4-6' }, supersession: { kind: 'anthropic' } },
+        operations: { dashboard: { kind: 'anthropic', model: 'claude-sonnet-4-6' }, supersession: { kind: 'anthropic' } },
         fallback: 'skip',
       },
       true,
     );
     expect(llm?.default).toBe('qwen');
-    expect(llm?.operations).toEqual({ compaction: 'qwen', supersession: 'claude' });
+    expect(llm?.operations).toEqual({ dashboard: 'qwen', supersession: 'claude' });
     expect(llm?.fallback).toBe('claude');
     expect(Object.fromEntries(rows.map((r) => [r.key, r.source]))).toEqual({
       'cortex.llm.default': 'local',
-      'cortex.llm.operations.compaction': 'local',
+      'cortex.llm.operations.dashboard': 'local',
       'cortex.llm.operations.supersession': 'team',
       'cortex.llm.fallback': 'local',
     });
@@ -299,7 +299,7 @@ describe('resolveEffectiveLlm: local wins, the registry is never the document\'s
     const local: LlmConfig = { providers: { qwen: LOCAL_LLM.providers!.qwen } };
     const { llm, rows } = resolveEffectiveLlm(
       local,
-      { operations: { compaction: { kind: 'openai', model: 'gpt-somewhere-else' }, summary: { kind: 'anthropic' } } },
+      { operations: { dashboard: { kind: 'openai', model: 'gpt-somewhere-else' }, summary: { kind: 'anthropic' } } },
       true,
     );
     expect(llm?.providers).toEqual(local.providers);
@@ -316,7 +316,7 @@ describe('resolveEffectiveLlm: local wins, the registry is never the document\'s
 
   it('does not route to an off-machine provider without this machine\'s consent', () => {
     const local: LlmConfig = { providers: LOCAL_LLM.providers };
-    const team = { operations: { compaction: { kind: 'anthropic' as const, model: 'claude-sonnet-4-6' } } };
+    const team = { operations: { dashboard: { kind: 'anthropic' as const, model: 'claude-sonnet-4-6' } } };
 
     const without = resolveEffectiveLlm(local, team, false);
     expect(without.llm?.operations).toBeUndefined();
@@ -324,16 +324,16 @@ describe('resolveEffectiveLlm: local wins, the registry is never the document\'s
     expect(without.rows[0].reason).toMatch(/has not granted LLM consent/);
 
     const withConsent = resolveEffectiveLlm(local, team, true);
-    expect(withConsent.llm?.operations).toEqual({ compaction: 'claude' });
+    expect(withConsent.llm?.operations).toEqual({ dashboard: 'claude' });
   });
 
   it('an on-machine provider needs no consent', () => {
     const { llm } = resolveEffectiveLlm(
       { providers: LOCAL_LLM.providers },
-      { operations: { compaction: { kind: 'openai', model: 'qwen3' } } },
+      { operations: { dashboard: { kind: 'openai', model: 'qwen3' } } },
       false,
     );
-    expect(llm?.operations).toEqual({ compaction: 'qwen' });
+    expect(llm?.operations).toEqual({ dashboard: 'qwen' });
   });
 
   it('refuses to guess between two local providers of a kind when no model is named', () => {
@@ -354,7 +354,7 @@ describe('resolveEffectiveLlm: local wins, the registry is never the document\'s
 describe('applyTeamSettings: opt-in per machine', () => {
   const DOC = {
     version: 1,
-    llm: { operations: { compaction: { kind: 'openai', model: 'qwen3' } } },
+    llm: { operations: { dashboard: { kind: 'openai', model: 'qwen3' } } },
     compaction: { startupBackfill: 'own' },
   };
 
@@ -382,11 +382,11 @@ describe('applyTeamSettings: opt-in per machine', () => {
     const report = applyTeamSettings();
     expect(report.status).toBe('applied');
     expect(appliedTeamSettings()?.settings).toEqual({
-      llm: { operations: { compaction: { kind: 'openai', model: 'qwen3' } } },
+      llm: { operations: { dashboard: { kind: 'openai', model: 'qwen3' } } },
       compaction: { startupBackfill: 'own' },
     });
     expect(backfillMode()).toBe('own');
-    expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toEqual({ compaction: 'qwen' });
+    expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toEqual({ dashboard: 'qwen' });
     expect(applyTeamSettings().status).toBe('unchanged');
 
     // Untrust takes effect before any apply runs.
@@ -499,22 +499,22 @@ describe('applyTeamSettings: opt-in per machine', () => {
 
   it('never grants LLM consent, whatever the document says', () => {
     writeConfig({ trusted: [CORTEX], llm: { providers: LOCAL_LLM.providers } });
-    writeDocument({ version: 1, llmConsent: true, llm: { operations: { compaction: { kind: 'anthropic' } } } });
+    writeDocument({ version: 1, llmConsent: true, llm: { operations: { dashboard: { kind: 'anthropic' } } } });
     const refused = applyTeamSettings();
     expect(refused.status).toBe('invalid');
     expect(hasLlmConsent()).toBe(false);
     expect(getConfig().cortex?.llmConsent).toBeUndefined();
 
     // A clean document still cannot move an operation off the machine without consent.
-    writeDocument({ version: 1, llm: { operations: { compaction: { kind: 'anthropic', model: 'claude-sonnet-4-6' } } } });
+    writeDocument({ version: 1, llm: { operations: { dashboard: { kind: 'anthropic', model: 'claude-sonnet-4-6' } } } });
     const report = applyTeamSettings();
     expect(report.status).toBe('applied');
     expect(hasLlmConsent()).toBe(false);
     expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toBeUndefined();
-    expect(report.warnings.join(' ')).toMatch(/cortex\.llm\.operations\.compaction .* is not applied: .*has not granted LLM consent/);
+    expect(report.warnings.join(' ')).toMatch(/cortex\.llm\.operations\.dashboard .* is not applied: .*has not granted LLM consent/);
 
     process.env.THINK_LLM_CONSENT = '1';
-    expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toEqual({ compaction: 'claude' });
+    expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toEqual({ dashboard: 'claude' });
   });
 
   it('keeps the last applied settings when the document becomes invalid, and says so', () => {

@@ -34,7 +34,7 @@ function removedCommand(name: string, message: string): Command {
 
 export const curateCommand = removedCommand(
   'curate',
-  'think curate has been removed — the daemon compacts memories now; `think curate-retros` is a different command and still exists',
+  'think curate has been removed; `think curate-retros` is a different command and still exists',
 );
 
 export const monitorCommand = removedCommand(
@@ -67,4 +67,11 @@ export const cortexAutoCurateCommand = removedCommand(
 export const cortexAutoSyncCommand = removedCommand(
   'auto-sync',
   'think cortex auto-sync has been removed — nothing to run; the daemon handles this now (see `think daemon status`)',
+);
+
+// think 4.0 (AGT-2854): compaction is gone — its queue, model call and
+// command. Tags (`think tag` / `think about`) replace it.
+export const compactionCommand = removedCommand(
+  'compaction',
+  'think compaction was removed in 4.0; nothing compacts memories any more (use `think tag` and `think about` instead)',
 );

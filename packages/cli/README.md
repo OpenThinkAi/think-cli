@@ -28,7 +28,7 @@ npm install -g @openthink/think
 
 **Coming from 0.6.x?** Your existing store is read as-is — the first daemon launch reindexes it into the vector index (one-time, typically under a minute on a real-size corpus). See [Upgrading to 3.0](#upgrading-to-30) for what this release removed and what it repairs for you.
 
-> **Claude subscription.** think's LLM work — compaction, summaries, the dashboard, retro curation — defaults to Anthropic through the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), distributed under Anthropic's commercial terms, so a subscription is needed out of the box. Point those operations at your own model instead and nothing calls Anthropic — see [Choosing which model runs what](#choosing-which-model-runs-what). Recording and recall never call an LLM at all.
+> **Claude subscription.** think's LLM work — summaries, the dashboard, retro curation — defaults to Anthropic through the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), distributed under Anthropic's commercial terms, so a subscription is needed out of the box. Point those operations at your own model instead and nothing calls Anthropic — see [Choosing which model runs what](#choosing-which-model-runs-what). Recording and recall never call an LLM at all.
 
 ## The contract
 
@@ -116,37 +116,9 @@ Supported, over the git backend — it's what the daemon's push-debouncer, pull 
 
 `think pull <cortex>` prints what another cortex has already synced into your local store, without switching to it.
 
-#### Who compacts what on a shared cortex
+#### No compaction on a shared cortex
 
-Writing a memory only stores it: `think sync` queues nothing for compaction and makes no model call. The daemon does not pick entries up for compaction by itself either, not when it starts and not on a timer, so `compaction.startupBackfill`, `startupBackfillCap`, `designated` and `designatedIntervalMinutes` no longer do anything (the daemon log says so at start when one is set). A compaction runs only when someone asks for it by hand, on the machine they ask on, with that machine's model. A compacted entry is written to the cortex and syncs to every peer. The supersessions it applies (which older entries it hides from recall) are local to the machine that compacted: each peer's index keeps its own.
-
-`think compaction backfill` works a backlog off by hand, oldest first:
-
-```bash
-think compaction backfill --dry-run                    # what would run, and a token estimate
-think compaction backfill --limit 200 --until 2026-06-30
-think compaction backfill --author alice --no-apply-supersedes
-think supersession list --proposed                     # review what that run proposed
-think supersession apply --all                         # or: apply <id>, discard <id>, discard --all
-```
-
-`--dry-run` reports how many entries match, how many would reach the LLM, and an estimated token count for the configured provider. think has no price data, so it prints tokens, not a cost. `--no-apply-supersedes` writes the compacted entries but hides nothing: the proposed supersessions wait for `think supersession apply` or `discard`. A run takes 100 entries unless `--limit` says otherwise, stops at once if the provider is unreachable, and ends with a summary. An entry can only supersede entries written before it.
-
-`think compaction retry` re-queues entries compaction gave up on, and `think doctor` shows how many of each there are.
-
-#### Stopping compaction from hiding entries
-
-When a compaction decides its new entry replaces older ones, it hides those older entries from recall on the machine that compacted. `compaction.supersedes` controls that for every compaction a machine runs: `think compaction retry` and `think compaction backfill`.
-
-```bash
-think config set compaction.supersedes off   # apply (default) | hold | off
-```
-
-- **`apply`** hides the entries. This is the default.
-- **`hold`** hides nothing and keeps each proposal for `think supersession list --proposed`, to apply or discard by hand.
-- **`off`** hides nothing and keeps nothing.
-
-The compacted entry is written the same way in all three, and the model is still called. Entries already hidden stay hidden: `think supersession list` shows them and `think supersession revert` brings one back. A value think does not recognise is treated as `hold`, and reported in the daemon log when the daemon starts. A change takes effect on the next compaction, with no restart.
+Writing a memory only stores it: `think sync` makes no model call, and nothing compacts memories, on any machine. think 4.0 removed compaction along with `think compaction`, which now only says it was removed. The settings that steered it (`compaction.enabled`, `triageThreshold`, `supersedes`, `glossaryPath` and the backfill keys) no longer do anything; the daemon log says so at start for the backfill keys. Compacted entries an older version wrote stay in the cortex and are still searched.
 
 #### Team settings
 
@@ -240,7 +212,7 @@ With no configuration, everything runs on Anthropic.
     "claude":   { "kind": "anthropic" }
   },
   "default": "claude",
-  "operations": { "compaction": "qwen", "retro-dedupe": "qwen", "summary": "deepseek" },
+  "operations": { "supersession": "qwen", "retro-dedupe": "qwen", "summary": "deepseek" },
   "fallback": "claude"
 }
 ```
@@ -248,7 +220,7 @@ With no configuration, everything runs on Anthropic.
 An `anthropic` provider's `model` is the model every operation routed to it calls,
 whether it is routed there by name, by `default` or as the `fallback`. Leave `model`
 out and each operation uses its own built-in model: `claude-haiku-4-5` for
-`compaction`, `supersession`, `retro-dedupe`, `summary` and `dashboard`,
+`supersession`, `retro-dedupe`, `summary` and `dashboard`,
 `claude-sonnet-4-6` for `terminal-event` and `long-term`. `think doctor` prints the
 model each operation will call. Any model id works, including one released after your
 think: there is no list of supported models. Every model starts on the same request, and think
@@ -256,11 +228,11 @@ drops an optional setting a model refuses and tries again; `think doctor` shows 
 each model ended up on. The dashboard's ask box is the exception: it does not
 go through a provider and uses `dashboard.ask.model`, or `claude-haiku-4-5`.
 
-Operations you can assign: `compaction`, `supersession`, `terminal-event`,
+Operations you can assign: `supersession`, `terminal-event`,
 `retro-dedupe`, `summary`, `dashboard`, `long-term`. Anything unassigned uses
 `default`. The names `curation`, `event-detection` and `episode` are still
 accepted so an older config doesn't error, but they route nothing — the work
-behind them was removed in 3.0.
+behind them was removed in 3.0. `compaction` is the same since 4.0.
 
 **Moving everything to one model** is just `default` — you don't have to
 enumerate operations at all:
@@ -324,7 +296,7 @@ into three tiers:
 
 | Tier | Operations | Behaviour |
 | --- | --- | --- |
-| Strict | `compaction`, `supersession` | Demand server-side enforcement. Forced `tool_use` on Anthropic, `response_format: json_schema` elsewhere. |
+| Strict | `supersession` | Demand server-side enforcement. Forced `tool_use` on Anthropic, `response_format: json_schema` elsewhere. |
 | Schema-assisted | `terminal-event`, `retro-dedupe` | Advisory on Anthropic (prompts are tuned to emit JSON unaided), enforced elsewhere. |
 | Prose | `summary`, `dashboard`, `long-term` | No schema; output is prose or parsed leniently. |
 
@@ -333,11 +305,9 @@ Not every OpenAI-compatible server implements `response_format`. Notably
 returns whatever the model felt like. LM Studio and vLLM do honour it.
 
 On a server that ignores it, only the prompt holds the shape. For the prose tier
-that is fine. For the strict tier it is not: `compaction` marks entries
-permanently skipped (reason `content-fault`) and `supersession` retries once then
-fails. Those failures are loud and skip-safe — they write no corrupted memories,
-`think doctor` counts them and `think compaction retry` re-queues them — but the
-operations will not do useful work. Either keep those two on a provider that
+that is fine. For the strict tier it is not: `supersession` retries once then
+fails. That failure is loud and skip-safe — it writes no corrupted memories —
+but the operation will not do useful work. Either keep it on a provider that
 enforces schemas, or verify yours does:
 
 ```bash
@@ -410,7 +380,7 @@ think doctor --json    # one JSON document on stdout, each check with a stable i
 think doctor --ack foreign-guidance   # accept hand-written think guidance as intentional
 ```
 
-Checks: stale LaunchAgents · managed blocks out of date · rows still waiting to be migrated · `~/.think/repo` index stale against HEAD · daemon running a different build than the one installed · configured LLM providers reachable · compaction backlog per cortex (entries permanently skipped, stuck running, deferred, never compacted) · Claude Code hook and MCP server registered and pointing at the installed build · more than one `THINK_HOME` present · a cortex branch carrying a bad salvage commit · retired vocabulary in instruction files think does not manage · the cortex's [team settings](https://github.com/OpenThinkAi/think-cli/blob/main/docs/team-settings.md): whether this machine applies them, and where each setting comes from · think guidance in `CLAUDE.md` / `AGENTS.md` outside the managed markers.
+Checks: stale LaunchAgents · managed blocks out of date · rows still waiting to be migrated · `~/.think/repo` index stale against HEAD · daemon running a different build than the one installed · configured LLM providers reachable · Claude Code hook and MCP server registered and pointing at the installed build · more than one `THINK_HOME` present · a cortex branch carrying a bad salvage commit · retired vocabulary in instruction files think does not manage · the cortex's [team settings](https://github.com/OpenThinkAi/think-cli/blob/main/docs/team-settings.md): whether this machine applies them, and where each setting comes from · think guidance in `CLAUDE.md` / `AGENTS.md` outside the managed markers.
 
 Every repair `--fix` applies is a function self-heal already calls, and none of them edits outside a managed marker pair. The vocabulary and guidance checks never edit anything — they report file:line and leave the wording to you. `--fix` never trusts a team settings document or accepts a team addendum; those stay explicit commands. Exit code is 0 when nothing failed; a warning does not fail the exit code, so a setup script can gate on it.
 
@@ -430,9 +400,6 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think supersession revert` | `<id>` | Clear a supersession link, restoring the entry to active recall on this machine |
 | `think supersession apply` | `[id]` | Apply proposed supersessions: hide the entries on this machine |
 | `think supersession discard` | `[id]` | Discard proposed supersessions without hiding anything |
-| `think compaction` |  | Compact entries by hand: retry and backfill |
-| `think compaction retry` |  | Re-queue entries that compaction permanently skipped |
-| `think compaction backfill` |  | Compact raw entries that were never compacted, oldest first |
 | `think export` |  | Export entries as a sync bundle (file-based sync) |
 | `think import` | `<file>` | Import a sync bundle from another device |
 | `think init` |  | Set up CLAUDE.md (and AGENTS.md) for auto-logging |

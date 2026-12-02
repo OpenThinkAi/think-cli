@@ -110,7 +110,7 @@ describe('think team (think-cli#123)', () => {
       file,
       JSON.stringify({
         version: 1,
-        llm: { operations: { compaction: { kind: 'openai', model: 'big-model' } } },
+        llm: { operations: { dashboard: { kind: 'openai', model: 'big-model' } } },
         compaction: { startupBackfill: 'own' },
         addendum: ADDENDUM,
       }),
@@ -123,7 +123,7 @@ describe('think team (think-cli#123)', () => {
     // Published, not yet trusted: visible, and nothing is in force.
     out = [];
     await run('show');
-    expect(output()).toContain('cortex.llm.operations.compaction  openai/big-model');
+    expect(output()).toContain('cortex.llm.operations.dashboard  openai/big-model');
     expect(output()).toContain('Not applied on this machine.');
     expect(output()).toContain('`think team decline` dismisses it');
     expect(effectiveLlmConfig(getConfig().cortex?.llm)?.operations).toBeUndefined();
@@ -134,7 +134,7 @@ describe('think team (think-cli#123)', () => {
     expect(output()).toContain('Applied team settings from cortex "engineering".');
     const llm = effectiveLlmConfig(getConfig().cortex?.llm);
     const registry = resolveRegistry(llm);
-    expect(selectProviderName('compaction', llm, registry, () => {})).toBe('big');
+    expect(selectProviderName('dashboard', llm, registry, () => {})).toBe('big');
     expect(selectProviderName('summary', llm, registry, () => {})).toBe('qwen');
     // The registry is the machine's own; the document added nothing to it.
     expect([...registry.keys()].sort()).toEqual(['big', 'qwen']);
@@ -142,7 +142,7 @@ describe('think team (think-cli#123)', () => {
     out = [];
     err = [];
     await run('show');
-    expect(output()).toContain('cortex.llm.operations.compaction  big  from team settings');
+    expect(output()).toContain('cortex.llm.operations.dashboard  big  from team settings');
     expect(output()).toContain('compaction.startupBackfill  own  from team settings');
     expect(output()).toContain('not accepted');
 
@@ -213,7 +213,7 @@ describe('think team (think-cli#123)', () => {
     fs.mkdirSync(path.join(fsRoot, CORTEX), { recursive: true });
     fs.writeFileSync(
       path.join(fsRoot, CORTEX, 'team.json'),
-      JSON.stringify({ version: 1, llm: { operations: { compaction: { kind: 'openai', model: 'big-model' } } }, addendum: ADDENDUM }),
+      JSON.stringify({ version: 1, llm: { operations: { dashboard: { kind: 'openai', model: 'big-model' } } }, addendum: ADDENDUM }),
     );
     await run('trust');
     await run('addendum', 'accept', '--hash', addendumHash(ADDENDUM));
@@ -245,18 +245,18 @@ describe('think team (think-cli#123)', () => {
 
   it('a local operation mapping shows as a local override', async () => {
     const config = getConfig();
-    config.cortex!.llm!.operations = { compaction: 'qwen' };
+    config.cortex!.llm!.operations = { dashboard: 'qwen' };
     config.cortex!.team = { trusted: [CORTEX] };
     saveConfig(config);
     fs.mkdirSync(path.join(fsRoot, CORTEX), { recursive: true });
     fs.writeFileSync(
       path.join(fsRoot, CORTEX, 'team.json'),
-      JSON.stringify({ version: 1, llm: { operations: { compaction: { kind: 'openai', model: 'big-model' } } } }),
+      JSON.stringify({ version: 1, llm: { operations: { dashboard: { kind: 'openai', model: 'big-model' } } } }),
     );
     await run('apply');
     out = [];
     await run('show');
-    expect(output()).toContain('cortex.llm.operations.compaction  qwen  local override');
+    expect(output()).toContain('cortex.llm.operations.dashboard  qwen  local override');
   });
 
   it('addendum remove takes the text out of managed files', async () => {

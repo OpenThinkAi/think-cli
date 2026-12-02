@@ -77,8 +77,14 @@ export const OP_RETRO_DEDUPE = 'retro-dedupe';
 export const OP_SUMMARY = 'summary';
 export const OP_DASHBOARD = 'dashboard';
 export const OP_LONG_TERM = 'long-term';
-export const OP_COMPACTION = 'compaction';
 export const OP_SUPERSESSION = 'supersession';
+/**
+ * Compaction was removed in think 4.0 (AGT-2854). The name stays accepted so
+ * a 3.x config that routed it does not get a typo warning, but it routes
+ * nothing and has no default model — the same as `curation`, `event-detection`
+ * and `episode`.
+ */
+export const OP_COMPACTION = 'compaction';
 
 /** Every operation name, for validation and `think config` help output. */
 export const ALL_OPERATIONS = [
@@ -90,8 +96,8 @@ export const ALL_OPERATIONS = [
   OP_SUMMARY,
   OP_DASHBOARD,
   OP_LONG_TERM,
-  OP_COMPACTION,
   OP_SUPERSESSION,
+  OP_COMPACTION,
 ] as const;
 
 /**
@@ -106,7 +112,6 @@ export const OPERATION_DEFAULT_MODELS = {
   [OP_SUMMARY]: 'claude-haiku-4-5',
   [OP_DASHBOARD]: 'claude-haiku-4-5',
   [OP_LONG_TERM]: 'claude-sonnet-4-6',
-  [OP_COMPACTION]: 'claude-haiku-4-5',
   [OP_SUPERSESSION]: 'claude-haiku-4-5',
 } as const;
 

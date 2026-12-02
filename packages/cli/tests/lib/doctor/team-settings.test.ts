@@ -23,7 +23,7 @@ const DOC: TeamSettings = {
   minimumThinkVersion: '3.5.0',
   llm: {
     default: { kind: 'anthropic', model: 'claude-sonnet-4-6' },
-    operations: { compaction: { kind: 'openai', model: 'qwen3' } },
+    operations: { dashboard: { kind: 'openai', model: 'qwen3' } },
   },
   compaction: { startupBackfill: 'own' },
 };
@@ -142,21 +142,21 @@ describe('checkTeamSettings (think-cli#123)', () => {
     });
     expect(result.status).toBe('pass');
     expect(result.detail).toContain('cortex.llm.default = qwen (local override; team asks for anthropic/claude-sonnet-4-6)');
-    expect(result.detail).toContain('cortex.llm.operations.compaction = qwen (from team settings)');
+    expect(result.detail).toContain('cortex.llm.operations.dashboard = qwen (from team settings)');
     expect(result.detail).toContain('compaction.startupBackfill = all (local override; team asks for own)');
   });
 
   it('warns when a team default is not in force, with the reason', () => {
     const noConsent = checkTeamSettings({
       ...base,
-      read: () => found({ llm: { operations: { compaction: { kind: 'anthropic', model: 'claude-sonnet-4-6' } } } }),
+      read: () => found({ llm: { operations: { dashboard: { kind: 'anthropic', model: 'claude-sonnet-4-6' } } } }),
       trusted: () => true,
-      state: () => appliedState({ llm: { operations: { compaction: { kind: 'anthropic', model: 'claude-sonnet-4-6' } } } }),
+      state: () => appliedState({ llm: { operations: { dashboard: { kind: 'anthropic', model: 'claude-sonnet-4-6' } } } }),
       rows: rowsFor({ providers: LOCAL.providers }, false),
     });
     expect(noConsent.status).toBe('warn');
     expect(noConsent.fixable).toBe(false);
-    expect(noConsent.detail).toContain('cortex.llm.operations.compaction not applied');
+    expect(noConsent.detail).toContain('cortex.llm.operations.dashboard not applied');
     expect(noConsent.detail).toContain('has not granted LLM consent');
 
     const noProvider = checkTeamSettings({

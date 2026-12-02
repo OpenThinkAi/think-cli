@@ -116,9 +116,6 @@ describe.skipIf(process.platform !== 'darwin')(
     });
 
     it('records both actions and the next command prints the summary exactly once', async () => {
-      const { compactionQueue } = await import('../../src/daemon/compaction/queue.js');
-      compactionQueue._setPipelineForTest(async () => {});
-
       const { runDaemon } = await import('../../src/daemon/index.js');
       const socketPath = join(process.env.THINK_HOME!, 'daemon.sock');
 
@@ -136,7 +133,6 @@ describe.skipIf(process.platform !== 'darwin')(
       } finally {
         process.emit('SIGTERM');
         await daemonPromise.catch(() => {});
-        compactionQueue._setPipelineForTest(undefined);
         stderrSpy.mockRestore();
       }
 

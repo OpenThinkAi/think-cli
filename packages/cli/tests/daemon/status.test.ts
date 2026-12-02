@@ -185,7 +185,8 @@ describe('handleStatus — unit', () => {
 
     expect(typeof entry.entries).toBe('number');
     expect(entry.entries).toBeGreaterThanOrEqual(0);
-    expect(entry.compaction_queue_depth).toBe(0);
+    expect(entry).not.toHaveProperty('compaction_queue_depth');
+    expect(entry).not.toHaveProperty('compaction_permanently_skipped');
     expect(entry.supersession_queue_depth).toBe(0);
     expect(Array.isArray(entry.warnings)).toBe(true);
     // last_sync_pull and last_sync_push may be null or a warning may have fired

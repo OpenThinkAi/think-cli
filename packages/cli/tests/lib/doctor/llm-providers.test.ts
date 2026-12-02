@@ -72,7 +72,7 @@ describe('checkLlmProviders (AGT-1308)', () => {
 
   describe('what each operation will call (think-cli#127)', () => {
     const targets: OperationTarget[] = [
-      { operation: 'compaction', provider: 'sonnet', kind: 'anthropic', model: 'claude-sonnet-5-5', modelSource: 'provider' },
+      { operation: 'long-term', provider: 'sonnet', kind: 'anthropic', model: 'claude-sonnet-5-5', modelSource: 'provider' },
       { operation: 'supersession', provider: 'sonnet', kind: 'anthropic', model: 'claude-sonnet-5-5', modelSource: 'provider' },
       { operation: 'summary', provider: 'claude', kind: 'anthropic', model: 'claude-haiku-4-5', modelSource: 'built-in' },
     ];
@@ -89,7 +89,7 @@ describe('checkLlmProviders (AGT-1308)', () => {
 
       expect(result.status).toBe('pass');
       expect(result.detail).toContain(
-        'Models: compaction, supersession → sonnet (claude-sonnet-5-5); summary → claude (claude-haiku-4-5, built-in).',
+        'Models: long-term, supersession → sonnet (claude-sonnet-5-5); summary → claude (claude-haiku-4-5, built-in).',
       );
       // One lookup per distinct configured model; a built-in model is not looked up.
       expect(checkModel).toHaveBeenCalledTimes(1);
@@ -103,7 +103,7 @@ describe('checkLlmProviders (AGT-1308)', () => {
 
       expect(result.status).toBe('warn');
       expect(result.detail).toContain('Anthropic does not know the model "claude-sonnet-5-5" set on provider "sonnet"');
-      expect(result.detail).toContain('compaction, supersession will fail');
+      expect(result.detail).toContain('long-term, supersession will fail');
       expect(result.fixable).toBe(false);
     });
 
@@ -194,7 +194,7 @@ describe('checkLlmProviders (AGT-1308)', () => {
   });
 
   it('warns, never fails, when a provider is down but a fallback is configured', async () => {
-    // This is the work Mac: compaction points at a local server that is often
+    // This is the work Mac: an operation points at a local server that is often
     // down, and `cortex.llm.fallback` is the user saying "go elsewhere".
     const result = await checkLlmProviders({
       providers: [provider({ name: 'qwen' })],

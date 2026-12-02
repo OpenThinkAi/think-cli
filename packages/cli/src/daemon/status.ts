@@ -19,19 +19,16 @@
  *         entries:                        number,
  *         last_sync_pull:                 string | null,
  *         last_sync_push:                 string | null,
- *         compaction_queue_depth:         number,
- *         compaction_permanently_skipped: number,
  *         supersession_queue_depth:       number,
  *         warnings:                       string[],
  *       }
  *     }
  *   }
  *
- * `compaction_queue_depth` reflects the live in-memory compaction worker
- * (AGT-301). `compaction_permanently_skipped` counts L2 rows where the worker
- * exhausted retries or hit a content fault (AGT-302). `supersession_queue_depth`
- * is a forward-compatible placeholder for a future supersession worker — it
- * currently always returns 0.
+ * The compaction fields (`compaction_queue_depth`,
+ * `compaction_permanently_skipped`) are gone: think 4.0 removed compaction
+ * (AGT-2854). `supersession_queue_depth` is a forward-compatible placeholder
+ * for a future supersession worker — it currently always returns 0.
  */
 
 import { learnedRequestForms } from '../lib/llm/anthropic.js';
@@ -40,8 +37,6 @@ import { getConfig } from '../lib/config.js';
 import { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { getMemoryCount, getSyncCursor } from '../db/memory-queries.js';
 import { sanitizeName } from '../lib/paths.js';
-import { sanitizeForLog } from '../lib/sanitize.js';
-import { compactionQueue, getPermanentlySkippedCount } from './compaction/queue.js';
 
 // ---------------------------------------------------------------------------
 // Constants / defaults
@@ -58,19 +53,6 @@ export interface CortexStatusEntry {
   entries: number;
   last_sync_pull: string | null;
   last_sync_push: string | null;
-  /**
-   * Number of compaction jobs queued or in-flight for this cortex.
-   * depth=0 means the queue is idle; depth>0 means jobs are pending or
-   * being processed.
-   */
-  compaction_queue_depth: number;
-  /**
-   * Number of entries whose compaction has permanently failed (AGT-302).
-   * These entries stay raw and are skipped by `think compaction backfill`.
-   * There is no automatic recovery path — `think compaction retry` re-queues
-   * them.
-   */
-  compaction_permanently_skipped: number;
   /**
    * Placeholder for a future supersession-worker queue depth. Currently
    * always 0; reserved so consumers can rely on the field's presence.
@@ -120,22 +102,10 @@ function getCortexStatus(cortexName: string): CortexStatusEntry {
     warnings.push(`could not read sync cursors: ${msg}`);
   }
 
-  const compaction_permanently_skipped = getPermanentlySkippedCount(cortexName);
-  if (compaction_permanently_skipped > 0) {
-    const safeCortex = sanitizeForLog(cortexName);
-    const noun = compaction_permanently_skipped === 1 ? 'entry' : 'entries';
-    warnings.push(
-      `${compaction_permanently_skipped} ${noun} permanently skipped for compaction in cortex ${safeCortex}` +
-      ` — re-queue with \`think compaction retry\``,
-    );
-  }
-
   return {
     entries,
     last_sync_pull,
     last_sync_push,
-    compaction_queue_depth: compactionQueue.getDepth(cortexName),
-    compaction_permanently_skipped,
     // Supersession queue depth placeholder — wired to real worker in AGT-305.
     supersession_queue_depth: 0,
     warnings,

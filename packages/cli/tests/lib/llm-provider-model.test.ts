@@ -4,7 +4,7 @@
  *
  * Through 3.8.0 the router built the Anthropic client without the provider's
  * model, so each operation's own hardcoded id was sent whatever the provider
- * said: routing compaction to a provider named `sonnet` with
+ * said: routing an operation to a provider named `sonnet` with
  * `model: "claude-sonnet-5-5"` still called `claude-haiku-4-5`, with no error.
  */
 
@@ -18,7 +18,6 @@ import {
 import { LlmStructuredOutputError, type LlmRequest } from '../../src/lib/llm/client.js';
 import {
   OPERATION_DEFAULT_MODELS,
-  OP_COMPACTION,
   OP_SUMMARY,
   OP_SUPERSESSION,
   describeOperationTarget,
@@ -37,7 +36,7 @@ const SCHEMA = {
   schema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] },
 };
 
-/** A request the way compaction sends it: strict schema, the operation's own model. */
+/** A request the way supersession sends it: strict schema, the operation's own model. */
 const strictReq = (model?: string): LlmRequest => ({
   system: 'sys',
   messages: [{ role: 'user', content: 'go' }],
@@ -66,7 +65,7 @@ describe('AnthropicLlmClient: which model is sent', () => {
     const create = vi.fn(async () => toolUse());
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
 
-    await client.complete(strictReq(OPERATION_DEFAULT_MODELS[OP_COMPACTION]));
+    await client.complete(strictReq(OPERATION_DEFAULT_MODELS[OP_SUPERSESSION]));
 
     expect((create.mock.calls[0][0] as { model: string }).model).toBe('claude-sonnet-5-5');
   });
@@ -120,13 +119,13 @@ describe('describeOperationTarget', () => {
       claude: { kind: 'anthropic' },
       sonnet: { kind: 'anthropic', model: 'claude-sonnet-5-5' },
     },
-    operations: { compaction: 'sonnet', supersession: 'sonnet' },
+    operations: { supersession: 'sonnet' },
     default: 'claude',
     fallback: 'claude',
   };
 
   it('reports the provider\'s model for an operation routed to a provider that names one', () => {
-    for (const op of [OP_COMPACTION, OP_SUPERSESSION] as const) {
+    for (const op of [OP_SUPERSESSION] as const) {
       expect(describeOperationTarget(op, llm)).toEqual({
         operation: op, provider: 'sonnet', kind: 'anthropic', model: 'claude-sonnet-5-5', modelSource: 'provider',
       });
@@ -140,8 +139,8 @@ describe('describeOperationTarget', () => {
   });
 
   it('reports the built-in model on plain anthropic when no registry is configured', () => {
-    expect(describeOperationTarget(OP_COMPACTION, undefined)).toEqual({
-      operation: OP_COMPACTION, provider: 'anthropic', kind: 'anthropic', model: 'claude-haiku-4-5', modelSource: 'built-in',
+    expect(describeOperationTarget(OP_SUPERSESSION, undefined)).toEqual({
+      operation: OP_SUPERSESSION, provider: 'anthropic', kind: 'anthropic', model: 'claude-haiku-4-5', modelSource: 'built-in',
     });
   });
 
@@ -152,9 +151,9 @@ describe('describeOperationTarget', () => {
         claude: { kind: 'anthropic' },
       },
       // Two providers and no default: an operation that is not mapped selects none.
-      operations: { compaction: 'studio' },
+      operations: { supersession: 'studio' },
     };
-    expect(describeOperationTarget(OP_COMPACTION, local)).toMatchObject({
+    expect(describeOperationTarget(OP_SUPERSESSION, local)).toMatchObject({
       provider: 'studio', kind: 'openai', model: 'qwen3', modelSource: 'provider',
     });
     expect(describeOperationTarget(OP_SUMMARY, local)).toMatchObject({ provider: null, kind: null });

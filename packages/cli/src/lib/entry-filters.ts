@@ -1,7 +1,7 @@
 /**
- * Filter parsing shared by the commands that select entries by date and
- * count: `think compaction retry` / `backfill` (think-cli#120, #121) and
- * `think delete` (think-cli#128). The CLI validates with these so a typo is
+ * Filter parsing for the commands that select entries by date and count:
+ * `think delete` (think-cli#128; `think compaction` used it too until think
+ * 4.0 removed it). The CLI validates with these so a typo is
  * reported before the daemon is asked, and the daemon validates again with
  * the same functions because its RPC is the boundary that touches the data.
  */

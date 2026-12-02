@@ -9,7 +9,7 @@
 think's design used to be "local-first memory, sync via folder." It is now **"agent memory anchored in current intent, retrieved by topic in <100ms."** Three properties drove that redesign; the first and third still hold:
 
 1. **Vector recall** — `recall` becomes a semantic similarity search, not FTS. The agent gets the right entries even when the query and the stored text don't share vocabulary.
-2. **Write-time compaction** — when a memory landed, the daemon folded its trajectory into a single self-contained line (an LLM call). Since think 4.0 writing a memory only stores it, and compaction runs only by hand.
+2. **Write-time compaction** — when a memory landed, the daemon folded its trajectory into a single self-contained line (an LLM call). think 4.0 removed compaction: writing a memory only stores it.
 3. **Resident daemon** — a long-lived process holds the embedding model in memory. CLI calls talk to it over a Unix socket. No cold-start per `recall`.
 
 The point is not "search is faster." The point is that recall becomes **cheap enough to call implicitly on every agent turn**, which inverts the discipline: the agent no longer has to decide *when* to recall — the system recalls *always* and filters to relevance.
@@ -30,7 +30,7 @@ The point is not "search is faster." The point is that recall becomes **cheap en
 ┌─────────────────────────────────────────────────┐
 │  L3: Daemon (resident process)                  │
 │  Embedding model resident, vector search,       │
-│  compaction worker (by hand only), sync loops   │
+│  sync loops                                     │
 └─────────────────────────────────────────────────┘
                        ↕
 ┌─────────────────────────────────────────────────┐
@@ -81,7 +81,7 @@ Two L1 line kinds are not entries: `delete-batch` and `restore-batch` name other
 
 | Kind | Semantics | Compaction? | Supersession check? |
 |---|---|---|---|
-| `memory` | Freeform observation, the sync stream | Only by hand (`think compaction backfill` / `retry`); never at write time | Implicit via compaction |
+| `memory` | Freeform observation, the sync stream | No (removed in think 4.0) | No |
 | `retro` | Durable wisdom about a codebase | No (text preserved exactly) | Yes (LLM marks conflicts) |
 | `event` | Notable thing happened — milestone, decision, incident | No | No (events accumulate, don't conflict) |
 | `tombstone` | Not an entry: `think forget` erasure marker carrying only target `ids`. Peers delete the targeted rows and never re-ingest them. See [cortex-sync-protocol.md](cortex-sync-protocol.md#tombstones-in-l1-and-the-gitfs-adapters) | No | No |
@@ -153,7 +153,7 @@ think reindex [<cortex>]                     # rebuild L2 from L1
 
 **Recall output:** Each result includes the entry ID, kind, cortex provenance (when cross-cortex), and a 200-char content headline. IDs are always printed so `think expand <entry_id>` is reachable directly from recall output.
 
-**`think status` and `think daemon status`:** `think status [<cortex>]` is an alias for `think daemon status`; the optional cortex arg limits output to a single cortex. Both print daemon health, socket state, last-sync timestamps per cortex, and compaction queue depth.
+**`think status` and `think daemon status`:** `think status [<cortex>]` is an alias for `think daemon status`; the optional cortex arg limits output to a single cortex. Both print daemon health, socket state, and last-sync timestamps per cortex.
 
 **`think daemon install`** drops a **user-level** agent (macOS `~/Library/LaunchAgents/`, Linux `~/.config/systemd/user/`). No sudo required. The daemon runs as the current user on login/session start.
 
@@ -171,26 +171,15 @@ Default recall output: top-8 entries, **headlines-by-default** (200-char truncat
 4. Daemon returns: `{ entry_id, status: "stored" }`
 5. CLI prints success to user
 
-That is all a write does: nothing is queued for compaction and no model is called. A memory written while the daemon is stopped is indexed at the next daemon start (the L1 outbox replay) and likewise queued for nothing.
+That is all a write does: no model is called. A memory written while the daemon is stopped is indexed at the next daemon start (the L1 outbox replay).
 
-**Compaction (by hand only):** `think compaction backfill` and `think compaction retry` put entries on the daemon's compaction queue. For each one:
+**No compaction.** think 4.0 removed compaction: its queue, its model call, `think compaction` (which now only says it was removed) and its `think doctor` check. Compacted entries written by an older version stay in L1 and L2 as they were.
 
-1. The worker picks up the entry
-2. Vector search L2 for top-K most similar entries (k=10, recency-weighted, threshold >= 0.6)
-3. **Triage gate:** if no candidates above threshold, skip the LLM call entirely — raw entry IS the current state. Saves ~70% of LLM calls.
-4. If candidates exist, LLM call (compaction prompt)
-5. Daemon writes a NEW entry to L1: `kind=memory, compacted_from=[raw_id], supersedes=[ids], topics=[...]`, content is the compacted line
-6. L2 updated; superseded entries marked, unless `compaction.supersedes` says otherwise: `hold` records each one in the local `supersession_proposals` table and `off` drops them, and in both the L1 line is written with an empty `supersedes`
+For those older entries, recall returns compacted entries and the raw entries they fold, side by side: since think 4.0 it hides nothing.
 
-Recall returns compacted entries and the raw entries they fold, side by side: since think 4.0 it hides nothing.
-
-**What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two marks a compaction leaves are local L2 state on the peer that compacted: `compaction_links` (which raw entries a compaction folds, reported by recall as `compacted_from`) and `superseded_at` / `superseded_by` (which entries the compaction replaced, reported as `superseded_by`). Recall reports both and filters on neither. No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones. The one place a peer does read a pulled `compacted_from` is the backfill scan, which will not compact a raw entry that some peer's compaction already covers.
+**What is shared and what is local.** The compacted entry is an L1 line, so it syncs to every peer. The two marks a compaction leaves are local L2 state on the peer that compacted: `compaction_links` (which raw entries a compaction folds, reported by recall as `compacted_from`) and `superseded_at` / `superseded_by` (which entries the compaction replaced, reported as `superseded_by`). Recall reports both and filters on neither. No ingest path (pull loop, `think reindex`, the sync adapters) applies a pulled line's `supersedes` or `compacted_from` to the local index, so another peer sees the compacted entry as one more entry, next to the raw and superseded ones.
 
 **Upgrading to 4.0.** Migration v25 clears `superseded_at` / `superseded_by` on every memory and empties `supersession_proposals`, once, locally, without bumping `sync_version`. Entries whose embeddings were cleared while hidden are embedded again by the daemon in the background (`daemon/embedding-backfill.ts`), which embeds every live memory that has no embedding after each start. The embedding-prune pass clears only deleted entries' embeddings.
-
-**Backfill.** The daemon never picks up uncompacted entries by itself: not at start and not on a timer (`compaction.startupBackfill`, `startupBackfillCap`, `designated` and `designatedIntervalMinutes` no longer do anything). At start it only clears compaction statuses a stopped daemon left behind (`queued`, `running`, `deferred`) and re-queues none of them. Uncompacted entries are compacted only by hand with `think compaction backfill` (through `lib/compaction-scan.ts`), oldest first, with filters, a limit, a dry run that estimates tokens, and `--no-apply-supersedes`, which records proposed supersessions in the local `supersession_proposals` table instead of applying them.
-
-An entry can only supersede entries with an earlier timestamp; backfill compares an old entry against the whole index, so the rule keeps it from marking newer entries superseded.
 
 ## Write path (kind=retro and kind=event)
 
@@ -244,7 +233,6 @@ shutdown                             → graceful stop
 - **Push**: on any L1 write, debounce 500ms, then `git commit && git push` per cortex
 - **Pull (polling)**: per cortex; active mode every 5-10s (recent CLI traffic), idle mode every 60-120s
 - **Pull (subscribe)**: WebSocket connection to think-serve proxy for near-realtime notifications; on notify, fetch immediately. Falls back to polling if disconnected.
-- **Compaction**: pulls from the in-memory queue (filled only by `think compaction backfill` / `retry`), runs prompts, writes results to L1, indexes into L2
 
 ## Embeddings + vector search
 
@@ -279,7 +267,6 @@ think's current write path is additive, not a hard break from what the pre-daemo
 - L1 JSONL format is additive: new optional fields (`kind`, `compacted_from`, `topics`); older parsers ignore fields they don't recognize.
 - On first launch against an existing L1 repo, entries with no `kind` field are treated as `kind: "memory", compacted_from: null` and indexed into L2.
 - Those entries are NOT retroactively compacted — they remain as raw entries and surface in recall via vector search (FTS remains a secondary fallback).
-- New writes go through the compaction pipeline and coexist with un-compacted legacy entries in the same cortex.
 - **Recall behavior change (historical).** The pre-daemon tool's `recall` used full-text search (exact keyword match); the current `recall` is semantic vector search. Queries that relied on exact keyword matches (error codes, flag names, exact phrases) may return different result sets than they used to.
 - L1 entries migrated from the pre-daemon tool may carry `decisions` and `source_ids` fields; the current write path never writes them and treats them as opaque.
 - **The pre-daemon write tier itself was removed in `3.0.0`.** Every write command now produces a `memory`, an `event`, or a `retro`, through the daemon — there is no other write tier, and `insertEngram` and its callers are deleted from the codebase. Its underlying table is left in place, read-only, for exactly one major version, so the one-shot migration (`think migrate-engrams`, and automatically on first daemon start) can rescue any row a pre-3.0.0 install left stranded there; dropping the table itself is deferred to the major after `3.0.0`.
@@ -288,11 +275,7 @@ think's current write path is additive, not a hard break from what the pre-daemo
 
 | Failure | Behavior |
 |---|---|
-| Compaction LLM fails on the entry | Raw entry remains in L1 as current. An unusable response (twice) marks the entry `permanently_skipped` with reason `content-fault`. Any other error, including a request timeout, is retried with backoff (1s, 4s, 16s, 64s) and then marked `permanently_skipped` with reason `retries-exhausted`. Both are logged loudly, counted by `think doctor`, and re-queued with `think compaction retry`. |
-| Compaction provider unreachable | Connection refused, DNS failure, 5xx or 429: an outage, not a fault of the entry. The job goes back to the head of the queue with `compaction_status = 'deferred'` and no retry budget is spent. The worker waits 30s, doubling to 15 minutes, and resumes when the provider answers. Nothing is marked skipped. |
-| LLM consent or provider config missing | The entry stays pending (`compaction_status` NULL). Fixing the setting and restarting the daemon picks it up. |
 | Supersession LLM fails | Entry stored; supersession queue retries. After N failures, accept no supersession was computed. |
-| Daemon crashes mid-compaction | Raw is durable. On restart the daemon clears every `queued`, `running` and `deferred` status the old process left (none can belong to a live run), re-queues the entries that were `running` or `deferred`, then scans L1 for raw memory entries that still need compaction and re-queues the newest 100. |
 | Daemon crashes mid-write (after L1, before L2) | L1 durable; daemon catches up L2 by walking entries past last-indexed activity_seq. |
 | Stale socket from prior crash | Connect health-check; if dead, unlink and rebind. |
 | Multiple simultaneous CLI processes | Second connects to existing daemon. No contention. |
