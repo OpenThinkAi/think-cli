@@ -20,6 +20,7 @@ import net from 'node:net';
 import { handleRecall } from './recall.js';
 import { handleExpand } from './expand.js';
 import { handleSessionSearches } from './session-searches.js';
+import { handleNoRecallNotice } from './no-recall-notice.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -268,6 +269,7 @@ const builtinMethods: Map<string, MethodHandler> = new Map<string, MethodHandler
   ['recall', handleRecall],
   ['expand', handleExpand],
   ['session_searches', handleSessionSearches],
+  ['no_recall_notice', handleNoRecallNotice],
 ]);
 
 /**

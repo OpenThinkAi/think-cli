@@ -352,12 +352,18 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     expect(methodsCalled()).toEqual(['session_searches', 'about']);
   });
 
-  it('injects nothing, and asks about nothing, when the session has no searches (AC3)', async () => {
-    daemonAnswers({ session_searches: searches(), about: about(aboutMemory('must not appear')) });
+  it('injects no memory, and asks about nothing, when the session has no searches (AC3)', async () => {
+    // The no-recall line (AGT-2850) is covered in no-recall-notice.test.ts; a
+    // session already told gets nothing here.
+    daemonAnswers({
+      session_searches: searches(),
+      about: about(aboutMemory('must not appear')),
+      no_recall_notice: { session_id: 'sess-abc', say: false },
+    });
 
     const parsed = await runHook(payload('this is the first message of a brand new session'));
     expect(parsed).toEqual({});
-    expect(methodsCalled()).toEqual(['session_searches']);
+    expect(methodsCalled()).not.toContain('about');
     expect(mockClose).toHaveBeenCalled();
   });
 
