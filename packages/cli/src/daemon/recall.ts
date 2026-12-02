@@ -1711,6 +1711,27 @@ async function recallSingleCortex(
 // ---------------------------------------------------------------------------
 
 /**
+ * The cortexes the "accessible" scope covers: every locally known cortex,
+ * enumerated via local git refs (no network call). `listLocalBranches()`
+ * uses `git for-each-ref refs/heads/` — sync but does not block on I/O.
+ * Branch names map 1:1 to cortex names. When enumeration fails (repo not
+ * initialised, git not found, etc.) it falls back to the active cortex.
+ * `think tag` (AGT-2843) resolves ids against this same set.
+ */
+export function accessibleCortexNames(
+  activeCortex: string | undefined = getConfig().cortex?.active,
+  caller = 'think recall',
+): string[] {
+  try {
+    return listLocalBranches();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`${caller}: cortex enumeration failed (${msg}); falling back to active cortex\n`);
+    return activeCortex ? [activeCortex] : [];
+  }
+}
+
+/**
  * Fan out the query to all accessible cortexes in parallel, merge
  * results, rerank globally, and truncate to `limit`.
  *
@@ -1742,19 +1763,7 @@ async function recallFederated(
   // AGT-465: read activeCortex once for provenance derivation across all cortex legs.
   const activeCortex = getConfig().cortex?.active;
 
-  // Enumerate locally-known cortexes via local git refs (no network call).
-  // listLocalBranches() uses `git for-each-ref refs/heads/` — sync but does
-  // not block on I/O. Branch names map 1:1 to cortex names. Throws on git
-  // failure (repo not initialised, git not found, etc.).
-  let cortexNames: string[];
-  try {
-    cortexNames = listLocalBranches();
-  } catch (err) {
-    // Enumeration failure — fall back to the active cortex from config if set.
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`think recall: cortex enumeration failed (${msg}); falling back to active cortex\n`);
-    cortexNames = activeCortex ? [activeCortex] : [];
-  }
+  const cortexNames = accessibleCortexNames(activeCortex);
 
   if (cortexNames.length === 0) {
     // Throw rather than silently returning [] — an agent receiving an empty

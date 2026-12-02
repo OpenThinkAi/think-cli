@@ -39,3 +39,37 @@ export function insertTag(cortexName: string, tag: NewTag): number {
   );
   return Number(result.lastInsertRowid);
 }
+
+/**
+ * Write tags into one cortex's index in one transaction (AGT-2843). A memory
+ * already tagged under the identical search text keeps its row: the row's
+ * time is moved to now (and its embedding refreshed to the current model)
+ * instead of a second row being added. Any other tag is a new row.
+ * Returns the memory ids whose existing tag was updated rather than added.
+ */
+export function upsertTags(cortexName: string, tags: NewTag[]): string[] {
+  const db = getCortexDb(cortexName);
+  const update = db.prepare(
+    `UPDATE tags SET created_at = ?, embedding = ?, embedding_model = ?
+     WHERE memory_id = ? AND query = ?`,
+  );
+  const updated: string[] = [];
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const tag of tags) {
+      const at = tag.createdAt ?? new Date().toISOString();
+      const bytes = new Uint8Array(tag.embedding.buffer, tag.embedding.byteOffset, tag.embedding.byteLength);
+      const changed = Number(update.run(at, bytes, tag.embeddingModel, tag.memoryId, tag.query).changes);
+      if (changed > 0) {
+        updated.push(tag.memoryId);
+      } else {
+        insertTag(cortexName, { ...tag, createdAt: at });
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw err;
+  }
+  return updated;
+}
