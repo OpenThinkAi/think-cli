@@ -4,13 +4,12 @@
  * A cortex L2's `embedding` BLOBs (384-dim float32 ≈ 1.5 KB each) dominate both
  * its on-disk size and its per-query RAM cost: the brute-force search backend
  * loads every embedding into memory on each recall (`lib/search-vectors.ts`).
- * Over time, tombstoned and superseded rows accumulate embeddings that recall
- * no longer uses — pure dead weight. Nothing reclaims them automatically, so a
+ * Over time, tombstoned rows accumulate embeddings that recall no longer
+ * uses — pure dead weight. Nothing reclaims them automatically, so a
  * long-lived work cortex grows without bound.
  *
- * This loop runs {@link pruneStaleEmbeddings} (Tier 0: tombstoned rows; Tier 1:
- * rows superseded past a grace window) on a configurable cadence for every
- * local cortex, then VACUUMs to return the freed pages to the OS. Embeddings are
+ * This loop runs {@link pruneStaleEmbeddings} (tombstoned rows only) on a
+ * configurable cadence for every local cortex, then VACUUMs to return the freed pages to the OS. Embeddings are
  * a local, rebuildable index (recomputed by `think reindex`), so pruning loses
  * no content, keyword recall, or L1 source-of-truth — only the vector for a row
  * recall already ignores. The whole thing is automatic: it starts on daemon
@@ -29,8 +28,10 @@
  *   - `config.cortex.pruneIntervalHours` sets the interval. Default
  *     {@link DEFAULT_PRUNE_INTERVAL_HOURS} (24h). A value ≤ 0 disables the loop
  *     entirely — `start()` becomes a no-op.
- *   - Grace window via `config.cortex.pruneSupersededGraceDays` (default
- *     {@link DEFAULT_PRUNE_SUPERSEDED_GRACE_DAYS}).
+ *   - Until think 4.0 the loop also cleared embeddings of rows hidden longer
+ *     than `config.cortex.pruneSupersededGraceDays` (14 days by default).
+ *     4.0 hides nothing, so that step and its setting are gone (AGT-2856);
+ *     the setting is ignored if still present.
  *
  * Unlike the curation loop, the first pass fires shortly after boot (after a
  * short settle delay so it doesn't contend with the startup embed-model-check /
@@ -65,9 +66,6 @@ import { daemonLog } from './log.js';
 /** Default scheduled-prune cadence in hours when config is unset. */
 export const DEFAULT_PRUNE_INTERVAL_HOURS = 24;
 
-/** Default grace window (days) before a superseded row's embedding is eligible. */
-export const DEFAULT_PRUNE_SUPERSEDED_GRACE_DAYS = 14;
-
 /**
  * Settle delay before the first prune pass after daemon boot. Lets the startup
  * embed-model-check / reindex finish so the prune doesn't contend with a full
@@ -93,10 +91,9 @@ export interface PruneLoopHandle {
 
 /**
  * Signature of the function the loop calls to prune one cortex. Exposed as a
- * type so tests can inject a stub via `_pruneOverride`. `graceDays` is the
- * resolved superseded grace window the loop passes through.
+ * type so tests can inject a stub via `_pruneOverride`.
  */
-export type PruneOneFn = (cortex: string, graceDays: number) => void;
+export type PruneOneFn = (cortex: string) => void;
 
 /** Signature of the usage-log age-out the loop runs once per pass. */
 export type UsagePruneFn = (retentionDays: number) => number;
@@ -161,11 +158,6 @@ export class PruneLoop {
     return hours * 60 * 60 * 1000;
   }
 
-  private resolveGraceDays(): number {
-    const days = getConfig().cortex?.pruneSupersededGraceDays ?? DEFAULT_PRUNE_SUPERSEDED_GRACE_DAYS;
-    return Number.isFinite(days) && days >= 0 ? days : DEFAULT_PRUNE_SUPERSEDED_GRACE_DAYS;
-  }
-
   private scheduleNext(delayMs: number, intervalMs: number): void {
     if (this.stopped) return;
     this.currentTimer = setTimeout(() => {
@@ -217,7 +209,7 @@ export class PruneLoop {
         continue;
       }
       try {
-        prune(cortex, this.resolveGraceDays());
+        prune(cortex);
       } catch (err: unknown) {
         this.log(`WARN: prune failed for cortex '${sanitizeForLog(cortex)}': ${msg(err)}`);
       }
@@ -253,12 +245,9 @@ export class PruneLoop {
  * Prune one cortex's stale embeddings, then VACUUM if it freed rows or the
  * free-list already exceeds the churn threshold. Logs a one-line summary only
  * when something actually happened, to keep the daemon log quiet on no-op passes.
- *
- * The `prune` override in the loop is typed `(cortex) => void`; the real
- * function additionally takes `graceDays`, which the loop supplies positionally.
  */
-function pruneOneCortex(cortex: string, graceDays: number): void {
-  const result = pruneStaleEmbeddings(cortex, graceDays);
+function pruneOneCortex(cortex: string): void {
+  const result = pruneStaleEmbeddings(cortex);
 
   if (result.skippedToProtectLastEmbeddings) {
     daemonLog(

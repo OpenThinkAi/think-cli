@@ -17,7 +17,7 @@ vi.mock('../../src/db/engrams.js', () => ({
   getCortexDb: vi.fn(() => { throw new Error('getCortexDb should not be called with _pruneOverride'); }),
 }));
 
-// getConfig → controllable cadence + grace.
+// getConfig → controllable cadence.
 let mockConfig: { cortex?: { pruneIntervalHours?: number; pruneSupersededGraceDays?: number; usageRetentionDays?: number } } = {};
 vi.mock('../../src/lib/config.js', () => ({
   getConfig: vi.fn(() => mockConfig),
@@ -37,7 +37,7 @@ async function tick(ms: number): Promise<void> {
 type Seams = {
   _intervalMsOverride: number;
   _firstDelayMsOverride: number;
-  _pruneOverride: (cortex: string, graceDays: number) => void;
+  _pruneOverride: (cortex: string) => void;
   _usagePruneOverride?: (retentionDays: number) => number;
 };
 
@@ -71,24 +71,24 @@ describe('PruneLoop', () => {
     expect([...new Set(pruned)].sort()).toEqual(['personal', 'stamp-cli', 'think-cli']);
   });
 
-  it('passes the configured grace window through to the prune runner', async () => {
+  it('ignores a leftover pruneSupersededGraceDays: the runner takes only the cortex (AGT-2856)', async () => {
     const { PruneLoop } = await import('../../src/daemon/embedding-prune-loop.js');
     knownCortexes.push('personal');
     mockConfig = { cortex: { pruneSupersededGraceDays: 30 } };
 
-    const graces: number[] = [];
+    const calls: unknown[][] = [];
     const loop = new PruneLoop();
     const seams = loop as unknown as Seams;
     seams._intervalMsOverride = 10;
     seams._firstDelayMsOverride = 5;
-    seams._pruneOverride = (_cortex: string, graceDays: number) => { graces.push(graceDays); };
+    seams._pruneOverride = (...args: unknown[]) => { calls.push(args); };
 
     const handle = loop.start();
     await tick(40);
     handle.stop();
 
-    expect(graces.every(g => g === 30)).toBe(true);
-    expect(graces.length).toBeGreaterThan(0);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every(c => c.length === 1 && c[0] === 'personal')).toBe(true);
   });
 
   it('disabled cadence (pruneIntervalHours = 0) never fires', async () => {

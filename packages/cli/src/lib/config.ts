@@ -126,9 +126,8 @@ export interface CortexConfig {
   /**
    * Cadence, in hours, at which the daemon prunes stale, locally-rebuildable
    * embedding BLOBs from each cortex L2 and VACUUMs reclaimed space. The prune
-   * clears embeddings on tombstoned rows and on rows superseded longer than
-   * {@link pruneSupersededGraceDays} ago — neither of which recall still uses —
-   * so it frees disk and per-query RAM without losing content, keyword recall,
+   * clears embeddings on tombstoned rows, which recall no longer uses, so it
+   * frees disk and per-query RAM without losing content, keyword recall,
    * or the L1 source of truth (cleared rows can be re-embedded via `think
    * reindex`).
    *
@@ -137,13 +136,10 @@ export interface CortexConfig {
    */
   pruneIntervalHours?: number;
   /**
-   * Grace window, in days, before a superseded row's embedding becomes
-   * eligible for pruning. Keeps a freshly-superseded row's vector around
-   * briefly in case it is still a useful recall bridge. Tombstoned rows are
-   * pruned immediately and ignore this. Default: 14. Set to `0` to prune
-   * superseded rows immediately with no grace period — this removes only the
-   * grace delay, not Tier 1 pruning itself (use `pruneIntervalHours = 0` to
-   * disable pruning entirely).
+   * @deprecated think 4.0 (AGT-2856): nothing reads this. It was the grace
+   * window before a hidden row's embedding was cleared; 4.0 hides nothing and
+   * no longer clears live rows' embeddings. Declared so a config that still
+   * carries it type-checks and round-trips through `saveConfig` untouched.
    */
   pruneSupersededGraceDays?: number;
   /**
