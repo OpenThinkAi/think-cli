@@ -69,6 +69,8 @@ describe('think update — block refresh (AGT-1306)', () => {
   });
 
   afterEach(() => {
+    // Failure paths set process.exitCode (#132); never let it leak past a test.
+    process.exitCode = undefined;
     rmSync(npmRoot, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.resetModules();
@@ -323,6 +325,8 @@ describe('think update — version precedence (AGT-1324)', () => {
   });
 
   afterEach(() => {
+    // Failure paths set process.exitCode (#132); never let it leak past a test.
+    process.exitCode = undefined;
     rmSync(npmRoot, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.resetModules();
@@ -626,5 +630,224 @@ describe('think update — version precedence (AGT-1324)', () => {
       expect(installedSpecs).toEqual([]);
       expect(logs.join('\n')).toContain('is ahead of the rc channel (4.0.0-rc.2) — keeping it.');
     });
+  });
+});
+
+/**
+ * Install verification (AGT-2898, think-cli#132). A reported run of `think
+ * update` printed nothing and left no `think` installed. After npm returns,
+ * the command checks that the package, its entry point and the global
+ * `think` shim are all there at the expected version; when not, it names
+ * the problem, prints the recovery command and exits non-zero.
+ *
+ * The temp npm root here uses npm's real POSIX layout
+ * (`<prefix>/lib/node_modules`, shim at `<prefix>/bin/think`) so the shim
+ * check runs. Same mocked seams as above: no npm process ever runs.
+ */
+describe.skipIf(process.platform === 'win32')('think update — install verification (#132)', () => {
+  let prefix: string;
+  let npmRoot: string;
+  let pkgDir: string;
+  let shim: string;
+  let logs: string[];
+  let errors: string[];
+  let prevExitCode: typeof process.exitCode;
+
+  const RECOVERY = 'To recover, run: npm install -g @openthink/think@latest';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prevExitCode = process.exitCode;
+    process.exitCode = undefined;
+    prefix = mkdtempSync(path.join(tmpdir(), 'think-update-verify-'));
+    npmRoot = path.join(prefix, 'lib', 'node_modules');
+    pkgDir = path.join(npmRoot, '@openthink', 'think');
+    shim = path.join(prefix, 'bin', 'think');
+    logs = [];
+    errors = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(' '));
+    });
+    vi.mocked(daemonDrift.inspectDaemon).mockResolvedValue({ reachable: false, version: null });
+    vi.mocked(daemonDrift.needsDaemonRestart).mockReturnValue(false);
+    vi.mocked(blockRefresh.refreshBlocksViaBin).mockReturnValue({ ok: true, refreshed: [], failures: [] });
+  });
+
+  afterEach(() => {
+    process.exitCode = prevExitCode;
+    rmSync(prefix, { recursive: true, force: true });
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  /** A whole install: package.json with a bin entry, the entry file, and the shim. */
+  function install(version: string, opts: { entry?: boolean; shim?: boolean } = {}): void {
+    rmSync(pkgDir, { recursive: true, force: true });
+    mkdirSync(path.join(pkgDir, 'dist'), { recursive: true });
+    writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      JSON.stringify({ version, bin: { think: 'dist/index.js' } }),
+      'utf-8',
+    );
+    if (opts.entry !== false) writeFileSync(path.join(pkgDir, 'dist', 'index.js'), '', 'utf-8');
+    rmSync(shim, { force: true });
+    if (opts.shim !== false) {
+      mkdirSync(path.dirname(shim), { recursive: true });
+      writeFileSync(shim, '', 'utf-8');
+    }
+  }
+
+  function uninstall(): void {
+    rmSync(pkgDir, { recursive: true, force: true });
+    rmSync(shim, { force: true });
+  }
+
+  /** `onInstall` stands in for whatever `npm install -g` leaves behind. */
+  function mockNpm(latest: string, onInstall: () => void): void {
+    mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
+      const a = args ?? [];
+      if (a[0] === 'root' && a[1] === '-g') return npmRoot;
+      if (a[0] === 'view') return latest;
+      if (a[0] === 'install') {
+        onInstall();
+        return '';
+      }
+      throw new Error(`unexpected execFileSync call: npm ${a.join(' ')}`);
+    });
+  }
+
+  async function runUpdate(): Promise<void> {
+    vi.resetModules();
+    const { updateCommand } = await import('../../src/commands/update.js');
+    await updateCommand.parseAsync([], { from: 'user' });
+  }
+
+  it('a whole install at the expected version reports success and exits 0', async () => {
+    install('2.6.0');
+    mockNpm('2.6.1', () => install('2.6.1'));
+
+    await runUpdate();
+
+    expect(logs.join('\n')).toContain('Updated to @openthink/think@2.6.1');
+    expect(errors.join('\n')).not.toContain('To recover');
+    expect(process.exitCode).toBeFalsy();
+    expect(blockRefresh.refreshBlocksViaBin).toHaveBeenCalledWith(pkgDir);
+  });
+
+  it('npm exits 0 but nothing is installed: says so, prints the recovery command, exits 1', async () => {
+    install('2.6.0');
+    mockNpm('2.6.1', uninstall);
+
+    await runUpdate();
+
+    const err = errors.join('\n');
+    expect(err).toContain('npm reported success, but @openthink/think is not installed');
+    expect(err).toContain(RECOVERY);
+    expect(process.exitCode).toBe(1);
+    expect(blockRefresh.refreshBlocksViaBin).not.toHaveBeenCalled();
+  });
+
+  it('the global `think` command is missing after install: exits 1 with the recovery command', async () => {
+    install('2.6.0');
+    mockNpm('2.6.1', () => install('2.6.1', { shim: false }));
+
+    await runUpdate();
+
+    const err = errors.join('\n');
+    expect(err).toContain('Update incomplete: @openthink/think@2.6.1 is on disk');
+    expect(err).toContain(`the \`think\` command (${shim}) is missing`);
+    expect(err).toContain(RECOVERY);
+    expect(logs.join('\n')).not.toContain('Updated to');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("the package's entry point is missing after install: exits 1", async () => {
+    install('2.6.0');
+    mockNpm('2.6.1', () => install('2.6.1', { entry: false }));
+
+    await runUpdate();
+
+    expect(errors.join('\n')).toContain("the package's entry point (dist/index.js) is missing");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('npm exits 0 but the version did not change: exits 1 with the recovery command', async () => {
+    install('2.6.0');
+    mockNpm('2.6.1', () => {});
+
+    await runUpdate();
+
+    const err = errors.join('\n');
+    expect(err).toContain('installed version is 2.6.0, expected 2.6.1');
+    expect(err).toContain(RECOVERY);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('a failed install that removed the old copy says think is no longer installed, exits 1', async () => {
+    install('2.6.0');
+    mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
+      const a = args ?? [];
+      if (a[0] === 'root' && a[1] === '-g') return npmRoot;
+      if (a[0] === 'view') return '2.6.1';
+      if (a[0] === 'install') {
+        uninstall();
+        throw new Error('npm ERR! code ENOTEMPTY');
+      }
+      throw new Error(`unexpected execFileSync call: npm ${a.join(' ')}`);
+    });
+
+    await runUpdate();
+
+    const err = errors.join('\n');
+    expect(err).toContain('Update failed: npm install did not complete (ENOTEMPTY)');
+    expect(err).toContain('think is no longer installed');
+    expect(err).toContain(RECOVERY);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('a permissions failure puts the sudo hint before the recovery command', async () => {
+    install('2.6.0');
+    mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
+      const a = args ?? [];
+      if (a[0] === 'root' && a[1] === '-g') return npmRoot;
+      if (a[0] === 'view') return '2.6.1';
+      if (a[0] === 'install') {
+        throw Object.assign(new Error('Command failed: npm install -g'), {
+          stderr: 'npm error code EACCES\nnpm error syscall rename',
+        });
+      }
+      throw new Error(`unexpected execFileSync call: npm ${a.join(' ')}`);
+    });
+
+    await runUpdate();
+
+    const hint = errors.findIndex((l) => l.includes('fix npm permissions'));
+    const recovery = errors.findIndex((l) => l.includes(RECOVERY));
+    expect(errors.join('\n')).toContain('(EACCES)');
+    expect(hint).toBeGreaterThanOrEqual(0);
+    expect(hint).toBeLessThan(recovery);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('a failed install that left the old copy in place still exits 1', async () => {
+    install('2.6.0');
+    mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
+      const a = args ?? [];
+      if (a[0] === 'root' && a[1] === '-g') return npmRoot;
+      if (a[0] === 'view') return '2.6.1';
+      if (a[0] === 'install') throw new Error('npm ERR! code ETIMEDOUT');
+      throw new Error(`unexpected execFileSync call: npm ${a.join(' ')}`);
+    });
+
+    await runUpdate();
+
+    const err = errors.join('\n');
+    expect(err).toContain('Update failed: npm install did not complete');
+    expect(err).not.toContain('no longer installed');
+    expect(err).toContain(RECOVERY);
+    expect(process.exitCode).toBe(1);
   });
 });

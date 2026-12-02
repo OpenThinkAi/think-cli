@@ -28,6 +28,42 @@ function getInstalledVersion(): string | null {
   }
 }
 
+/**
+ * Check that the installed package can actually run as `think` (#132): the
+ * file its `bin.think` entry names exists inside the package, and the global
+ * `think` shim npm links next to the prefix exists (a dangling symlink counts
+ * as missing). Returns the problems found, empty when the install looks
+ * whole. A check that cannot be made (no `bin` field, an npm root laid out in
+ * a way we don't recognise) is skipped rather than reported.
+ */
+function findInstallProblems(root: string): string[] {
+  const problems: string[] = [];
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
+    const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.think;
+    if (typeof entry === 'string' && !fs.existsSync(path.join(root, entry))) {
+      problems.push(`the package's entry point (${entry}) is missing`);
+    }
+  } catch {
+    problems.push('the package.json could not be read');
+  }
+  // <prefix>/lib/node_modules on POSIX (shim at <prefix>/bin/think),
+  // <prefix>/node_modules on Windows (shim at <prefix>/think.cmd).
+  const npmRoot = path.dirname(path.dirname(root));
+  let shim: string | null = null;
+  if (path.basename(npmRoot) === 'node_modules') {
+    if (process.platform === 'win32') {
+      shim = path.join(path.dirname(npmRoot), 'think.cmd');
+    } else if (path.basename(path.dirname(npmRoot)) === 'lib') {
+      shim = path.join(path.dirname(path.dirname(npmRoot)), 'bin', 'think');
+    }
+  }
+  if (shim && !fs.existsSync(shim)) {
+    problems.push(`the \`think\` command (${shim}) is missing`);
+  }
+  return problems;
+}
+
 function legacyOpenThinkInstalled(): boolean {
   try {
     const npmRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf-8' }).trim();
@@ -247,6 +283,16 @@ export const updateCommand = new Command('update')
     // `--prefer-online` forces npm to check the registry for fresh tag metadata
     // instead of trusting a potentially stale local cache. Without it, npm can
     // silently no-op on `@latest` when its cached latest tag is behind.
+    // Every failure below ends the same way (#132): say what is wrong, give
+    // the one command that recovers, and exit non-zero so a script or agent
+    // running `think update` notices instead of carrying on.
+    const recoveryCommand = `npm install -g ${targetSpec}`;
+    const failUpdate = (lines: string[]): void => {
+      for (const line of lines) console.error(line);
+      console.error(chalk.dim(`  To recover, run: ${recoveryCommand}`));
+      process.exitCode = 1;
+    };
+
     try {
       execFileSync('npm', ['install', '-g', '--prefer-online', targetSpec], {
         encoding: 'utf-8',
@@ -254,35 +300,67 @@ export const updateCommand = new Command('update')
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      console.error(chalk.red(`Update failed. Try manually: npm install -g ${targetSpec}`));
-      if (message.includes('EACCES')) {
-        console.error(chalk.dim('  You may need to run with sudo or fix npm permissions.'));
+      const stderr = String((err as { stderr?: unknown } | null)?.stderr ?? '');
+      // npm's own error code (ENOTEMPTY, ETIMEDOUT, EACCES…) is the most
+      // useful single line of its output; show it when there is one.
+      const npmCode = `${stderr}\n${message}`.match(/npm (?:ERR!|error) code ([A-Z0-9_]+)/)?.[1];
+      // A failed install can still have removed the old copy, which leaves
+      // no `think` at all. Check, so that case is said out loud.
+      const left = getInstalledVersion();
+      const lines = [
+        chalk.red('✗') + ` Update failed: npm install did not complete${npmCode ? ` (${npmCode})` : ''}.`,
+      ];
+      if (!left) {
+        lines.push(
+          chalk.red('✗') +
+            (before
+              ? ' think is no longer installed: the failed install removed the previous copy.'
+              : ' think is not installed globally.'),
+        );
+      } else if (left !== before) {
+        lines.push(chalk.yellow('⚠') + ` The install was left part-way: @openthink/think@${left} is on disk.`);
       }
+      // Read before the recovery command: rerunning it as-is hits EACCES again.
+      if (message.includes('EACCES') || stderr.includes('EACCES')) {
+        lines.push(chalk.dim('  You may need to run with sudo or fix npm permissions.'));
+      }
+      failUpdate(lines);
       return;
     }
 
     // Verify the install actually landed. npm can exit 0 while doing nothing
-    // if its cache thinks the current install satisfies `@latest`.
+    // if its cache thinks the current install satisfies `@latest`, and a
+    // reported run (#132) exited 0 with nothing installed at all.
     const after = getInstalledVersion();
-    if (after && target && after === target) {
+    const afterRoot = after ? getGlobalPackageRoot() : null;
+    const problems = afterRoot ? findInstallProblems(afterRoot) : [];
+    if (!after) {
+      failUpdate([
+        chalk.red('✗') + ' Update failed: npm reported success, but @openthink/think is not installed.',
+      ]);
+    } else if (problems.length > 0) {
+      failUpdate([
+        chalk.red('✗') + ` Update incomplete: @openthink/think@${after} is on disk, but ${problems.join(' and ')}.`,
+      ]);
+    } else if (target && after === target) {
       console.log(chalk.green('✓') + ` Updated to @openthink/think@${after}`);
       syncDaemon(after);
-    } else if (after && before && after !== before) {
+    } else if (before && after !== before) {
       console.log(chalk.green('✓') + ` Updated to @openthink/think@${after}${target ? chalk.dim(` (registry says ${targetLabel} is ${target})`) : ''}`);
       syncDaemon(after);
-    } else if (after && target && after !== target) {
-      console.error(chalk.yellow('⚠') + ` npm reported success but installed version is ${after}, expected ${target}.`);
-      console.error(chalk.dim(`  Try: npm cache clean --force && npm install -g ${targetSpec}`));
-    } else if (after) {
-      console.log(chalk.dim(`Installed version: @openthink/think@${after} (could not verify against registry).`));
+    } else if (target && after !== target) {
+      failUpdate([
+        chalk.red('✗') + ` Update failed: npm reported success but installed version is ${after}, expected ${target}.`,
+        chalk.dim(`  If that keeps happening, clear npm's cache first: npm cache clean --force`),
+      ]);
     } else {
-      console.error(chalk.yellow('⚠') + ' Could not locate the installed package to verify the update.');
+      console.log(chalk.dim(`Installed version: @openthink/think@${after} (could not verify against registry).`));
     }
 
-    // Something is installed on disk at this point in every branch above
-    // except the last (no package could be located at all, in which case
-    // refreshBlocks() itself no-ops since getGlobalPackageRoot() also fails).
-    if (after) refreshBlocks();
+    // Refresh managed blocks only from a whole install: the refresh runs the
+    // installed entry point, which a missing package or a missing entry file
+    // cannot do.
+    if (after && problems.length === 0) refreshBlocks();
 
     if (legacyOpenThinkInstalled()) {
       console.error(
