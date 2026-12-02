@@ -13,6 +13,7 @@ import { initCommand } from './commands/init.js';
 import { auditCommand } from './commands/audit.js';
 import { cortexCommand } from './commands/cortex.js';
 import { recallCommand } from './commands/recall.js';
+import { tagCommand } from './commands/tag.js';
 import { memoryCommand } from './commands/memory.js';
 import { pullCommand } from './commands/pull.js';
 import { pauseCommand, resumeCommand } from './commands/pause.js';
@@ -69,6 +70,7 @@ export function buildProgram(): Command {
   program.addCommand(auditCommand);
   program.addCommand(cortexCommand);
   program.addCommand(recallCommand);
+  program.addCommand(tagCommand);
   program.addCommand(memoryCommand);
   program.addCommand(pullCommand);
   program.addCommand(pauseCommand);

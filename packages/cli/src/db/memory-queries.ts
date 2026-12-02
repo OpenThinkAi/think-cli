@@ -336,3 +336,18 @@ export function getMemoryByEpisodeKey(cortexName: string, episodeKey: string): M
   ).get(episodeKey) as unknown as MemoryRow | undefined;
   return row ?? null;
 }
+
+/**
+ * AGT-2843: ids of live memories whose id starts with `prefix` (a full id is
+ * its own prefix), at most `limit` of them, in id order. `think tag` resolves
+ * the ids it is given with this, so a shortened id from a recall response
+ * works. The prefix is matched case-sensitively as a range on the primary
+ * key; the caller checks it holds only UUID characters.
+ */
+export function findLiveMemoryIdsByPrefix(cortexName: string, prefix: string, limit: number): string[] {
+  const db = getCortexDb(cortexName);
+  const rows = db.prepare(
+    `SELECT id FROM memories WHERE id >= ? AND id < ? AND deleted_at IS NULL ORDER BY id LIMIT ?`,
+  ).all(prefix, `${prefix}￿`, limit) as { id: string }[];
+  return rows.map((r) => r.id);
+}

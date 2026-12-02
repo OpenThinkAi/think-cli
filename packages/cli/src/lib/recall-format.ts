@@ -41,7 +41,7 @@ export interface FormatOptions {
 }
 
 // AGT-2839: minimum length of a displayed short id. Ids are 36-character
-// UUIDs; `think tag` (a separate 4.0 change) takes a shortened id.
+// UUIDs; `think tag` accepts a shortened id that matches one memory.
 const SHORT_ID_MIN = 8;
 // A short id never grows past a full UUID.
 const SHORT_ID_MAX = 36;
