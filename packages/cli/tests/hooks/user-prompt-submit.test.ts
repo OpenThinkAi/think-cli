@@ -75,6 +75,7 @@ import { handleAbout, resetAboutQueryVectorsForTest, type AboutMemory } from '..
 import {
   handleSessionSearches,
   handleSessionSeen,
+  handleSessionCompacted,
   recordSessionSearch,
   resetSessionSearchesForTest,
 } from '../../src/daemon/session-searches.js';
@@ -143,6 +144,17 @@ function contextOf(parsed: unknown): string {
 }
 
 /** The payload shape Claude Code documents for UserPromptSubmit. */
+/** What Claude Code sends on `SessionStart`; `source: 'compact'` after a compaction. */
+function startPayload(source: string, sessionId = 'sess-abc'): Record<string, unknown> {
+  return {
+    hook_event_name: 'SessionStart',
+    source,
+    session_id: sessionId,
+    transcript_path: `/home/user/.claude/projects/x/${sessionId}.jsonl`,
+    cwd: '/home/user',
+  };
+}
+
 function payload(prompt: string, sessionId = 'sess-abc'): Record<string, unknown> {
   return {
     hook_event_name: 'UserPromptSubmit',
@@ -474,6 +486,28 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     expect(await runHook(payload('what was decided in the last meeting?'))).toEqual({});
   });
 
+  it('after a compaction, resets the seen-list and injects nothing (AGT-2849)', async () => {
+    daemonAnswers({ session_compacted: { session_id: 'sess-abc' } });
+    expect(await runHook(startPayload('compact'))).toEqual({});
+    expect(mockCall).toHaveBeenCalledTimes(1);
+    expect(mockCall).toHaveBeenCalledWith('session_compacted', { session_id: 'sess-abc' }, HOOK_TIMEOUT_MS);
+    expect(mockConnect).toHaveBeenCalledWith({ spawn: false });
+    expect(mockClose).toHaveBeenCalled();
+  });
+
+  it('ignores any other session start, and does not connect (AGT-2849)', async () => {
+    for (const source of ['startup', 'resume', 'clear', undefined]) {
+      expect(await runHook({ ...startPayload('x'), source })).toEqual({});
+    }
+    expect(mockConnect).not.toHaveBeenCalled();
+  });
+
+  it('after a compaction, fails open when the daemon is too old to know session_compacted (AGT-2849)', async () => {
+    daemonAnswers({});
+    expect(await runHook(startPayload('compact'))).toEqual({});
+    expect(mockClose).toHaveBeenCalled();
+  });
+
   it('emits empty object when stdin is malformed JSON', async () => {
     const parsed = await runHookRaw('not valid json{{{');
     expect(parsed).toEqual({});
@@ -519,6 +553,7 @@ describe('main() against the real session_searches and about handlers (AGT-2847)
     session_searches: handleSessionSearches,
     about: handleAbout,
     session_seen: handleSessionSeen,
+    session_compacted: handleSessionCompacted,
   };
 
   function memory(id: string, content: string): void {
@@ -665,5 +700,30 @@ describe('main() against the real session_searches and about handlers (AGT-2847)
 
     expect(await runHook(payload('next', 'sess-8'))).toEqual({});
     expect(contextOf(await runHook(payload('next', 'sess-9')))).toContain('rotate tokens every 30 days');
+  });
+
+  it('injects again, after a compaction, what the session had seen before it (AGT-2849 AC2)', async () => {
+    // ID_1 was returned by a recall; ID_2 the hook injected.
+    recordSessionSearch('sess-10', 'auth token rotation', [ID_1]);
+    recordSessionSearch('sess-10', 'folio cookbook sync', []);
+    const first = contextOf(await runHook(payload('first', 'sess-10')));
+    expect(first).toContain('folio syncs over wifi');
+    expect(first).not.toContain('rotate tokens every 30 days');
+    expect(await runHook(payload('second', 'sess-10'))).toEqual({});
+
+    expect(await runHook(startPayload('compact', 'sess-10'))).toEqual({});
+
+    const after = contextOf(await runHook(payload('third', 'sess-10')));
+    expect(after).toContain('rotate tokens every 30 days');
+    expect(after).toContain('folio syncs over wifi');
+    // Then never twice again, until the next compaction.
+    expect(await runHook(payload('fourth', 'sess-10'))).toEqual({});
+  });
+
+  it('a recall after the compaction counts as seen again (AGT-2849)', async () => {
+    recordSessionSearch('sess-11', 'auth token rotation', [ID_1]);
+    await runHook(startPayload('compact', 'sess-11'));
+    recordSessionSearch('sess-11', 'auth token rotation', [ID_1]);
+    expect(await runHook(payload('next', 'sess-11'))).toEqual({});
   });
 });

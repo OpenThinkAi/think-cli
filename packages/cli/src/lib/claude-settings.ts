@@ -38,7 +38,8 @@ export interface HookCommandEntry {
  * ```
  *
  * An empty-string `matcher` means "always fire", which is appropriate for
- * `UserPromptSubmit` context injection.
+ * `UserPromptSubmit` context injection. The `SessionStart` entry uses the
+ * `compact` matcher so it fires only after a compaction.
  */
 export interface HookMatcherGroup {
   matcher: string;
@@ -49,6 +50,7 @@ export interface HookMatcherGroup {
 export interface ClaudeSettings {
   hooks?: {
     UserPromptSubmit?: HookMatcherGroup[];
+    SessionStart?: HookMatcherGroup[];
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -322,19 +324,93 @@ function isOurHookEntry(entry: unknown, scriptBasename: string): boolean {
 }
 
 /**
- * Add a `UserPromptSubmit` hook entry for the given script path.
+ * The Claude Code hook events think registers its hook script for, each with
+ * its matcher:
+ *
+ * - `UserPromptSubmit`, matcher `''` (every prompt): injects context.
+ * - `SessionStart`, matcher `'compact'`: raised once a session's context has
+ *   been compacted, so the hook resets the session's seen-list (AGT-2849,
+ *   D-18). The matcher keeps it from firing on any other session start.
+ */
+export const HOOK_REGISTRATIONS: ReadonlyArray<{ event: string; matcher: string }> = [
+  { event: 'UserPromptSubmit', matcher: '' },
+  { event: 'SessionStart', matcher: 'compact' },
+];
+
+/** Add think's entry for one event; true if the settings changed. */
+function addEventEntry(
+  hooks: Record<string, unknown>,
+  event: string,
+  matcher: string,
+  scriptPath: string,
+): boolean {
+  const existing = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
+  const expectedCommand = buildHookCommand(scriptPath);
+
+  // Check if the correct new-shape entry is already present
+  const alreadyCorrect = existing.some(
+    (entry) =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      (entry as Record<string, unknown>)['matcher'] === matcher &&
+      Array.isArray((entry as Record<string, unknown>)['hooks']) &&
+      ((entry as Record<string, unknown>)['hooks'] as unknown[]).some(
+        (inner) =>
+          typeof inner === 'object' &&
+          inner !== null &&
+          (inner as Record<string, unknown>)['command'] === expectedCommand,
+      ),
+  );
+  if (alreadyCorrect) {
+    hooks[event] = existing;
+    return false;
+  }
+
+  // Remove any existing entries (old flat shape or new shape) pointing at our script
+  const scriptBasename = path.basename(scriptPath);
+  const cleaned = existing.filter((entry) => !isOurHookEntry(entry, scriptBasename));
+
+  // Add the correct matcher-group entry
+  cleaned.push({ matcher, hooks: [{ type: 'command', command: expectedCommand }] });
+  hooks[event] = cleaned;
+  return true;
+}
+
+/** Remove think's entries for one event; true if any were removed. */
+function removeEventEntries(
+  hooks: Record<string, unknown>,
+  event: string,
+  scriptBasename: string,
+): boolean {
+  const list = hooks[event];
+  if (!Array.isArray(list)) return false;
+  const after = list.filter((entry) => !isOurHookEntry(entry, scriptBasename));
+  if (after.length === list.length) return false;
+  if (after.length === 0) {
+    delete hooks[event];
+  } else {
+    hooks[event] = after;
+  }
+  return true;
+}
+
+/**
+ * Register the hook script for every event in {@link HOOK_REGISTRATIONS}:
+ * `UserPromptSubmit` and `SessionStart` (compaction).
  *
  * Writes the correct matcher-group shape required by Claude Code:
  *   `{ matcher: '', hooks: [{ type: 'command', command: 'node "…"' }] }`
  *
- * Migration: any existing entries in either the old flat shape or the new
- * matcher-group shape that reference `user-prompt-submit.js` are removed
- * first, then the single correct entry is added.  This makes re-running
- * `think hook install` idempotent and self-healing for users on alpha.4–alpha.8.
+ * Migration: per event, any existing entries in either the old flat shape or
+ * the new matcher-group shape that reference `user-prompt-submit.js` are
+ * removed first, then the single correct entry is added.  This makes
+ * re-running `think hook install` idempotent and self-healing for users on
+ * alpha.4–alpha.8, and adds the compaction registration to an install that
+ * predates it.
  *
- * Unrelated `UserPromptSubmit` entries (hooks not from think) are preserved.
+ * Unrelated entries (hooks not from think) are preserved.
  *
- * Returns `'already_installed'` if our entry is already present in the
+ * Returns `'already_installed'` if every entry is already present in the
  * correct shape (no changes needed), `'installed'` otherwise.
  */
 export function addHookEntry(
@@ -344,49 +420,16 @@ export function addHookEntry(
   if (!settings.hooks) {
     settings.hooks = {};
   }
-  if (!settings.hooks.UserPromptSubmit) {
-    settings.hooks.UserPromptSubmit = [];
+  let changed = false;
+  for (const { event, matcher } of HOOK_REGISTRATIONS) {
+    if (addEventEntry(settings.hooks, event, matcher, scriptPath)) changed = true;
   }
-
-  const existing = settings.hooks.UserPromptSubmit as unknown[];
-  const expectedCommand = buildHookCommand(scriptPath);
-
-  // Check if the correct new-shape entry is already present
-  const alreadyCorrect = existing.some(
-    (entry) =>
-      typeof entry === 'object' &&
-      entry !== null &&
-      (entry as Record<string, unknown>)['matcher'] === '' &&
-      Array.isArray((entry as Record<string, unknown>)['hooks']) &&
-      ((entry as Record<string, unknown>)['hooks'] as unknown[]).some(
-        (inner) =>
-          typeof inner === 'object' &&
-          inner !== null &&
-          (inner as Record<string, unknown>)['command'] === expectedCommand,
-      ),
-  );
-
-  if (alreadyCorrect) {
-    return 'already_installed';
-  }
-
-  // Remove any existing entries (old flat shape or new shape) pointing at our script
-  const scriptBasename = path.basename(scriptPath);
-  const cleaned = existing.filter((entry) => !isOurHookEntry(entry, scriptBasename));
-
-  // Add the correct matcher-group entry
-  cleaned.push({
-    matcher: '',
-    hooks: [{ type: 'command', command: expectedCommand }],
-  } as unknown as HookMatcherGroup);
-
-  settings.hooks.UserPromptSubmit = cleaned as HookMatcherGroup[];
-  return 'installed';
+  return changed ? 'installed' : 'already_installed';
 }
 
 /**
- * Remove all `UserPromptSubmit` hook entries pointing at the hook script
- * identified by `scriptPath`.
+ * Remove every hook entry pointing at the hook script identified by
+ * `scriptPath`, for each event in {@link HOOK_REGISTRATIONS}.
  *
  * Match is by basename (`path.basename(scriptPath)`), which covers both:
  *   - the old flat shape (alpha.4–alpha.8): `{ type: 'command', command: '<path>' }`
@@ -395,29 +438,25 @@ export function addHookEntry(
  * Basename matching also catches stale entries written by a different install
  * prefix on the same machine (e.g. a user who switched npm prefix between
  * installs), which is the upgrade-self-heal case this function exists for.
- * Unrelated `UserPromptSubmit` entries (hooks not from think) are preserved.
+ * Unrelated entries (hooks not from think) are preserved.
  *
  * Returns `'removed'` if at least one entry was removed, `'not_found'` otherwise.
- * Cleans up empty `UserPromptSubmit` arrays and empty `hooks` objects.
+ * Cleans up empty event arrays and empty `hooks` objects.
  */
 export function removeHookEntry(
   settings: ClaudeSettings,
   scriptPath: string,
 ): 'removed' | 'not_found' {
-  const list = settings.hooks?.UserPromptSubmit as unknown[] | undefined;
-  if (!list) return 'not_found';
+  if (!settings.hooks) return 'not_found';
 
   const scriptBasename = path.basename(scriptPath);
-  const before = list.length;
-  const after = list.filter((entry) => !isOurHookEntry(entry, scriptBasename));
-  if (after.length === before) return 'not_found';
-
-  if (after.length === 0) {
-    delete settings.hooks!.UserPromptSubmit;
-  } else {
-    settings.hooks!.UserPromptSubmit = after as HookMatcherGroup[];
+  let removed = false;
+  for (const { event } of HOOK_REGISTRATIONS) {
+    if (removeEventEntries(settings.hooks, event, scriptBasename)) removed = true;
   }
-  if (settings.hooks && Object.keys(settings.hooks).length === 0) {
+  if (!removed) return 'not_found';
+
+  if (Object.keys(settings.hooks).length === 0) {
     delete settings.hooks;
   }
 

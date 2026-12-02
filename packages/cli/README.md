@@ -51,7 +51,7 @@ think brief --context think-cli                       # task-start brief: your c
 
 # The daemon, and the two surfaces that talk to it
 think daemon status                                   # running state, pid, socket path, version
-think hook install                                    # Claude Code UserPromptSubmit hook → think about the session's searches on every prompt (until the first recall, at most a one-line nudge to run one)
+think hook install                                    # Claude Code UserPromptSubmit hook → think about the session's searches on every prompt (until the first recall, at most a one-line nudge to run one); also runs after a compaction, so what the session saw can be injected again
 think mcp install                                     # MCP server → agent-initiated recall mid-turn
 
 # Health
@@ -501,8 +501,8 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think reindex` | `[cortex]` | Rebuild the search index for one or all cortexes from the raw log |
 | `think past-recalls` |  | List past recalls from Claude Code transcripts, one JSON object per line |
 | `think hook` |  | Manage Claude Code hook integration for think. |
-| `think hook install` |  | Register the think UserPromptSubmit hook in Claude Code settings. |
-| `think hook uninstall` |  | Remove the think UserPromptSubmit hook from Claude Code settings. |
+| `think hook install` |  | Register the think hook in Claude Code (each prompt, and after a compaction). |
+| `think hook uninstall` |  | Remove both think hook registrations from Claude Code settings. |
 | `think mcp` |  | Manage the think MCP server (start in stdio mode, or install/uninstall). |
 | `think mcp install` |  | Register the think MCP server in Claude Code MCP config. |
 | `think mcp uninstall` |  | Remove the think MCP server from Claude Code MCP config. |

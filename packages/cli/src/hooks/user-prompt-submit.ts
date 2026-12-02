@@ -32,6 +32,14 @@
  * beside the session's searches (D-19). When nothing new is found the hook
  * prints the empty result.
  *
+ * Compaction (AGT-2849, D-18): the seen-list resets when the session's context
+ * is compacted, since the agent has then lost what it had. `think hook
+ * install` registers this same script for Claude Code's `SessionStart` event
+ * with the `compact` matcher, which Claude Code raises once a compaction has
+ * finished. On that event the hook calls the daemon's `session_compacted`
+ * method and prints the empty result; it injects nothing then. The session's
+ * searches are kept, so the next prompt can inject again what was seen before.
+ *
  * With no searches in the session there is nothing to look up. That is every
  * session's first message, until the agent's first recall (D-42), and every
  * message after a daemon restart, which forgets the searches. On such a
@@ -48,6 +56,10 @@
  *     transcript_path: string; cwd: string }
  *
  * `session_id` is read, and `prompt` only for its trimmed length.
+ *
+ * Or, after a compaction (registered with the `compact` matcher):
+ *   { hook_event_name: "SessionStart"; source: "compact"; session_id: string;
+ *     transcript_path: string; cwd: string }
  *
  * Output (stdout, JSON):
  *   { hookSpecificOutput: { hookEventName: "UserPromptSubmit"; additionalContext: string } }
@@ -204,6 +216,7 @@ export async function main(
   // (D-21). It is never a search text (D-17).
   let sessionId: string;
   let substantial = false;
+  let compacted = false;
   try {
     const raw = await readStdin(stdin);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -214,6 +227,15 @@ export async function main(
       return;
     }
     sessionId = id;
+    if (parsed['hook_event_name'] === 'SessionStart') {
+      // Only a compaction resets the seen-list (AGT-2849); any other start
+      // (a stray registration) is answered with nothing.
+      if (parsed['source'] !== 'compact') {
+        writeEmpty(stdout);
+        return;
+      }
+      compacted = true;
+    }
     // The message is used for its length only (D-21), never as a search.
     const prompt = parsed['prompt'];
     substantial = typeof prompt === 'string' && prompt.trim().length >= NOTICE_MIN_PROMPT_LENGTH;
@@ -231,6 +253,19 @@ export async function main(
     client = await connectDaemon({ spawn: false });
   } catch {
     // Daemon not running or unexpected connect error — fail open silently.
+    writeEmpty(stdout);
+    return;
+  }
+
+  // ── 3a. After a compaction: reset the seen-list, inject nothing ─────────
+  if (compacted) {
+    try {
+      await client.call('session_compacted', { session_id: sessionId }, HOOK_TIMEOUT_MS);
+    } catch {
+      // An older daemon or a timeout — fail open; memories stay seen.
+    } finally {
+      try { client.close(); } catch { /* best-effort */ }
+    }
     writeEmpty(stdout);
     return;
   }
