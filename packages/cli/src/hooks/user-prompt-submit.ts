@@ -58,6 +58,12 @@
  * and returns empty output at once instead of waiting out the daemon's spawn
  * window (up to 90s before AGT-2842). The next CLI command that needs the
  * daemon starts it.
+ *
+ * The daemon embeds a search text the first time it is asked about and keeps
+ * the vector in memory. The first message after a burst of new recalls, or
+ * after the embedding model was unloaded, can therefore run past the budget
+ * and inject nothing; the daemon finishes the work, and the next message is
+ * answered from the kept vectors.
  */
 
 import fs from 'node:fs';

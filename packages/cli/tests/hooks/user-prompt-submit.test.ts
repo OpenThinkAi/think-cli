@@ -75,6 +75,7 @@ import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory } from '../../src/db/memory-queries.js';
 import { insertTag } from '../../src/db/tag-queries.js';
 import { saveConfig, type Config } from '../../src/lib/config.js';
+import { recallParagraph } from '../../src/lib/recall-mode.js';
 import * as embedModule from '../../src/lib/embed.js';
 import * as gitModule from '../../src/lib/git.js';
 
@@ -440,6 +441,23 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     const parsed = await runHookRaw('not valid json{{{');
     expect(parsed).toEqual({});
     expect(mockConnect).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// What agents are told about the hook
+// ---------------------------------------------------------------------------
+
+describe('the managed block where the hook is registered', () => {
+  // The hook injects nothing until the agent has run a recall, so the
+  // instructions must not tell agents the hook recalls for them. If the
+  // hook's behaviour changes, this copy changes with it.
+  it.each(['hook', 'both'] as const)('tells agents to run recall, and that the hook does not replace it (%s)', (variant) => {
+    const text = recallParagraph(variant);
+    expect(text).toContain('Run `think recall "<topic>"`');
+    expect(text).toContain('adds memories tagged under searches already run in this session');
+    expect(text).toContain('does not replace recall');
+    expect(text).not.toMatch(/auto-injected|on every turn|don't need to/i);
   });
 });
 

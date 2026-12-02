@@ -221,7 +221,8 @@ export async function handleAbout(params: Record<string, unknown>): Promise<Abou
   for (const [cortex, tags] of tagsByCortex) {
     for (const tag of tags) {
       // The tag's closeness is to the closest of the search texts asked about.
-      // A stored vector of another length cannot be compared; skip it.
+      // A stored vector of another length cannot be compared: it is skipped,
+      // which leaves -Infinity here, below any threshold.
       let similarity = -Infinity;
       for (const queryVec of queryVecs) {
         if (tag.embedding.length !== queryVec.length) continue;
