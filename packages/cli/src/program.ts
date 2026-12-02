@@ -16,6 +16,7 @@ import { recallCommand } from './commands/recall.js';
 import { tagCommand } from './commands/tag.js';
 import { untagCommand } from './commands/untag.js';
 import { aboutCommand } from './commands/about.js';
+import { pastRecallsCommand } from './commands/past-recalls.js';
 import { memoryCommand } from './commands/memory.js';
 import { pullCommand } from './commands/pull.js';
 import { pauseCommand, resumeCommand } from './commands/pause.js';
@@ -92,6 +93,7 @@ export function buildProgram(): Command {
   program.addCommand(briefCommand);
   program.addCommand(daemonCommand);
   program.addCommand(reindexCommand);
+  program.addCommand(pastRecallsCommand);
   program.addCommand(hookCommand);
   program.addCommand(mcpCommand);
   program.addCommand(usageCommand);
