@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { v4 as uuidv4 } from 'uuid';
 import { getThinkConfigDir } from './paths.js';
+import { retiredSettingsInConfig, retiredSettingsNotes } from './retired-settings.js';
 
 export interface FsBackendConfig {
   /**
@@ -87,7 +88,7 @@ export interface CortexConfig {
    * @deprecated think-3 (AGT-1303): nothing reads this. It paced the removed
    * `think curate`. Declared so a config that still carries it type-checks and
    * round-trips through `saveConfig` untouched; `getConfig` prints a one-line
-   * "no longer used" note instead of failing. See RETIRED_CORTEX_KEYS.
+   * "no longer used" note instead of failing. See lib/retired-settings.ts.
    */
   curateEveryN?: number;
   /** @deprecated think-3 (AGT-1303): unread — see `curateEveryN`. */
@@ -432,8 +433,9 @@ export interface LlmConfig {
    *   `summary`          `think summary`
    *   `dashboard`        `think dashboard` status digest
    *   `long-term`        `think long-term backfill`
-   *   `supersession`     unrouted since think 4.0 (retro dedupe was removed)
-   *   `compaction`       unrouted since think 4.0 (compaction was removed)
+   *
+   * Retired in think 4.0 (accepted with a note, see RETIRED_OPERATIONS in
+   * lib/retired-settings.ts): `compaction`, `supersession`.
    *
    * NOT routable: the dashboard's `ask` is agentic (multi-turn, MCP tools) and
    * does not fit the one-shot client contract — it stays on the Agent SDK. See
@@ -698,10 +700,11 @@ export interface TrustTiersConfig {
 }
 
 /**
- * Compaction was removed in think 4.0 (AGT-2854): nothing reads `enabled`,
- * `triageThreshold`, `supersedes` or `glossaryPath` any more. The block is
- * kept so an existing config or team document still loads; retiring the
- * keys with a note is AGT-2858. `supersedeMinCosine` is not read either:
+ * Compaction was removed in think 4.0 (AGT-2854), and every key in this
+ * block is retired (AGT-2858): a config that carries one still loads, and
+ * `getConfig` prints one "retired in think 4.0" note (lib/retired-settings.ts).
+ * The type is kept so such a config type-checks and round-trips through
+ * `saveConfig` untouched. Nothing reads `supersedeMinCosine` either:
  * retro supersession was removed too (AGT-2859).
  */
 export interface CompactionConfig {
@@ -759,10 +762,8 @@ export interface CompactionConfig {
    *            `think supersession list --proposed`.
    *   "off"    hide nothing and record nothing.
    *
-   * No longer used: compaction was removed in think 4.0. A team settings
-   * document can still supply a value;
-   * `resolveSupersedesMode()` in `lib/compaction-config.ts` applies
-   * local-over-team precedence.
+   * Retired: compaction was removed in think 4.0. Nothing reads it, and a
+   * team document that sets it has the key listed as retired.
    *
    * Default: "apply"
    */
@@ -783,10 +784,8 @@ export interface CompactionConfig {
   /**
    * The four backfill settings below no longer do anything (think 4.0,
    * AGT-2853): the daemon picks nothing up for compaction by itself, not at
-   * start and not on a timer. They are kept so an existing config or team
-   * document still loads; the daemon logs once at start when one is set.
-   * `startupBackfill` is still shown by `think team show`
-   * (`resolveBackfillConfig()` in `lib/compaction-config.ts`).
+   * start and not on a timer. Retired like the rest of the block; the daemon
+   * logs once at start when one is set.
    */
   startupBackfill?: 'own' | 'all' | 'off';
   /** No longer used (see `startupBackfill`). */
@@ -888,36 +887,22 @@ export function saveConfig(config: Config): void {
 // rewritten on the first call so subsequent processes never re-warn.
 let legacyServerWarned = false;
 
-/**
- * Config keys that think-3 (AGT-1303) stopped reading when the engram write
- * tier was deleted, with the reason to show the owner.
- *
- * Unlike `cortex.server` above, these are NOT pruned from the file: they are
- * inert, the user may have set them deliberately, and rewriting someone's
- * config to delete a harmless key is a worse trade than one line of stderr.
- * The note is advisory — never an error, never a non-zero exit — so a config
- * carrying one keeps working exactly as it does without it.
- */
-const RETIRED_CORTEX_KEYS: Readonly<Record<string, string>> = {
-  // The three AC6 names explicitly...
-  curateEveryN: 'paced `think curate`',
-  engramTTLDays: 'set the engram tier TTL',
-  curatorPromptCharCap: 'capped the engram curation prompt',
-  // ...plus every other cortex key the same deletion orphaned. They were all
-  // read only by `think curate` or its prompt assembler, so a user who set
-  // one has exactly the same dead setting and deserves the same one line.
-  selectivity: 'tuned the engram curator',
-  granularity: 'tuned the engram curator',
-  maxMemoriesPerRun: 'capped memories per `think curate` run',
-  confirmBeforeCommit: 'prompted before `think curate` wrote memories',
-  idleWindowMinutes: 'gated `think curate --if-idle`',
-  staleWindowMinutes: 'gated `think curate --if-idle`',
-};
-
+// Retired settings (lib/retired-settings.ts) are NOT pruned from the file:
+// they are inert, the user may have set them deliberately, and rewriting
+// someone's config to delete a harmless key is a worse trade than one line of
+// stderr. The note is advisory — never an error, never a non-zero exit — so a
+// config carrying one keeps working exactly as it does without it.
+//
 // Same once-per-process guard as legacyServerWarned: getConfig() is called
 // many times per invocation (every command, plus the daemon's loops), and the
 // note is a nudge, not a log stream.
 let retiredKeysWarned = false;
+const retiredKeysNoted = new Set<string>();
+
+/** The retired keys this process's "retired" note has already named. */
+export function retiredKeysNotedThisProcess(): ReadonlySet<string> {
+  return retiredKeysNoted;
+}
 
 export function getConfig(): Config {
   const fp = configPath();
@@ -969,15 +954,12 @@ export function getConfig(): Config {
       }
       saveConfig(parsed);
     }
-    if (!retiredKeysWarned && parsed.cortex) {
-      const cortex = parsed.cortex as unknown as Record<string, unknown>;
-      const present = Object.keys(RETIRED_CORTEX_KEYS).filter((k) => cortex[k] !== undefined);
-      if (present.length > 0) {
+    if (!retiredKeysWarned) {
+      const retired = retiredSettingsInConfig(parsed);
+      if (retired.length > 0) {
         retiredKeysWarned = true;
-        const listed = present.map((k) => `cortex.${k} (${RETIRED_CORTEX_KEYS[k]})`).join(', ');
-        process.stderr.write(
-          `think: ${listed} ${present.length === 1 ? 'is' : 'are'} no longer used — the engram tier was removed in think 3. Safe to delete from ${fp}.\n`,
-        );
+        for (const setting of retired) retiredKeysNoted.add(setting.key);
+        for (const line of retiredSettingsNotes(retired, fp)) process.stderr.write(`${line}\n`);
       }
     }
     return parsed;

@@ -90,14 +90,13 @@ function printDocument(parsed: TeamDocumentParse): void {
     lines.push(`cortex.llm.operations.${op}  ${describe(sel)}`);
   }
   if (s.llm?.fallback) lines.push(`cortex.llm.fallback  ${s.llm.fallback === 'skip' ? 'skip' : describe(s.llm.fallback)}`);
-  if (s.compaction?.startupBackfill) lines.push(`compaction.startupBackfill  ${s.compaction.startupBackfill}`);
-  if (s.compaction?.supersedes) lines.push(`compaction.supersedes  ${s.compaction.supersedes}`);
   if (s.addendum) {
     lines.push(`addendum  ${s.addendum.length} characters, sha256 ${addendumHash(s.addendum)}`);
   }
   if (lines.length === 0) lines.push(chalk.dim('(the document sets nothing)'));
   for (const line of lines) console.log(`  ${line}`);
   for (const key of parsed.ignored) console.log(chalk.yellow(`  ignored (not a known setting): ${key}`));
+  for (const key of parsed.retired) console.log(chalk.dim(`  ignored (retired in think 4.0): ${key}`));
 }
 
 /** Notes and warnings arrive as finished sentences. */
@@ -195,6 +194,7 @@ const showSubcommand = new Command('show')
             valid: parsed ? parsed.ok : null,
             errors: parsed?.errors ?? [],
             ignored: parsed?.ignored ?? [],
+            retired: parsed?.retired ?? [],
             settings: parsed?.ok ? { ...parsed.settings, addendum: undefined } : null,
             effective: trusted ? rows : [],
             appliedAt: state.applied?.appliedAt ?? null,

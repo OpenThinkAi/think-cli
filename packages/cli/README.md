@@ -118,7 +118,7 @@ Supported, over the git backend — it's what the daemon's push-debouncer, pull 
 
 #### No compaction on a shared cortex
 
-Writing a memory only stores it: `think sync` makes no model call, and nothing compacts memories, on any machine. think 4.0 removed compaction along with `think compaction`, which now only says it was removed. The settings that steered it (`compaction.enabled`, `triageThreshold`, `supersedes`, `glossaryPath` and the backfill keys) no longer do anything; the daemon log says so at start for the backfill keys. Compacted entries an older version wrote stay in the cortex and are still searched.
+Writing a memory only stores it: `think sync` makes no model call, and nothing compacts memories, on any machine. think 4.0 removed compaction along with `think compaction`, which now only says it was removed. The settings that steered it (every key under `compaction`, such as `compaction.supersedes`) were retired with it: a `config.json` or team document that still sets one loads and applies as before, think prints one line saying the key was retired in 4.0, and `think config set` accepts it with the same note. Compacted entries an older version wrote stay in the cortex and are still searched.
 
 #### Team settings
 
@@ -232,8 +232,10 @@ Operations you can assign: `terminal-event`, `retro-dedupe`, `summary`,
 `dashboard`, `long-term`. Anything unassigned uses `default`. The names
 `curation`, `event-detection` and `episode` are still accepted so an older
 config doesn't error, but they route nothing — the work behind them was
-removed in 3.0. `compaction` and `supersession` are the same since 4.0:
-writing a memory, an event or a retro calls no model.
+removed in 3.0. `compaction` and `supersession` route nothing since 4.0
+(writing a memory, an event or a retro calls no model): an entry for either
+is accepted with a one-line note that it was retired, instead of the
+unknown-operation warning.
 
 **Moving everything to one model** is just `default` — you don't have to
 enumerate operations at all:

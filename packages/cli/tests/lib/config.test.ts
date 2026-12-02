@@ -292,4 +292,46 @@ describe('getConfig — retired engram-tier keys (AGT-1303 AC6)', () => {
     expect(stderr).not.toHaveBeenCalled();
     stderr.mockRestore();
   });
+
+  it('loads a config with a compaction block and notes its keys as retired in think 4.0 (AGT-2858 AC1)', async () => {
+    const { getConfig: freshGetConfig } = await import('../../src/lib/config.js');
+    const configDir = getConfigDir();
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    const configPath = join(configDir, 'config.json');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        peerId: 'retired-key-peer',
+        syncPort: 47821,
+        cortex: { author: 'someone', curateEveryN: 5, pruneSupersededGraceDays: 7 },
+        compaction: { enabled: false, supersedes: 'off', startupBackfill: 'own', someFutureKey: 1 },
+      }) + '\n',
+      { encoding: 'utf-8', mode: 0o600 },
+    );
+    const original = readFileSync(configPath, 'utf-8');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    const config = freshGetConfig();
+    expect(config.cortex?.author).toBe('someone');
+    expect(config.compaction?.supersedes).toBe('off');
+    expect(process.exitCode).toBeFalsy();
+
+    // One line per release that retired something; the think 3 line keeps
+    // its wording, the 4.0 line names 4.0, not 3.
+    const lines = stderr.mock.calls.map((call) => String(call[0]));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('cortex.curateEveryN');
+    expect(lines[0]).toContain('the engram tier was removed in think 3');
+    expect(lines[1]).toContain(
+      'cortex.pruneSupersededGraceDays (nothing is hidden any more), compaction.enabled (compaction was removed), ' +
+        'compaction.supersedes (compaction was removed), compaction.startupBackfill (compaction was removed), ' +
+        'compaction.someFutureKey (compaction was removed) were retired in think 4.0 and are no longer used.',
+    );
+    expect(lines[1]).not.toMatch(/think 3/);
+
+    freshGetConfig();
+    expect(stderr).toHaveBeenCalledTimes(2);
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
+    stderr.mockRestore();
+  });
 });

@@ -145,18 +145,27 @@ export function checkTeamSettings(options: TeamSettingsCheckOptions = {}): Check
   }
   for (const key of parsed.ignored) problems.push(`Unknown key ignored: ${key}.`);
 
-  const sources = rows.length > 0 ? rows.map(describeRow).join('; ') : 'it sets no LLM or compaction defaults';
+  const sources = rows.length > 0 ? rows.map(describeRow).join('; ') : 'it sets no LLM defaults';
   const unapplied = rows.some((row) => row.source === 'not-applied');
+  // Retired keys are a note, not a problem: the document still applies, and
+  // nothing on this machine needs doing about them (AGT-2858).
+  const retiredNote = parsed.retired.length > 0
+    ? ` Retired in think 4.0 and ignored: ${parsed.retired.join(', ')}.`
+    : '';
 
   if (problems.length === 0 && !unapplied) {
-    return result(TEAM_SETTINGS_CHECK_ID, 'pass', `Team settings from cortex "${cortex}" are applied: ${sources}.`);
+    return result(
+      TEAM_SETTINGS_CHECK_ID,
+      'pass',
+      `Team settings from cortex "${cortex}" are applied: ${sources}.${retiredNote}`,
+    );
   }
   // Each problem is a finished sentence.
   const lead = problems.length > 0 ? `${problems.join(' ')} ` : '';
   return result(
     TEAM_SETTINGS_CHECK_ID,
     'warn',
-    `${lead}Team settings from cortex "${cortex}": ${sources}.`,
+    `${lead}Team settings from cortex "${cortex}": ${sources}.${retiredNote}`,
     fixable,
   );
 }

@@ -101,4 +101,61 @@ describe('think config set — retired engram-tier keys (AGT-1303 AC6)', () => {
     ).rejects.toThrow(/process\.exit\(1\)/);
     expect(logs.join('\n')).toMatch(/Unknown config key/);
   });
+
+  // think 4.0 (AGT-2858): every compaction.* key, and the hiding grace window.
+  const RETIRED_IN_4 = [
+    'compaction.enabled',
+    'compaction.triageThreshold',
+    'compaction.supersedeMinCosine',
+    'compaction.supersedes',
+    'compaction.glossaryPath',
+    'compaction.startupBackfill',
+    'compaction.startupBackfillCap',
+    'compaction.designated',
+    'compaction.designatedIntervalMinutes',
+    'cortex.pruneSupersededGraceDays',
+  ];
+
+  for (const key of RETIRED_IN_4) {
+    it(`accepts ${key} with a "retired in think 4.0" note`, async () => {
+      await makeProgram().parseAsync(['node', 'think', 'config', 'set', key, '5']);
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(logs.join('\n')).toContain(`${key} = 5`);
+      const notes = stderr.mock.calls.flat().join('');
+      expect(notes).toContain(`think: ${key} was retired in think 4.0 and is no longer used`);
+      expect(notes).not.toMatch(/think 3/);
+    });
+  }
+
+  it('think config set compaction.supersedes off exits 0 and says it was retired in 4.0 (AGT-2858 AC2)', async () => {
+    await makeProgram().parseAsync(['node', 'think', 'config', 'set', 'compaction.supersedes', 'off']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.flat().join('')).toBe(
+      'think: compaction.supersedes was retired in think 4.0 and is no longer used (compaction was removed).\n',
+    );
+    // Any value is accepted: nothing reads it, so there is nothing to check it against.
+    stderr.mockClear();
+    await makeProgram().parseAsync(['node', 'think', 'config', 'set', 'compaction.supersedes', 'whatever']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.flat().join('')).toContain('retired in think 4.0');
+  });
+
+  it('think config get on a retired key says it was retired, set or not', async () => {
+    await makeProgram().parseAsync(['node', 'think', 'config', 'get', 'compaction.designated']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(logs.join('\n')).toContain('compaction.designated is not set');
+    expect(stderr.mock.calls.flat().join('')).toContain('think: compaction.designated was retired in think 4.0');
+
+    await makeProgram().parseAsync(['node', 'think', 'config', 'set', 'compaction.supersedes', 'off']);
+    logs.length = 0;
+    stderr.mockClear();
+    await makeProgram().parseAsync(['node', 'think', 'config', 'get', 'compaction.supersedes']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(logs.join('\n')).toContain('"off"');
+    // Never named twice. (config loading's note fires once per process, and
+    // this test file shares one process, so which of the two notes names it
+    // depends on the tests before; a fresh CLI run prints exactly one.)
+    const notes = stderr.mock.calls.flat().join('');
+    expect((notes.match(/compaction\.supersedes/g) ?? []).length).toBeLessThanOrEqual(1);
+  });
 });

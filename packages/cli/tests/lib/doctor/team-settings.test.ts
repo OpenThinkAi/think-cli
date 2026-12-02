@@ -25,7 +25,6 @@ const DOC: TeamSettings = {
     default: { kind: 'anthropic', model: 'claude-sonnet-4-6' },
     operations: { dashboard: { kind: 'openai', model: 'qwen3' } },
   },
-  compaction: { startupBackfill: 'own' },
 };
 
 const LOCAL: LlmConfig = {
@@ -49,20 +48,8 @@ function appliedState(settings: TeamSettings, addendum?: string): CortexTeamStat
 }
 
 /** Rows as the real resolver would produce them for a given local config. */
-function rowsFor(local: LlmConfig | undefined, consent: boolean, localBackfill?: string) {
-  return (settings: Omit<TeamSettings, 'addendum'>): SettingRow[] => {
-    const rows = resolveEffectiveLlm(local, settings.llm, consent).rows;
-    const team = settings.compaction?.startupBackfill;
-    if (team) {
-      rows.push({
-        key: 'compaction.startupBackfill',
-        teamValue: team,
-        effective: localBackfill ?? team,
-        source: localBackfill ? 'local' : 'team',
-      });
-    }
-    return rows;
-  };
+function rowsFor(local: LlmConfig | undefined, consent: boolean) {
+  return (settings: Omit<TeamSettings, 'addendum'>): SettingRow[] => resolveEffectiveLlm(local, settings.llm, consent).rows;
 }
 
 const base = {
@@ -138,12 +125,28 @@ describe('checkTeamSettings (think-cli#123)', () => {
       read: () => found(DOC),
       trusted: () => true,
       state: () => appliedState(DOC),
-      rows: rowsFor(LOCAL, true, 'all'),
+      rows: rowsFor(LOCAL, true),
     });
     expect(result.status).toBe('pass');
     expect(result.detail).toContain('cortex.llm.default = qwen (local override; team asks for anthropic/claude-sonnet-4-6)');
     expect(result.detail).toContain('cortex.llm.operations.dashboard = qwen (from team settings)');
-    expect(result.detail).toContain('compaction.startupBackfill = all (local override; team asks for own)');
+  });
+
+  it('a document that still sets compaction keys is applied, with those keys listed as retired (AGT-2858)', () => {
+    const doc = { ...DOC, compaction: { startupBackfill: 'own', supersedes: 'bogus' }, llm: { ...DOC.llm, operations: { ...DOC.llm!.operations, supersession: { kind: 'openai', model: 'qwen3' } } } };
+    const result = checkTeamSettings({
+      ...base,
+      read: () => found(doc),
+      trusted: () => true,
+      state: () => appliedState(DOC),
+      rows: rowsFor(LOCAL, true),
+    });
+    expect(result.status).toBe('pass');
+    expect(result.detail).toContain('are applied');
+    expect(result.detail).toContain(
+      'Retired in think 4.0 and ignored: llm.operations.supersession, compaction.startupBackfill, compaction.supersedes.',
+    );
+    expect(result.detail).not.toMatch(/Unknown key/);
   });
 
   it('warns when a team default is not in force, with the reason', () => {
@@ -190,7 +193,7 @@ describe('checkTeamSettings (think-cli#123)', () => {
       ...base,
       read: () => found(DOC),
       trusted: () => true,
-      state: () => appliedState({ compaction: { startupBackfill: 'all' } }),
+      state: () => appliedState({ minimumThinkVersion: '3.4.0' }),
       rows: rowsFor(LOCAL, true),
     });
     expect(result.status).toBe('warn');

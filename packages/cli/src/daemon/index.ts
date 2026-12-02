@@ -43,7 +43,7 @@ import { handleAbout } from './about-handler.js';
 import { handleDeleteBatches, handleDeleteBulk, handleDeleteRestore } from './delete-bulk-handler.js';
 import { handleRetroMigrate } from './retro-migrate-handler.js';
 import { handleStatus } from './status.js';
-import { retiredBackfillKeysSet } from '../lib/compaction-config.js';
+import { retiredSettingsInConfig } from '../lib/retired-settings.js';
 import { pushDebouncer } from './push-debouncer.js';
 import { indexPendingOutboxEntries } from './outbox-index.js';
 import { migrateStrandedEngrams } from '../lib/engram-migration.js';
@@ -574,15 +574,13 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     }
   }
 
-  // The backfill settings no longer do anything (AGT-2853); say so when one
-  // is set rather than let it turn off silently. Compaction itself was
-  // removed in think 4.0 (AGT-2854).
+  // Settings think 4.0 retired (compaction, AGT-2854; hiding, AGT-2856) are
+  // accepted and ignored; say so once in the log rather than let one turn
+  // off silently (AGT-2858).
   try {
-    const compactionConfig = getConfig().compaction;
-    for (const key of retiredBackfillKeysSet(compactionConfig)) {
-      writeLine(
-        `config: compaction.${key} no longer does anything; compaction was removed in think 4.0`,
-      );
+    for (const setting of retiredSettingsInConfig(getConfig())) {
+      if (setting.retiredIn !== 'think 4.0') continue;
+      writeLine(`config: ${setting.key} no longer does anything; retired in think 4.0 (${setting.why})`);
     }
   } catch {
     // An unreadable config was already reported elsewhere; nothing to add.
