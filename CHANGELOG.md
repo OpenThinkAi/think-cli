@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **The daemon remembers each session's searches.** A recall that carries a session id (`think recall` and the `think_recall` MCP tool pass Claude Code's) notes its exact search text and the ids of the memories it returned against that session. A new daemon request, `session_searches`, returns them, oldest first. The record is held in the daemon's memory only: nothing is written to disk, and a daemon restart (including the one `think update` does) loses it. A session's record is dropped after six idle hours, and the daemon holds at most 500 sessions of 200 searches each. The hook's own recall of the user's message is not noted.
+
 ## [3.11.1] — 2026-12-01
 
 ### Fixed
