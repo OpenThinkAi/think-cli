@@ -21,16 +21,23 @@
  *
  * Tags are local only (D-31): nothing here queues an L1 line or touches sync.
  *
+ * Each tag records where it came from (AGT-2866): `live`, written by an agent
+ * in a session, or `backfill`, written by the one-off pass over past session
+ * transcripts (D-35, docs/backfill-tagging.md). A backfill write never
+ * changes a live tag: a memory already tagged live under the identical
+ * search text is reported as `kept` and its row is left as it is.
+ *
  * Params:
- *   query  string    (required) the search text, as given to `think recall`
- *   ids    string[]  (required) memory ids, full or shortened
+ *   query   string    (required) the search text, as given to `think recall`
+ *   ids     string[]  (required) memory ids, full or shortened
+ *   source  string    (optional) 'live' (default) or 'backfill'
  *
  * Returns a TagResult. A request that fails resolution returns
  * `{ ok: false, … }` and writes nothing; malformed params throw.
  */
 
 import { findLiveMemoryIdsByPrefix } from '../db/memory-queries.js';
-import { upsertTags, type NewTag } from '../db/tag-queries.js';
+import { upsertTags, type NewTag, type TagSource } from '../db/tag-queries.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { indexedAccessibleCortexNames } from './recall.js';
 
@@ -62,13 +69,15 @@ export interface TaggedMemory extends TagMatch {
   given: string;
   /** True when the memory already had a tag under this search text; its time was updated. */
   updated: boolean;
+  /** True when a backfill write found a live tag under this search text and left it as it was. */
+  kept?: boolean;
 }
 
 export type TagResult =
-  | { ok: true; query: string; tagged: TaggedMemory[] }
+  | { ok: true; query: string; source: TagSource; tagged: TaggedMemory[] }
   | { ok: false; query: string; unknown: string[]; invalid: string[]; ambiguous: AmbiguousId[] };
 
-function parseParams(params: Record<string, unknown>): { query: string; ids: string[] } {
+function parseParams(params: Record<string, unknown>): { query: string; ids: string[]; source: TagSource } {
   const query = params['query'];
   if (typeof query !== 'string' || query.trim().length === 0) {
     throw new Error('the search text is empty');
@@ -80,7 +89,11 @@ function parseParams(params: Record<string, unknown>): { query: string; ids: str
   if (ids.length > MAX_TAG_IDS) {
     throw new Error(`at most ${MAX_TAG_IDS} ids per call, got ${ids.length}`);
   }
-  return { query, ids: ids as string[] };
+  const source = params['source'] ?? 'live';
+  if (source !== 'live' && source !== 'backfill') {
+    throw new Error("the source must be 'live' or 'backfill'");
+  }
+  return { query, ids: ids as string[], source };
 }
 
 /** One id that resolved to exactly one memory. */
@@ -154,7 +167,7 @@ export function resolveMemoryIds(ids: string[], caller: string): IdResolution {
 }
 
 export async function handleTag(params: Record<string, unknown>): Promise<TagResult> {
-  const { query, ids } = parseParams(params);
+  const { query, ids, source } = parseParams(params);
   const { resolved, unknown, invalid, ambiguous } = resolveMemoryIds(ids, 'think tag');
 
   if (unknown.length > 0 || invalid.length > 0 || ambiguous.length > 0) {
@@ -182,15 +195,23 @@ export async function handleTag(params: Record<string, unknown>): Promise<TagRes
       embedding,
       embeddingModel: EMBEDDING_MODEL_NAME,
       memoryId,
-      source: 'live',
+      source,
       createdAt,
     }));
     // One transaction per cortex.
-    const updated = new Set(upsertTags(cortex, rows));
+    const written = upsertTags(cortex, rows);
+    const updated = new Set(written.updated);
+    const kept = new Set(written.kept);
     for (const [memoryId, given] of memories) {
-      tagged.push({ cortex, id: memoryId, given, updated: updated.has(memoryId) });
+      tagged.push({
+        cortex,
+        id: memoryId,
+        given,
+        updated: updated.has(memoryId),
+        ...(kept.has(memoryId) ? { kept: true } : {}),
+      });
     }
   }
 
-  return { ok: true, query, tagged };
+  return { ok: true, query, source, tagged };
 }

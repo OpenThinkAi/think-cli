@@ -41,25 +41,52 @@ export function insertTag(cortexName: string, tag: NewTag): number {
   return Number(result.lastInsertRowid);
 }
 
+/** What `upsertTags` did with the tags that were already there. */
+export interface UpsertedTags {
+  /** Memory ids whose existing tag was updated rather than added. */
+  updated: string[];
+  /** Memory ids whose existing live tag a backfill write left as it was. */
+  kept: string[];
+}
+
 /**
  * Write tags into one cortex's index in one transaction (AGT-2843). A memory
  * already tagged under the identical search text keeps its row: the row's
  * time is moved to now (and its embedding refreshed to the current model)
  * instead of a second row being added. Any other tag is a new row.
- * Returns the memory ids whose existing tag was updated rather than added.
+ *
+ * The source decides what happens to a row that is already there (AGT-2866):
+ *   - a live tag updates the row whatever wrote it, and marks it live: an
+ *     agent judged it in a session, which is the stronger evidence;
+ *   - a backfill tag updates only a row the backfill wrote. A live row is
+ *     left exactly as it is (time, embedding and source), so the backfill
+ *     pass can be run again, or undone by source, without touching live tags.
  */
-export function upsertTags(cortexName: string, tags: NewTag[]): string[] {
+export function upsertTags(cortexName: string, tags: NewTag[]): UpsertedTags {
   const db = getCortexDb(cortexName);
-  const update = db.prepare(
-    `UPDATE tags SET created_at = ?, embedding = ?, embedding_model = ?
+  const updateAny = db.prepare(
+    `UPDATE tags SET created_at = ?, embedding = ?, embedding_model = ?, source = 'live'
      WHERE memory_id = ? AND query = ?`,
   );
+  const updateBackfill = db.prepare(
+    `UPDATE tags SET created_at = ?, embedding = ?, embedding_model = ?
+     WHERE memory_id = ? AND query = ? AND source = 'backfill'`,
+  );
+  const hasLive = db.prepare(
+    `SELECT 1 FROM tags WHERE memory_id = ? AND query = ? AND source = 'live' LIMIT 1`,
+  );
   const updated: string[] = [];
+  const kept: string[] = [];
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const tag of tags) {
       const at = tag.createdAt ?? new Date().toISOString();
       const bytes = new Uint8Array(tag.embedding.buffer, tag.embedding.byteOffset, tag.embedding.byteLength);
+      if (tag.source === 'backfill' && hasLive.get(tag.memoryId, tag.query) !== undefined) {
+        kept.push(tag.memoryId);
+        continue;
+      }
+      const update = tag.source === 'backfill' ? updateBackfill : updateAny;
       const changed = Number(update.run(at, bytes, tag.embeddingModel, tag.memoryId, tag.query).changes);
       if (changed > 0) {
         updated.push(tag.memoryId);
@@ -72,7 +99,7 @@ export function upsertTags(cortexName: string, tags: NewTag[]): string[] {
     try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
     throw err;
   }
-  return updated;
+  return { updated, kept };
 }
 
 /**

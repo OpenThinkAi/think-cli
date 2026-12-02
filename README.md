@@ -632,6 +632,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability discl
 ## Further reading
 
 - [docs/architecture.md](docs/architecture.md) — the five layers, the entry model, write and read paths, daemon internals.
+- [docs/backfill-tagging.md](docs/backfill-tagging.md) — the one-off pass that tags existing memories from past Claude Code sessions: how an agent judges each past recall and writes backfilled tags.
 - [docs/retro-locality.md](docs/retro-locality.md) — where retros live and how they are scoped at recall.
 - [docs/cortex-sync-protocol.md](docs/cortex-sync-protocol.md) — the authenticated push/pull wire format for a cortex hub.
 - [docs/byo-hub-dogfood.md](docs/byo-hub-dogfood.md) — running two peers against one self-hosted hub.
