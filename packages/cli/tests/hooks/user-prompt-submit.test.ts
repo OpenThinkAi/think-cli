@@ -284,6 +284,16 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     expect(mockCall).not.toHaveBeenCalled();
   });
 
+  it('never asks connectDaemon to start the daemon (AGT-2842)', async () => {
+    mockCall.mockResolvedValue([]);
+    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+
+    await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'what did we decide about the hook?', cwd: '/', session_id: 's2b' });
+
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+    expect(mockConnect).toHaveBeenCalledWith({ spawn: false });
+  });
+
   it('emits empty object when recall RPC rejects (fail-open)', async () => {
     mockCall.mockRejectedValue(new Error('timeout'));
     mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });

@@ -37,10 +37,11 @@
  *
  * Performance target: <500ms warm (daemon already running). The RPC timeout
  * is set to 400ms so that even accounting for stdin read and serialization the
- * total hook latency stays below the warm target. Cold-start (daemon not yet
- * running) will exceed 500ms due to daemon spawn time; in that case the hook
- * falls back to the DaemonUnavailableError path and returns empty output rather
- * than waiting up to the full spawn timeout.
+ * total hook latency stays below the warm target. When the daemon is not
+ * running the hook does not start it: it connects with `spawn: false`, gets a
+ * DaemonUnavailableError on the first refused connect, and returns empty
+ * output at once instead of waiting out the daemon's spawn window (up to 90s
+ * before AGT-2842). The next CLI command that needs the daemon starts it.
  *
  * Note on `cwd` and `session_id`: these fields are parsed from stdin but not
  * forwarded to the recall RPC. The daemon recall endpoint does not currently
@@ -195,9 +196,11 @@ export async function main(
   // ── 2. Connect to daemon ──────────────────────────────────────────────────
   let client: Awaited<ReturnType<typeof connectDaemon>>;
   try {
-    client = await connectDaemon();
+    // Never start the daemon from the hook: a cold start can take far longer
+    // than a prompt should wait (AGT-2842).
+    client = await connectDaemon({ spawn: false });
   } catch {
-    // Daemon unavailable or unexpected connect error — fail open silently.
+    // Daemon not running or unexpected connect error — fail open silently.
     writeEmpty(stdout);
     return;
   }

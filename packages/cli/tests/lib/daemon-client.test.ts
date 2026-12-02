@@ -243,6 +243,73 @@ describe.skipIf(process.platform === 'win32')(
 );
 
 // ---------------------------------------------------------------------------
+// Tests: spawn: false — AGT-2842 (the hook never starts the daemon)
+// ---------------------------------------------------------------------------
+
+describe.skipIf(process.platform === 'win32')(
+  'connectDaemon — spawn: false',
+  () => {
+    let thinkHome: string;
+    let originalThinkHome: string | undefined;
+    let echoServer: { close: () => Promise<void> } | null = null;
+
+    beforeEach(() => {
+      originalThinkHome = process.env.THINK_HOME;
+      thinkHome = mkdtempSync(join(tmpdir(), 'think-client-nospawn-'));
+      process.env.THINK_HOME = thinkHome;
+    });
+
+    afterEach(async () => {
+      if (echoServer) {
+        await echoServer.close().catch(() => {});
+        echoServer = null;
+      }
+      if (originalThinkHome === undefined) delete process.env.THINK_HOME;
+      else process.env.THINK_HOME = originalThinkHome;
+      rmSync(thinkHome, { recursive: true, force: true });
+    });
+
+    it('throws DaemonUnavailableError at once and spawns nothing when the daemon is down', async () => {
+      const { connectDaemon, DaemonUnavailableError } = await import('../../src/lib/daemon-client.js');
+
+      let spawned = false;
+      const started = Date.now();
+      let caught: unknown;
+      try {
+        // The 60s window would be waited out if spawn: false were ignored.
+        await connectDaemon({
+          spawn: false,
+          _spawnOverride: () => { spawned = true; },
+          _spawnTimeoutOverride: 60_000,
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(DaemonUnavailableError);
+      expect((caught as Error).message).toMatch(/daemon is not running/);
+      expect(spawned).toBe(false);
+      expect(Date.now() - started).toBeLessThan(400);
+      // No spawn lock was taken either.
+      expect(existsSync(join(thinkHome, 'daemon.spawn.lock'))).toBe(false);
+    }, 10_000);
+
+    it('connects normally when the daemon is already running', async () => {
+      const socketPath = join(thinkHome, 'daemon.sock');
+      echoServer = await startEchoServer(socketPath);
+      const { connectDaemon } = await import('../../src/lib/daemon-client.js');
+
+      const client = await connectDaemon({ spawn: false });
+      try {
+        expect(await client.call('ping', {})).toMatchObject({ echo: 'ping' });
+      } finally {
+        client.close();
+      }
+    }, 10_000);
+  },
+);
+
+// ---------------------------------------------------------------------------
 // Tests: DaemonUnavailableError — AGT-289
 // ---------------------------------------------------------------------------
 
