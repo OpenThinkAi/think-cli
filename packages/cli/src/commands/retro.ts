@@ -99,9 +99,10 @@ Requirements:
 Examples:
   think retro "tests run after merge, before push — don't push without checks"
   think retro "strategy engine type contracts are undocumented" --context fx-tracker
-  think recall "merge checks" --topic repo:think-cli
+
+Find them again with: think recall "<query>" --topic repo:<context>
 `)
-    .action(async function (this: Command, content: string, opts: { topic: string[]; cortex?: string; context?: string; force?: boolean; silent?: boolean }) {
+    .action(async function (this: Command, content: string, opts: { topic: string[]; cortex?: string; context?: string; silent?: boolean }) {
 
       // Guard against v2 muscle memory: "think retro add <obs>" or
       // "think retro recall" — the former would silently write "add" as the

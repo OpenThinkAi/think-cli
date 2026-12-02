@@ -43,7 +43,7 @@ think event "Decided to drop the Redis cache"         # event — a decision, de
 think retro "hub tests need TEST_DATABASE_URL set"    # memory, tagged repo:<this repo> (retros are retired)
 
 # Reads
-think recall "auth token rotation"                    # semantic search across memories, events and retros
+think recall "auth token rotation"                    # semantic search across memories and events
 think tag "auth token rotation" 019a3f2c 019a41d7     # mark the recalled memories that had real value
 think untag 019a3f2c                                  # remove a memory's tags (--all clears the cortex's)
 think about "auth token rotation"                     # the memories tagged under similar searches (reads tags only)

@@ -11,6 +11,7 @@
 
 import type { ThinkToolEntry } from '../server.js';
 import { getConfig } from '../../lib/config.js';
+import { storedKind } from '../../lib/l1-entry.js';
 
 const VALID_KINDS = new Set(['memory', 'retro', 'event']);
 
@@ -92,7 +93,6 @@ export const thinkSyncTool: ThinkToolEntry = {
     }
     const abbrev = r.entry_id.slice(0, 7);
     // The daemon stores a retro as an ordinary memory (AGT-2860); say so.
-    const storedAs = kind === 'retro' ? 'memory' : kind;
-    return { content: [{ type: 'text' as const, text: `✓ stored ${storedAs} ${abbrev}` }] };
+    return { content: [{ type: 'text' as const, text: `✓ stored ${storedKind(kind)} ${abbrev}` }] };
   },
 };
