@@ -10,6 +10,11 @@
  * AC3 with no searches in the session it injects nothing
  * AC4 the user's message is not used as a search
  *
+ * AGT-2848 (D-18):
+ * AC1 a memory that recall returned earlier in the session is not injected
+ * AC2 a memory the hook injected earlier in the session is not injected again
+ * AC3 when nothing new is found, the hook prints an empty result
+ *
  * Strategy:
  *   - `connectDaemon` is mocked so no real daemon is required. `runHook()`
  *     drives the full stdin→main()→stdout path through in-memory streams.
@@ -64,10 +69,12 @@ import {
   HOOK_ABOUT_LIMIT,
   HOOK_MAX_SEARCHES,
   HOOK_TIMEOUT_MS,
+  HOOK_SEEN_MIN_TIMEOUT_MS,
 } from '../../src/hooks/user-prompt-submit.js';
 import { handleAbout, resetAboutQueryVectorsForTest, type AboutMemory } from '../../src/daemon/about-handler.js';
 import {
   handleSessionSearches,
+  handleSessionSeen,
   recordSessionSearch,
   resetSessionSearchesForTest,
 } from '../../src/daemon/session-searches.js';
@@ -293,7 +300,13 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     expect(mockCall).toHaveBeenNthCalledWith(
       2,
       'about',
-      { queries: ['folio sync', 'auth token rotation'], limit: HOOK_ABOUT_LIMIT },
+      { queries: ['folio sync', 'auth token rotation'], limit: HOOK_ABOUT_LIMIT, session_id: 'sess-abc' },
+      expect.any(Number),
+    );
+    expect(mockCall).toHaveBeenNthCalledWith(
+      3,
+      'session_seen',
+      { session_id: 'sess-abc', ids: [ID_1, ID_2] },
       expect.any(Number),
     );
     expect(parsed.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit');
@@ -346,10 +359,28 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
       about: about(aboutMemory('rotate tokens')),
       recall: [],
       tag: {},
+      session_seen: {},
     });
 
     await runHook(payload('how do we rotate tokens again?'));
+    expect(methodsCalled()).toEqual(['session_searches', 'about', 'session_seen']);
+  });
+
+  it('notes nothing as seen when it injects nothing (AGT-2848 AC3)', async () => {
+    daemonAnswers({ session_searches: searches('a search'), about: about(), session_seen: {} });
+    expect(await runHook(payload('anything new?'))).toEqual({});
     expect(methodsCalled()).toEqual(['session_searches', 'about']);
+  });
+
+  it('still injects when noting the memories as seen fails, giving that call a floor of time (AGT-2848)', async () => {
+    daemonAnswers({
+      session_searches: searches('a search'),
+      about: about(aboutMemory('rotate tokens')),
+      session_seen: new Error('timeout'),
+    });
+    expect(contextOf(await runHook(payload('anything new?')))).toContain('rotate tokens');
+    expect(mockCall.mock.calls[2][2] as number).toBeGreaterThanOrEqual(HOOK_SEEN_MIN_TIMEOUT_MS);
+    expect(mockClose).toHaveBeenCalled();
   });
 
   it('injects no memory, and asks about nothing, when the session has no searches (AC3)', async () => {
@@ -487,6 +518,7 @@ describe('main() against the real session_searches and about handlers (AGT-2847)
   const handlers: Record<string, (params: Record<string, unknown>) => unknown> = {
     session_searches: handleSessionSearches,
     about: handleAbout,
+    session_seen: handleSessionSeen,
   };
 
   function memory(id: string, content: string): void {
@@ -601,5 +633,37 @@ describe('main() against the real session_searches and about handlers (AGT-2847)
     await runHook(payload('third message', 'sess-5'));
 
     expect(embedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not inject a memory a recall in the session already returned (AGT-2848 AC1)', async () => {
+    // The recall returned ID_1; its search also tagged ID_1.
+    recordSessionSearch('sess-6', 'auth token rotation', [ID_1]);
+    recordSessionSearch('sess-6', 'folio cookbook sync', []);
+
+    const ctx = contextOf(await runHook(payload('go on', 'sess-6')));
+    expect(ctx).not.toContain('rotate tokens every 30 days');
+    expect(ctx).toContain('folio syncs over wifi');
+  });
+
+  it('does not inject a memory it injected earlier in the session, and then prints the empty result (AGT-2848 AC2, AC3)', async () => {
+    recordSessionSearch('sess-7', 'auth token rotation', []);
+
+    expect(contextOf(await runHook(payload('first', 'sess-7')))).toContain('rotate tokens every 30 days');
+    expect(await runHook(payload('second', 'sess-7'))).toEqual({});
+    expect(await runHook(payload('third', 'sess-7'))).toEqual({});
+
+    // A new search tagging something unseen brings only that.
+    recordSessionSearch('sess-7', 'folio cookbook sync', []);
+    const ctx = contextOf(await runHook(payload('fourth', 'sess-7')));
+    expect(ctx).toContain('folio syncs over wifi');
+    expect(ctx).not.toContain('rotate tokens every 30 days');
+  });
+
+  it("one session's seen-list does not hold back another's (AGT-2848)", async () => {
+    recordSessionSearch('sess-8', 'auth token rotation', [ID_1]);
+    recordSessionSearch('sess-9', 'auth token rotation', []);
+
+    expect(await runHook(payload('next', 'sess-8'))).toEqual({});
+    expect(contextOf(await runHook(payload('next', 'sess-9')))).toContain('rotate tokens every 30 days');
   });
 });

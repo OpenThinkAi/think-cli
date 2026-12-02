@@ -15,6 +15,12 @@
  * at most {@link MAX_SESSIONS} sessions (the least recently active is dropped
  * first) and {@link MAX_SEARCHES_PER_SESSION} searches per session (the oldest
  * is dropped first).
+ *
+ * AGT-2848 (D-18): the record also holds the ids of the memories the prompt
+ * hook injected into the session (the `session_seen` method notes them). With
+ * the ids its recalls returned, they make the session's seen-list: the memories
+ * the hook does not inject again. Same lifetime: memory only, dropped with the
+ * session.
  */
 
 /** A session's record is dropped after this long with no recall or lookup. */
@@ -25,6 +31,10 @@ export const MAX_SESSIONS = 500;
 export const MAX_SEARCHES_PER_SESSION = 200;
 /** Most memory ids held per search. */
 export const MAX_IDS_PER_SEARCH = 100;
+/** Most ids of hook-injected memories held per session; the oldest is dropped first. */
+export const MAX_INJECTED_PER_SESSION = 1000;
+/** Longest memory id `session_seen` accepts. Memory ids are 36-character UUIDs. */
+export const MAX_SEEN_ID_LENGTH = 64;
 
 export interface SessionSearch {
   /** The exact search text the recall ran with. */
@@ -44,6 +54,8 @@ export interface SessionSearchesResult {
 interface SessionRecord {
   lastActive: number;
   searches: SessionSearch[];
+  /** Ids of the memories the hook injected, oldest first (a Set keeps insertion order). */
+  injected: Set<string>;
 }
 
 // Map iteration order is insertion order; every touch re-inserts the session,
@@ -63,9 +75,7 @@ function dropIdle(at: number): void {
 export function recordSessionSearch(sessionId: string, query: string, ids: readonly string[]): void {
   const at = now();
   dropIdle(at);
-  const rec = sessions.get(sessionId) ?? { lastActive: at, searches: [] };
-  sessions.delete(sessionId);
-  rec.lastActive = at;
+  const rec = takeRecord(sessionId, at);
   rec.searches.push({
     query,
     ids: ids.slice(0, MAX_IDS_PER_SEARCH),
@@ -74,11 +84,54 @@ export function recordSessionSearch(sessionId: string, query: string, ids: reado
   if (rec.searches.length > MAX_SEARCHES_PER_SESSION) {
     rec.searches.splice(0, rec.searches.length - MAX_SEARCHES_PER_SESSION);
   }
+  putRecord(sessionId, rec);
+}
+
+/** A session's record, created if new, taken out of the map to be put back as most recent. */
+function takeRecord(sessionId: string, at: number): SessionRecord {
+  const rec = sessions.get(sessionId) ?? { lastActive: at, searches: [], injected: new Set<string>() };
+  sessions.delete(sessionId);
+  rec.lastActive = at;
+  return rec;
+}
+
+function putRecord(sessionId: string, rec: SessionRecord): void {
   sessions.set(sessionId, rec);
   while (sessions.size > MAX_SESSIONS) {
     const oldest = sessions.keys().next().value as string;
     sessions.delete(oldest);
   }
+}
+
+/** Note the ids of memories the hook injected into a session (D-18). */
+export function recordSessionInjected(sessionId: string, ids: readonly string[]): void {
+  const at = now();
+  dropIdle(at);
+  const rec = takeRecord(sessionId, at);
+  for (const id of ids) {
+    // Re-inserting moves an id to the newest end, so the oldest is dropped first.
+    rec.injected.delete(id);
+    rec.injected.add(id);
+  }
+  while (rec.injected.size > MAX_INJECTED_PER_SESSION) {
+    rec.injected.delete(rec.injected.values().next().value as string);
+  }
+  putRecord(sessionId, rec);
+}
+
+/**
+ * The session's seen-list (D-18): every memory id its recalls returned and
+ * every id the hook injected into it. Empty for an unknown session. A pure
+ * read: it neither creates the session nor counts as activity.
+ */
+export function getSessionSeenIds(sessionId: string): Set<string> {
+  dropIdle(now());
+  const rec = sessions.get(sessionId);
+  const seen = new Set<string>();
+  if (!rec) return seen;
+  for (const search of rec.searches) for (const id of search.ids) seen.add(id);
+  for (const id of rec.injected) seen.add(id);
+  return seen;
 }
 
 /**
@@ -109,6 +162,36 @@ export function handleSessionSearches(params: Record<string, unknown>): SessionS
     throw new Error("session_searches: 'session_id' is required and must be a non-empty string");
   }
   return { session_id: sessionId, searches: getSessionSearches(sessionId) };
+}
+
+export interface SessionSeenResult {
+  session_id: string;
+}
+
+/**
+ * The `session_seen` daemon method: the prompt hook notes the memories it
+ * injected, so it does not inject them again in the same session (D-18).
+ *
+ * params: `{ session_id: string, ids: string[] }` (session id non-empty; ids
+ * non-empty strings of at most {@link MAX_SEEN_ID_LENGTH} characters, at most
+ * {@link MAX_INJECTED_PER_SESSION} of them).
+ * result: {@link SessionSeenResult}.
+ */
+export function handleSessionSeen(params: Record<string, unknown>): SessionSeenResult {
+  const sessionId = params['session_id'];
+  if (typeof sessionId !== 'string' || sessionId.length === 0) {
+    throw new Error("session_seen: 'session_id' is required and must be a non-empty string");
+  }
+  const ids = params['ids'];
+  if (
+    !Array.isArray(ids)
+    || ids.length > MAX_INJECTED_PER_SESSION
+    || !ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= MAX_SEEN_ID_LENGTH)
+  ) {
+    throw new Error(`session_seen: 'ids' must be a list of at most ${MAX_INJECTED_PER_SESSION} memory ids of at most ${MAX_SEEN_ID_LENGTH} characters`);
+  }
+  recordSessionInjected(sessionId, ids);
+  return { session_id: sessionId };
 }
 
 /** Number of sessions currently held. Test seam. */
