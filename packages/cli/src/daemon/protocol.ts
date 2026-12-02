@@ -19,6 +19,7 @@
 import net from 'node:net';
 import { handleRecall } from './recall.js';
 import { handleExpand } from './expand.js';
+import { handleSessionSearches } from './session-searches.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -266,6 +267,7 @@ const builtinMethods: Map<string, MethodHandler> = new Map<string, MethodHandler
   ['ping', () => 'pong'],
   ['recall', handleRecall],
   ['expand', handleExpand],
+  ['session_searches', handleSessionSearches],
 ]);
 
 /**

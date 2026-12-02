@@ -80,6 +80,7 @@ import { getConfig } from '../lib/config.js';
 import type { TrustTierRule, TrustTier } from '../lib/config.js';
 import { listLocalBranches } from '../lib/git.js';
 import { reindexingCortexes, reindexFailedCortexes } from './embed-model-check.js';
+import { recordSessionSearch } from './session-searches.js';
 import { sanitizeName } from '../lib/paths.js';
 import { recordRetroSurfacings } from '../db/usage-db.js';
 import { bumpRecallStats } from '../db/retro-queries.js';
@@ -1056,7 +1057,23 @@ export async function handleRecall(
 ): Promise<RecallEntry[]> {
   const entries = await handleRecallInner(params);
   recordSurfacings(params, entries);
+  noteSessionSearch(params, entries);
   return entries;
+}
+
+/**
+ * AGT-2837 (D-17, D-19): note this recall's exact search text and returned ids
+ * against its session, in the daemon's memory only. A recall with no session
+ * id records nothing. The hook's own recall (source 'hook') is not noted: its
+ * query is the user's message, and D-17 has the hook look tags up with the
+ * searches the agent ran, not with what the user typed.
+ */
+function noteSessionSearch(params: Record<string, unknown>, entries: RecallEntry[]): void {
+  const sessionId = params['session_id'];
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return;
+  if (params['source'] === 'hook') return;
+  const query = typeof params['query'] === 'string' ? params['query'] : '';
+  recordSessionSearch(sessionId, query, entries.map((e) => e.id));
 }
 
 /**
