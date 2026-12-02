@@ -478,7 +478,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think cortex status` |  | Show sync status for the active cortex |
 | `think cortex migrate` |  | Migrate cortex storage from git to a local folder |
 | `think cortex migrate-layout` | `[cortex]` | One-time: nest cortex files under <branch>/ for every branch |
-| `think recall` | `<query>` | Search memories, events and retros |
+| `think recall` | `<query>` | Search memories and events |
 | `think tag` | `<search-text> <ids...>` | Record which recalled memories had real value, under the search that found them |
 | `think untag` | `[ids...]` | Remove tags from memories, or every tag in the cortex |
 | `think about` | `<search-text>` | Return the memories tagged under searches similar to this one |
