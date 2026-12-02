@@ -382,3 +382,51 @@ export function getLiveMemoriesByIds(cortexName: string, ids: string[]): LiveMem
   }
   return out;
 }
+
+/**
+ * AGT-2870: the live memory ids next to `id` in id order, one on each side
+ * (`id` itself excluded), so at most two. In a sorted set every id that
+ * shares a prefix with `id` sits next to it, so the longest prefix `id`
+ * shares with any other live memory is the one it shares with these.
+ * `think recall` uses this to lengthen a short id until
+ * `findLiveMemoryIdsByPrefix` finds only its own memory. Two range reads on
+ * the primary key; read-only.
+ */
+export function findLiveMemoryIdNeighbours(cortexName: string, id: string): string[] {
+  const db = getCortexDb(cortexName);
+  const below = db.prepare(
+    `SELECT id FROM memories WHERE id < ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1`,
+  ).get(id) as { id: string } | undefined;
+  const above = db.prepare(
+    `SELECT id FROM memories WHERE id > ? AND deleted_at IS NULL ORDER BY id LIMIT 1`,
+  ).get(id) as { id: string } | undefined;
+  return [below?.id, above?.id].filter((n): n is string => n !== undefined);
+}
+
+/**
+ * AGT-2870: for each id, the live memory ids across `cortexes` that are its
+ * neighbours in id order (see `findLiveMemoryIdNeighbours`). An id with
+ * upper-case characters also gets the neighbours of its lower-cased form,
+ * since `think tag` looks a short id up both ways. A cortex whose index
+ * cannot be read contributes nothing.
+ */
+export function liveMemoryIdNeighbours(cortexes: readonly string[], ids: readonly string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const unique = [...new Set(ids)];
+  for (const id of unique) out.set(id, []);
+  for (const cortex of cortexes) {
+    try {
+      for (const id of unique) {
+        const found = out.get(id)!;
+        for (const probe of new Set([id, id.toLowerCase()])) {
+          for (const n of findLiveMemoryIdNeighbours(cortex, probe)) {
+            if (n !== id && !found.includes(n)) found.push(n);
+          }
+        }
+      }
+    } catch {
+      // An unreadable index: `think tag` cannot resolve against it either.
+    }
+  }
+  return out;
+}
