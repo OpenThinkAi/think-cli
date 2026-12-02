@@ -218,7 +218,7 @@ Operations you can assign: `supersession`, `terminal-event`,
 `retro-dedupe`, `summary`, `dashboard`, `long-term`. Anything unassigned uses
 `default`. The names `curation`, `event-detection` and `episode` are still
 accepted so an older config doesn't error, but they route nothing — the work
-behind them was removed in 3.0.
+behind them was removed in 3.0. `compaction` is the same since 4.0.
 
 **Moving everything to one model** is just `default` — you don't have to
 enumerate operations at all:

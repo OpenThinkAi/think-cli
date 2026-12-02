@@ -20,6 +20,7 @@ import {
   OP_SUMMARY,
   OP_DASHBOARD,
   OP_SUPERSESSION,
+  OP_COMPACTION,
   OP_RETRO_DEDUPE,
   OP_EPISODE,
   OP_TERMINAL_EVENT,
@@ -67,6 +68,7 @@ describe('operation name registry', () => {
       OP_DASHBOARD,
       OP_LONG_TERM,
       OP_SUPERSESSION,
+      OP_COMPACTION,
     ];
     expect([...ALL_OPERATIONS].sort()).toEqual(exported.sort());
   });

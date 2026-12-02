@@ -17,7 +17,14 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { compactionCommand } from '../../src/commands/removed-commands.js';
-import { ALL_OPERATIONS, OPERATION_DEFAULT_MODELS } from '../../src/lib/llm/router.js';
+import {
+  ALL_OPERATIONS,
+  OPERATION_DEFAULT_MODELS,
+  resetOperationKeyWarnings,
+  resolveRegistry,
+  selectProviderName,
+  OP_SUMMARY,
+} from '../../src/lib/llm/router.js';
 import { doctorChecks } from '../../src/lib/doctor/registry.js';
 
 const PKG_ROOT = resolve(fileURLToPath(import.meta.url), '..', '..', '..');
@@ -69,9 +76,24 @@ describe('think compaction is removed (AGT-2854 AC2)', () => {
 });
 
 describe('nothing routes or checks compaction any more (AGT-2854 AC3/AC4)', () => {
-  it('the model-routing table has no compaction operation', () => {
-    expect(ALL_OPERATIONS as readonly string[]).not.toContain('compaction');
+  it('the model-routing table has no compaction model; the name is accepted and inert', () => {
     expect(Object.keys(OPERATION_DEFAULT_MODELS)).not.toContain('compaction');
+    // Kept accepted, like the operations 3.0 retired, so a 3.x config that
+    // routed it gets no "not a known operation" typo warning.
+    expect(ALL_OPERATIONS as readonly string[]).toContain('compaction');
+  });
+
+  it('a config routing compaction gets no unknown-operation warning, and compaction routes nothing', () => {
+    resetOperationKeyWarnings();
+    const llm = {
+      providers: { claude: { kind: 'anthropic' as const }, qwen: { kind: 'openai' as const, endpoint: 'http://127.0.0.1:8000/v1', model: 'q' } },
+      default: 'claude',
+      operations: { compaction: 'qwen' },
+    };
+    const warnings: string[] = [];
+    const chosen = selectProviderName(OP_SUMMARY, llm, resolveRegistry(llm), (m) => warnings.push(m));
+    expect(chosen).toBe('claude');
+    expect(warnings).toEqual([]);
   });
 
   it('think doctor has no compaction backlog check', () => {

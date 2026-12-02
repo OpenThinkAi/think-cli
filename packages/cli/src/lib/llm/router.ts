@@ -78,6 +78,13 @@ export const OP_SUMMARY = 'summary';
 export const OP_DASHBOARD = 'dashboard';
 export const OP_LONG_TERM = 'long-term';
 export const OP_SUPERSESSION = 'supersession';
+/**
+ * Compaction was removed in think 4.0 (AGT-2854). The name stays accepted so
+ * a 3.x config that routed it does not get a typo warning, but it routes
+ * nothing and has no default model — the same as `curation`, `event-detection`
+ * and `episode`.
+ */
+export const OP_COMPACTION = 'compaction';
 
 /** Every operation name, for validation and `think config` help output. */
 export const ALL_OPERATIONS = [
@@ -90,6 +97,7 @@ export const ALL_OPERATIONS = [
   OP_DASHBOARD,
   OP_LONG_TERM,
   OP_SUPERSESSION,
+  OP_COMPACTION,
 ] as const;
 
 /**

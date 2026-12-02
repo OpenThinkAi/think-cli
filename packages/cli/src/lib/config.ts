@@ -433,6 +433,7 @@ export interface LlmConfig {
    *   `dashboard`        `think dashboard` status digest
    *   `long-term`        `think long-term backfill`
    *   `supersession`     daemon supersession worker
+   *   `compaction`       unrouted since think 4.0 (compaction was removed)
    *
    * NOT routable: the dashboard's `ask` is agentic (multi-turn, MCP tools) and
    * does not fit the one-shot client contract — it stays on the Agent SDK. See
