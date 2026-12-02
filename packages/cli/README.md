@@ -42,7 +42,7 @@ npm install -g @openthink/think
 
 > **Every write is a memory or an event, and every one of them goes through the resident daemon.** There is no other write tier.
 
-Two kinds, three write commands (`think retro` writes a memory tagged with its repo). Reads go through the same daemon, so a write can be recalled as soon as it is indexed.
+Two kinds, three write commands (`think retro` writes a memory with its repo as a topic). Reads go through the same daemon, so a write can be recalled as soon as it is indexed.
 
 ```bash
 # Writes
