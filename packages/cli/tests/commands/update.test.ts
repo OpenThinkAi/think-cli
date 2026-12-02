@@ -219,6 +219,20 @@ describe('think update — block refresh (AGT-1306)', () => {
     await again.updateCommand.parseAsync([], { from: 'user' });
     expect(logs.some((l) => l.includes('Refreshed'))).toBe(false);
     expect(logs.some((l) => l.includes('Removed the retro block from 1 file'))).toBe(true);
+
+    // One file holding both a rewritten work-log block and a removed retro
+    // block is in `refreshed` twice; the work-log rewrite still counts.
+    logs.length = 0;
+    vi.mocked(blockRefresh.refreshBlocksViaBin).mockReturnValue({
+      ok: true,
+      refreshed: ['/c/CLAUDE.md', '/c/CLAUDE.md'],
+      removed: ['/c/CLAUDE.md'],
+      failures: [],
+    });
+    const third = await importUpdate();
+    await third.updateCommand.parseAsync([], { from: 'user' });
+    expect(logs.some((l) => l.includes('Refreshed 1 managed block.'))).toBe(true);
+    expect(logs.some((l) => l.includes('Removed the retro block from 1 file'))).toBe(true);
   });
 
   it('does not attempt a refresh when the package root cannot be resolved at all', async () => {

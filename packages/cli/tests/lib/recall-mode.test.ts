@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { buildBlock, initCommand, upsertBlock, WORKLOG_UPSERT } from '../../src/commands/init.js';
+import { buildBlock, initCommand, upsertBlock, RETRO_UPSERT, WORKLOG_UPSERT } from '../../src/commands/init.js';
 import { recordBlockWrite } from '../../src/lib/block-registry.js';
 import { refreshRegisteredBlocks, refreshBlocksViaBin } from '../../src/lib/block-refresh.js';
 import { getConfig, saveConfig } from '../../src/lib/config.js';
@@ -374,6 +374,31 @@ describe('recall mode on a machine', () => {
     } finally {
       rmSync(drifted, { recursive: true, force: true });
       rmSync(gone, { recursive: true, force: true });
+    }
+  });
+
+  it('think init --recall counts a removed retro block apart, even beside a work-log block in the same file (AGT-2864)', async () => {
+    const other = mkdtempSync(path.join(tmpdir(), 'think-recall-mode-retro-'));
+    try {
+      // One file holding a drifted work-log block and a retro block an
+      // earlier version wrote: its path is in `refreshed` once for each.
+      const otherPath = path.join(other, 'CLAUDE.md');
+      upsertBlock(otherPath, buildBlock(false, 'cli').replace('Writing:', 'Writing (old):'), WORKLOG_UPSERT);
+      writeFileSync(
+        otherPath,
+        readFileSync(otherPath, 'utf-8') + `\n${RETRO_UPSERT.beginMarker}\nold retro body\n${RETRO_UPSERT.endMarker}\n`,
+        'utf-8',
+      );
+      recordBlockWrite(otherPath, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
+      recordBlockWrite(otherPath, 'retro', RETRO_UPSERT.beginMarker, RETRO_UPSERT.endMarker);
+
+      await initCommand.parseAsync(['--dir', projectDir, '--yes', '--recall', 'cli'], { from: 'user' });
+
+      expect(readFileSync(otherPath, 'utf-8')).toBe(buildBlock(false, 'cli'));
+      expect(logs.some((l) => l.includes('Refreshed 1 other managed block that had fallen behind the template'))).toBe(true);
+      expect(logs.some((l) => l.includes('Removed the retro block from 1 file (retros were retired in 4.0).'))).toBe(true);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
     }
   });
 

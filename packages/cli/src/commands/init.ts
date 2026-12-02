@@ -282,7 +282,10 @@ export type RemoveResult = { kind: 'removed' } | { kind: 'absent' };
  * markers, is `absent`. The file itself is never deleted, even when nothing
  * is left in it.
  */
-export function removeBlock(filePath: string, opts: UpsertOptions): RemoveResult {
+export function removeBlock(
+  filePath: string,
+  opts: Pick<UpsertOptions, 'beginMarker' | 'endMarker' | 'dryRun'>,
+): RemoveResult {
   const { beginMarker, endMarker, dryRun } = opts;
   if (!fs.existsSync(filePath)) return { kind: 'absent' };
   const existing = fs.readFileSync(filePath, 'utf-8');
@@ -528,10 +531,16 @@ Recall paragraph:
       for (const change of refresh.recall ?? []) {
         console.log(chalk.dim(`  ${describeRecallChange(change)}`));
       }
-      const recallPaths = new Set((refresh.recall ?? []).flatMap((change) => change.paths));
-      const otherwise = refresh.refreshed.filter((p) => !recallPaths.has(p)).length;
+      // Counted by length, not by path: a file holding both a work-log block
+      // and a retired retro block is in `refreshed` once for each (AGT-2864).
+      const recallCount = (refresh.recall ?? []).reduce((sum, change) => sum + change.paths.length, 0);
+      const removedCount = refresh.removed?.length ?? 0;
+      const otherwise = refresh.refreshed.length - recallCount - removedCount;
       if (otherwise > 0) {
         console.log(chalk.dim(`  Refreshed ${otherwise} other managed block${otherwise === 1 ? '' : 's'} that had fallen behind the template.`));
+      }
+      if (removedCount > 0) {
+        console.log(chalk.dim(`  Removed the retro block from ${removedCount} file${removedCount === 1 ? '' : 's'} (retros were retired in 4.0).`));
       }
       for (const failure of refresh.failures) {
         console.error(chalk.yellow('⚠') + ` Could not refresh the managed block in ${failure.path}: ${failure.reason}`);

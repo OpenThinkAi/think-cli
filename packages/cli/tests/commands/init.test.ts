@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import {
   initCommand,
+  RETRO_RETIRED_NOTE,
   DISCLOSURE_YELLOW_LINES,
   DISCLOSURE_DIM_LINES,
 } from '../../src/commands/init.js';
@@ -288,7 +289,8 @@ describe('think init --retro — retired in 4.0 (AGT-2864)', () => {
   it('prints that retros were retired in 4.0 and writes nothing', async () => {
     await initCommand.parseAsync(['--dir', projectDir, '--yes', '--retro', '--cortex', 'fx-tracker'], { from: 'user' });
 
-    expect(logs.join('\n')).toContain('retros were retired in 4.0');
+    expect(logs).toContain(RETRO_RETIRED_NOTE);
+    expect(RETRO_RETIRED_NOTE).toContain('retros were retired in 4.0');
     expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(false);
     expect(existsSync(path.join(homeRoot, 'CLAUDE.md'))).toBe(false);
     expect(listRegisteredBlocks()).toEqual([]);

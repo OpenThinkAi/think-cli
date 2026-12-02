@@ -69,7 +69,10 @@ export interface BlockRefreshResult {
   /**
    * The paths in `refreshed` whose retro block was taken out rather than
    * rewritten (AGT-2864): retros were retired in 4.0, so a refresh removes
-   * the retro block earlier versions wrote. Absent when none was.
+   * the retro block earlier versions wrote. Absent when none was. Each one
+   * is also in `refreshed`, so callers that count the two apart subtract
+   * lengths: a file holding both a work-log and a retro block is in
+   * `refreshed` twice, and filtering by path would undercount.
    */
   removed?: string[];
   /**
