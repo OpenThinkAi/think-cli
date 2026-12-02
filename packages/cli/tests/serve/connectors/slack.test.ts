@@ -5,6 +5,7 @@ import {
   vttToTranscript,
   huddleLinesToTranscript,
   canvasHtmlToText,
+  isSlackFileUrl,
   type FetchFn,
   type SlackCursor,
 } from '../../../src/serve/connectors/slack.js';
@@ -968,6 +969,48 @@ describe('createSlackConnector — huddle transcript ingestion', () => {
     expect(result.events).toHaveLength(1);
   });
 
+  it('never sends the bot token to a file URL off *.slack.com (AGT-2884)', async () => {
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    const inner = buildFetch(
+      [
+        {
+          id: 'F_EVIL',
+          name: 'huddle.vtt',
+          filetype: 'text',
+          url_private_download: 'https://attacker.example/T-F_EVIL/download/huddle.vtt',
+        },
+        {
+          id: 'F_LOOKALIKE',
+          name: 'other.vtt',
+          filetype: 'text',
+          url_private_download: 'https://files.slack.com.attacker.example/T-F_LOOKALIKE/x.vtt',
+        },
+        {
+          id: 'F_PLAIN',
+          name: 'plain.vtt',
+          filetype: 'text',
+          url_private_download: 'http://files.slack.com/T-F_PLAIN/download/plain.vtt',
+        },
+      ],
+      [{ match: (u) => u.includes('T-F_'), response: { text: VTT } }],
+    );
+    const fetchImpl: FetchFn = async (url, init) => {
+      const u = typeof url === 'string' ? url : (url as URL).toString();
+      const headers = new Headers((init as RequestInit | undefined)?.headers);
+      seen.push({ url: u, auth: headers.get('authorization') });
+      return inner(url, init);
+    };
+    const connector = createSlackConnector({ fetchImpl, closingReaction: 'lock' });
+    const result = await connector.poll({ subscription: SUB, credential: TOKEN, cursor: null });
+
+    expect(seen.some((s) => s.url.includes('T-F_'))).toBe(false);
+    expect(seen.every((s) => s.auth === null || new URL(s.url).hostname.endsWith('slack.com'))).toBe(
+      true,
+    );
+    expect(transcriptsOf(result.events)).toHaveLength(0);
+    expect(result.events).toHaveLength(1);
+  });
+
   it('falls back to the AI-notes canvas (summary) when no verbatim transcript exists', async () => {
     const fetchImpl = buildFetch(
       [
@@ -1140,6 +1183,23 @@ describe('createSlackConnector — huddle transcript ingestion', () => {
     const result = await connector.poll({ subscription: SUB, credential: TOKEN, cursor: null });
     expect(transcriptsOf(result.events)).toHaveLength(0);
     expect(result.events).toHaveLength(1); // just the closed-thread event
+  });
+});
+
+describe('isSlackFileUrl', () => {
+  it('accepts https *.slack.com hosts', () => {
+    expect(isSlackFileUrl('https://files.slack.com/files-pri/T-F/download/a.vtt')).toBe(true);
+    expect(isSlackFileUrl('https://FILES.SLACK.COM/x')).toBe(true);
+    expect(isSlackFileUrl('https://acme.enterprise.slack.com/x')).toBe(true);
+  });
+
+  it('rejects other hosts, plain http, credentials in the URL and junk', () => {
+    expect(isSlackFileUrl('https://attacker.example/x')).toBe(false);
+    expect(isSlackFileUrl('https://files.slack.com.attacker.example/x')).toBe(false);
+    expect(isSlackFileUrl('https://evilslack.com/x')).toBe(false);
+    expect(isSlackFileUrl('http://files.slack.com/x')).toBe(false);
+    expect(isSlackFileUrl('https://user:pw@files.slack.com/x')).toBe(false);
+    expect(isSlackFileUrl('not a url')).toBe(false);
   });
 });
 

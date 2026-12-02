@@ -330,6 +330,24 @@ export function canvasHtmlToText(html: string): string {
     .trim();
 }
 
+/**
+ * True only for an `https:` URL on a `*.slack.com` host (e.g.
+ * `files.slack.com`). Gate for attaching the bot token to a file
+ * download, whose URL comes from message metadata rather than from us.
+ */
+export function isSlackFileUrl(raw: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  return host.endsWith('.slack.com');
+}
+
 function normalizeReactionName(raw: string): string {
   // Operators sometimes paste `:lock:` from Slack's emoji picker. Slack's
   // API uses the bare name. Strip leading/trailing colons defensively so
@@ -549,6 +567,9 @@ export function createSlackConnector(
   async function fetchFileContent(token: string, file: SlackFile): Promise<string | null> {
     const url = file.url_private_download ?? file.url_private;
     if (!url) return null;
+    // The URL comes from message file metadata; never hand the bot token to a
+    // host that isn't Slack's own (https on a *.slack.com host).
+    if (!isSlackFileUrl(url)) return null;
     let res: Response;
     try {
       res = await fetchImpl(url, {
