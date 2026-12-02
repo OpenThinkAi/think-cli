@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`think update` checks that the install worked.** After npm finishes, it checks that the package is installed at the expected version and that the `think` command and its entry point exist. If any of that is missing, or npm itself failed, it says what is wrong, prints the command that recovers (`npm install -g @openthink/think@latest`) and exits non-zero. Before, a failed install could exit 0 and print nothing, leaving no `think` installed (#132).
+
 ## [4.0.0-rc.1] — 2026-12-02
 
 think 4.0: tags replace compaction and hiding. Writing a memory only stores it, and no memory is rewritten, replaced or hidden. An agent searches with `think recall`, records which results had real value with `think tag`, and `think about` brings those memories back for similar searches without a search. Retros and `think brief` are retired. It is a major version: it removes documented commands and changes what recall returns.

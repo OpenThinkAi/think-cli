@@ -352,7 +352,7 @@ Override the data directory with `$THINK_HOME`.
 
 4.0 removes compaction and hiding, and retires retros. Tags take their place. It is a major version because it removes documented commands and changes what recall returns.
 
-`think update` installs `@openthink/think@latest` and crosses majors. While 4.0 is in release candidates, install one by hand with `npm install -g @openthink/think@rc`. A machine on a release candidate (for example `4.0.0-rc.1`) then follows that channel: `think update` installs the next candidate when it is the newest version, and the full release once one is published. A machine on a full release is never moved onto a release candidate.
+`think update` installs `@openthink/think@latest` and crosses majors. While 4.0 is in release candidates, install one by hand with `npm install -g @openthink/think@rc`. A machine on a release candidate (for example `4.0.0-rc.1`) then follows that channel: `think update` installs the next candidate when it is the newest version, and the full release once one is published. A machine on a full release is never moved onto a release candidate. After installing, `think update` checks that the new version and the `think` command are in place; if not, it prints the command that recovers and exits non-zero.
 
 ### What changes without being asked
 
