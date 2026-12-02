@@ -32,12 +32,11 @@ import { daemonCommand } from './commands/daemon.js';
 import { reindexCommand } from './commands/reindex.js';
 import { hookCommand } from './commands/hook.js';
 import { mcpCommand } from './commands/mcp.js';
-import { usageCommand } from './commands/usage.js';
 import { dashboardCommand } from './commands/dashboard.js';
 import { doctorCommand } from './commands/doctor.js';
 import { teamCommand } from './commands/team.js';
 import { refreshBlocksInternalCommand } from './commands/refresh-blocks-internal.js';
-import { curateCommand, monitorCommand, curatorCommand, migrateDataCommand, logCommand, compactionCommand, supersessionCommand, expandCommand, briefCommand } from './commands/removed-commands.js';
+import { curateCommand, monitorCommand, curatorCommand, migrateDataCommand, logCommand, compactionCommand, supersessionCommand, expandCommand, briefCommand, retroUsageCommand } from './commands/removed-commands.js';
 import { reportPendingHeal } from './lib/heal-summary.js';
 
 /**
@@ -90,7 +89,6 @@ export function buildProgram(): Command {
   program.addCommand(pastRecallsCommand);
   program.addCommand(hookCommand);
   program.addCommand(mcpCommand);
-  program.addCommand(usageCommand);
   program.addCommand(dashboardCommand);
   program.addCommand(doctorCommand);
   program.addCommand(teamCommand);
@@ -112,6 +110,7 @@ export function buildProgram(): Command {
   program.addCommand(supersessionCommand, { hidden: true });
   program.addCommand(expandCommand, { hidden: true });
   program.addCommand(briefCommand, { hidden: true });
+  program.addCommand(retroUsageCommand, { hidden: true });
 
   // AGT-1307 — the first interactive command after a self-heal prints its
   // one-time summary. Runs before every command's own action; see

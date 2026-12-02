@@ -39,13 +39,10 @@
  *   the matching set (issue #83). An explicit per-call `relevance_floor` param
  *   is always honored. Set either value ≤ -1 to disable.
  *
- * Quality-aware ranking (AGT-459, design doc §5 M4):
- *   After recency weighting, an additive curator-quality term is folded into the
- *   score: +config.recall.qualityBoost for a promoted retro (retros.promoted=1),
- *   −config.recall.qualityPenalty for a relegated retro (promoted=0 with prior
- *   recall history). Candidates with no matching retros row (memories, un-curated
- *   cortexes) get no term, so ranking degrades gracefully to cosine × recency.
- *   Set either knob to 0 to disable that term.
+ * No retro-specific ranking (think 4.0, AGT-2862 / D-32):
+ *   Retros are retired; a retro is an ordinary memory and is ranked exactly
+ *   like one. Recall applies no boost or penalty from curator state and
+ *   records no retro statistics.
  *
  * Recency weighting (AGT-291):
  *   score = cosine × exp(-decay × (max_seq - entry_seq))
@@ -83,8 +80,6 @@ import { listLocalBranches } from '../lib/git.js';
 import { reindexingCortexes, reindexFailedCortexes } from './embed-model-check.js';
 import { recordSessionSearch } from './session-searches.js';
 import { sanitizeName, getIndexDbPath } from '../lib/paths.js';
-import { recordRetroSurfacings } from '../db/usage-db.js';
-import { bumpRecallStats } from '../db/retro-queries.js';
 
 /**
  * User-facing note printed when recall falls back to FTS ranking due to
@@ -133,27 +128,15 @@ const DEFAULT_DECAY = 0.05;
 // config-tunable via config.recall.relevanceFloor. Set ≤ -1 to disable.
 const DEFAULT_RELEVANCE_FLOOR = 0.6;
 
-// Quality-aware ranking terms (AGT-459 / design doc §5 M4).
-// Additive to the cosine × recency score: a promoted retro gets a small boost,
-// a relegated retro a small penalty. Kept small relative to the cosine spread
-// so curated quality breaks ties and lifts good lessons WITHOUT a weak-but-
-// promoted match drowning a strong exact match (design doc §8 open question).
-// Config-tunable via config.recall.qualityBoost / .qualityPenalty (set 0 to
-// disable). Candidates with no matching retros row (memories, un-curated
-// cortexes) get neither term, so ranking degrades gracefully to the prior
-// cosine × recency behaviour.
-const DEFAULT_QUALITY_BOOST = 0.1;
-const DEFAULT_QUALITY_PENALTY = 0.1;
-
 // Context-aware ranking term (iterative-learning v3 — retro locality).
 // When recall is given a `context` (the repo the caller is working in), retros
 // tagged `repo:<context>` get an additive boost so lessons for the current
 // codebase surface first — WITHOUT hard-filtering out cross-context lessons
 // (design doc §3.3: brief scopes, recall boosts). Additive and applied after
-// recency weighting, like the M4 quality term; a row without the matching
+// recency weighting; a row without the matching
 // `repo:` topic gets no term, so ranking degrades gracefully to cosine ×
-// recency (+ quality). Config-tunable via config.recall.contextBoost (0 to
-// disable). Kept on the same small scale as the quality boost.
+// recency. Config-tunable via config.recall.contextBoost (0 to
+// disable). Kept small relative to the cosine spread.
 const DEFAULT_CONTEXT_BOOST = 0.1;
 
 // ---------------------------------------------------------------------------
@@ -606,13 +589,6 @@ interface ColumnInfo {
   hasSupersededAt: boolean;
   /** True when migration 12 has run and the compaction_links table exists. */
   hasCompactionLinks: boolean;
-  /**
-   * True when the curator `retros` table exists (migration 8) AND carries the
-   * `promoted` / `recalled_count` columns (migration 9). Gates the AGT-459
-   * quality-aware rerank: older DBs that haven't migrated have no curator state,
-   * so the quality terms are skipped and ranking is pure cosine × recency.
-   */
-  hasRetros: boolean;
 }
 
 const columnInfoCache = new WeakMap<DatabaseSync, ColumnInfo>();
@@ -634,25 +610,12 @@ function getColumnInfo(db: DatabaseSync): ColumnInfo {
     ),
   );
 
-  // The quality-aware rerank (AGT-459) reads retros.promoted / .recalled_count.
-  // Confirm both the table and the migration-9 columns exist before relying on
-  // them — a partially-migrated DB has the table (migration 8) but not the
-  // columns, and querying a missing column would throw.
-  let hasRetros = false;
-  if (tables.has('retros')) {
-    const retroCols = new Set(
-      (db.prepare('PRAGMA table_info(retros)').all() as { name: string }[]).map((c) => c.name),
-    );
-    hasRetros = retroCols.has('promoted') && retroCols.has('recalled_count');
-  }
-
   const info: ColumnInfo = {
     hasTopics: cols.has('topics'),
     hasTopicsJson: cols.has('topics_json'),
     hasActivitySeq: cols.has('activity_seq'),
     hasSupersededAt: cols.has('superseded_at'),
     hasCompactionLinks: tables.has('compaction_links'),
-    hasRetros,
   };
   columnInfoCache.set(db, info);
   return info;
@@ -739,17 +702,6 @@ interface ParsedRecallParams {
    * two cases are told apart.
    */
   relevanceFloorExplicit: boolean;
-  /**
-   * Additive boost for curator-promoted retros (AGT-459). Default
-   * DEFAULT_QUALITY_BOOST (0.1); config-tunable via config.recall.qualityBoost.
-   */
-  qualityBoost: number;
-  /**
-   * Additive penalty (a non-negative magnitude, subtracted from the score) for
-   * curator-relegated retros (AGT-459). Default DEFAULT_QUALITY_PENALTY (0.1);
-   * config-tunable via config.recall.qualityPenalty.
-   */
-  qualityPenalty: number;
   /**
    * Additive boost for retros tagged with the active `context` (v3). Default
    * DEFAULT_CONTEXT_BOOST (0.1); config-tunable via config.recall.contextBoost.
@@ -883,29 +835,9 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   const relevanceFloor = relevanceFloorRaw;
   const relevanceFloorExplicit = floorOverrideRaw !== undefined;
 
-  // AGT-459: quality-aware ranking terms. Both must be finite, non-negative
-  // numbers — a negative boost or penalty would invert the curator's intent
-  // (penalise the promoted, boost the relegated), a silent foot-gun. Reject
-  // rather than rank perversely. Set either to 0 to disable that term.
-  const qualityBoostRaw = cfg.recall?.qualityBoost ?? DEFAULT_QUALITY_BOOST;
-  if (typeof qualityBoostRaw !== 'number' || !Number.isFinite(qualityBoostRaw) || qualityBoostRaw < 0) {
-    throw new Error(
-      `recall: config.recall.qualityBoost must be a non-negative number (use 0 to disable), got ${JSON.stringify(qualityBoostRaw)}`,
-    );
-  }
-  const qualityBoost = qualityBoostRaw;
-
-  const qualityPenaltyRaw = cfg.recall?.qualityPenalty ?? DEFAULT_QUALITY_PENALTY;
-  if (typeof qualityPenaltyRaw !== 'number' || !Number.isFinite(qualityPenaltyRaw) || qualityPenaltyRaw < 0) {
-    throw new Error(
-      `recall: config.recall.qualityPenalty must be a non-negative number (use 0 to disable), got ${JSON.stringify(qualityPenaltyRaw)}`,
-    );
-  }
-  const qualityPenalty = qualityPenaltyRaw;
-
   // v3: context boost must be a finite, non-negative number (a negative boost
   // would demote the current repo's lessons — the inverse of intent). Set 0 to
-  // disable. Mirrors the qualityBoost validation.
+  // disable.
   const contextBoostRaw = cfg.recall?.contextBoost ?? DEFAULT_CONTEXT_BOOST;
   if (typeof contextBoostRaw !== 'number' || !Number.isFinite(contextBoostRaw) || contextBoostRaw < 0) {
     throw new Error(
@@ -964,7 +896,7 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   const excludeTiers = parseTierList(params['excludeTiers']);
   const includeQuarantined = params['includeQuarantined'] === true;
 
-  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
+  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,7 +975,6 @@ export async function handleRecall(
   params: Record<string, unknown>,
 ): Promise<RecallEntry[]> {
   const entries = await handleRecallInner(params);
-  recordSurfacings(params, entries);
   noteSessionSearch(params, entries);
   return entries;
 }
@@ -1063,75 +994,6 @@ function noteSessionSearch(params: Record<string, unknown>, entries: RecallEntry
   if (params['source'] === 'hook') return;
   const query = typeof params['query'] === 'string' ? params['query'] : '';
   recordSessionSearch(sessionId, query, entries.map((e) => e.id));
-}
-
-/**
- * Append a usage-telemetry row for every retro in the recall result and bump
- * each surfaced retro's recall stats on its cortex's retros table.
- *
- * This is the single capture point for retro-surfacing analytics: every
- * `think recall`, MCP `think_recall`, and both of `think brief`'s internal
- * recall calls flow through here. Source defaults to 'recall'; `brief` tags
- * its calls with source='brief' so the report can separate task-start
- * orientation from ad-hoc recall.
- *
- * AGT-457 (design doc §5 M3): besides the append-only usage.db row, each
- * surfacing advances the originating retro's `last_recalled_at` /
- * `recalled_count` (via bumpRecallStats, grouped by cortex). This is the live
- * write-back that closes the surfacing → curation feedback loop and activates
- * the otherwise-dormant relegation path in `curate-retros`. The live option is
- * simpler than reconciling from usage.db in the curator: the daemon already
- * holds the surfaced ids + cortexes here, and `bumpRecallStats` already exists.
- *
- * Best-effort and non-throwing — recordRetroSurfacings swallows write errors,
- * and the bump is wrapped in try/catch, so telemetry/stat updates can never
- * degrade a recall response.
- */
-const KNOWN_SOURCES: ReadonlySet<string> = new Set(['brief', 'recall', 'mcp', 'hook']);
-
-function recordSurfacings(
-  params: Record<string, unknown>,
-  entries: RecallEntry[],
-): void {
-  const retros = entries.filter((e) => e.kind === 'retro');
-  if (retros.length === 0) return;
-
-  const query = typeof params['query'] === 'string' ? params['query'] : '';
-  const sourceRaw = params['source'];
-  const source = typeof sourceRaw === 'string' && KNOWN_SOURCES.has(sourceRaw) ? sourceRaw : 'recall';
-  const session_id =
-    typeof params['session_id'] === 'string' && params['session_id'].length > 0
-      ? params['session_id']
-      : null;
-
-  recordRetroSurfacings({
-    query,
-    source,
-    session_id,
-    retros: retros.map((e) => ({
-      retro_id: e.id,
-      cortex: e.cortex,
-      score: e.fts_fallback ? null : e.score,
-    })),
-  });
-
-  // AGT-457 (§5 M3): write the surfacing back to the retros table so
-  // last_recalled_at / recalled_count advance and the curator's relegation
-  // path can fire. Group by cortex (bumpRecallStats is per-cortex) and bump
-  // best-effort — a stat-update failure must never break recall.
-  try {
-    const idsByCortex = new Map<string, string[]>();
-    for (const e of retros) {
-      const ids = idsByCortex.get(e.cortex);
-      if (ids) ids.push(e.id);
-      else idsByCortex.set(e.cortex, [e.id]);
-    }
-    for (const [cortex, ids] of idsByCortex) {
-      bumpRecallStats(cortex, ids);
-    }
-  } catch {
-    /* best-effort: recall-stat write must never break recall */
-  }
 }
 
 async function handleRecallInner(
@@ -1226,8 +1088,6 @@ async function recallOneCortexWithVec(
   decay: number,
   relevanceFloor: number,
   relevanceFloorExplicit: boolean,
-  qualityBoost: number,
-  qualityPenalty: number,
   contextBoost: number,
   activeCortex?: string,
 ): Promise<RecallEntry[]> {
@@ -1264,7 +1124,7 @@ async function recallOneCortexWithVec(
   // getCortexDb calls getIndexDbPath → sanitizeName, which rejects `/`, `\`, and
   // `..` sequences. Path-traversal attempts are caught here with a clear error.
   const db = getCortexDb(cortexName);
-  const { hasTopics, hasTopicsJson, hasActivitySeq, hasSupersededAt, hasCompactionLinks, hasRetros } = getColumnInfo(db);
+  const { hasTopics, hasTopicsJson, hasActivitySeq, hasSupersededAt, hasCompactionLinks } = getColumnInfo(db);
 
   // AGT-320: topic filter requires a topics column. Throw rather than silently
   // returning unfiltered results. Give a helpful hint to run 'think reindex'.
@@ -1467,44 +1327,6 @@ async function recallOneCortexWithVec(
     }
   }
 
-  // AGT-459 (design doc §5 M4): quality-aware rerank. A retro lives in BOTH the
-  // memories table (what recall surfaces, keyed by id) and the curator `retros`
-  // table (which carries the promoted/relegation state), sharing one id. Batch-
-  // load the curator state for the floored ids in a single query, then fold an
-  // ADDITIVE quality term into the cosine × recency score below:
-  //   - promoted=1                          → +qualityBoost
-  //   - promoted=0 AND recalled_count > 0   → −qualityPenalty  (relegated:
-  //       once promoted, demoted by the relegation pass — distinct from a
-  //       never-curated promoted=0/recalled_count=0 retro, which is untouched)
-  // Memory rows and un-curated cortexes have no matching retros row and get no
-  // term, so ranking degrades gracefully to the prior cosine × recency order
-  // (AC2). Chose additive-to-score over a similarity-only top-N re-rank because
-  // the AC and design doc call for additivity, the pipeline already reranks by
-  // `score`, and a small additive term breaks ties on quality without a weak-
-  // but-promoted match drowning a strong exact match (design doc §8).
-  const qualityApplies = hasRetros && (qualityBoost > 0 || qualityPenalty > 0);
-  // id → 1 (promoted) | -1 (relegated). Absent => neutral (no term).
-  const qualityMap = new Map<string, 1 | -1>();
-  if (qualityApplies && flooredRows.length > 0) {
-    const rowIds = flooredRows.map((r) => r.id);
-    const idPlaceholders = rowIds.map(() => '?').join(', ');
-    try {
-      const retroRows = db.prepare(
-        `SELECT id, promoted, recalled_count FROM retros
-         WHERE cortex_name = ? AND tombstoned_at IS NULL AND id IN (${idPlaceholders})`,
-      ).all(cortexName, ...rowIds) as { id: string; promoted: number; recalled_count: number }[];
-      for (const r of retroRows) {
-        if (r.promoted === 1) qualityMap.set(r.id, 1);
-        else if (r.recalled_count > 0) qualityMap.set(r.id, -1);
-        // promoted=0 && recalled_count=0 → never-curated; leave neutral.
-      }
-    } catch {
-      // Best-effort: a curator-state read failure must never break recall.
-      // Fall through with an empty qualityMap (pure cosine × recency ranking).
-      qualityMap.clear();
-    }
-  }
-
   // v3: the reserved topic that marks a retro as belonging to the active
   // context. Computed once per cortex; null when no context is in play so the
   // boost branch is skipped entirely (and pre-v3 ranking is preserved exactly).
@@ -1538,18 +1360,11 @@ async function recallOneCortexWithVec(
       score = similarity;
     }
 
-    // AGT-459: additive quality term, applied AFTER recency weighting so the
-    // boost/penalty is a flat curator signal independent of recency, not scaled
-    // by it. Neutral (absent from qualityMap) leaves the score untouched.
-    const quality = qualityMap.get(row.id);
-    if (quality === 1) score += qualityBoost;
-    else if (quality === -1) score -= qualityPenalty;
-
-    // v3 context boost: additive, applied after recency weighting like the
-    // quality term. Only retros carrying the active `repo:<context>` topic get
-    // it; everything else (other contexts, memories, events) is untouched, so
-    // this never hard-filters and never perturbs the orthogonal-axis ranking
-    // fixtures (which carry no repo: topic and pass no context).
+    // v3 context boost: additive, applied after recency weighting. Only rows
+    // carrying the active `repo:<context>` topic get it; everything else is
+    // untouched, so this never hard-filters and never perturbs the
+    // orthogonal-axis ranking fixtures (which carry no repo: topic and pass no
+    // context).
     if (ctxTopic !== null && topicsValue.some((t) => t.toLowerCase() === ctxTopic)) {
       score += contextBoost;
     }
@@ -1614,7 +1429,7 @@ async function recallSingleCortex(
   // caller gets a fast, clear error rather than a timeout waiting for embed().
   sanitizeName(cortexName);
 
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: activeCortex for provenance derivation.
   const activeCortex = getConfig().cortex?.active;
@@ -1649,7 +1464,7 @@ async function recallSingleCortex(
   }
 
   const entries = await recallOneCortexWithVec(
-    cortexName, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, activeCortex,
+    cortexName, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
   );
   entries.sort((a, b) => b.score - a.score);
   // AGT-465: provenance filter applied post-rerank, post-limit-slice.
@@ -1733,7 +1548,7 @@ export function indexedAccessibleCortexNames(caller: string): string[] {
 async function recallFederated(
   params: Record<string, unknown>,
 ): Promise<RecallEntry[]> {
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: read activeCortex once for provenance derivation across all cortex legs.
   const activeCortex = getConfig().cortex?.active;
@@ -1809,7 +1624,7 @@ async function recallFederated(
     cortexNames.map(async (name) => {
       try {
         return await recallOneCortexWithVec(
-          name, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, qualityBoost, qualityPenalty, contextBoost, activeCortex,
+          name, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
         );
       } catch (err) {
         // Partial failure: cortex is unavailable or corrupt; contribute zero

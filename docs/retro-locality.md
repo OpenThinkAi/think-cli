@@ -5,7 +5,8 @@
 > **think 4.0: retros are retired.** `think retro` now writes an ordinary memory
 > tagged `repo:<context>` (the auto-detection and `--context` described below
 > still apply), with no write gate and no near-duplicate fold, and stored retros
-> became memories. The rest of this document is kept as history.
+> became memories, ranked by recall like any memory (no promotion boost or
+> relegation penalty). The rest of this document is kept as history.
 
 Status: **implemented** (2026-06-02, branch `feat/retro-locality-v3`).
 Supersedes `docs/history/iterative-learning-v2.md` §6. Scope: where retros live

@@ -17,8 +17,8 @@
  *
  * ui-leaf is an *external* runtime dependency: think spawns the `ui-leaf`
  * binary over its line-delimited JSON stdio protocol. `--json` skips ui-leaf
- * and dumps the data. Unlike `think retro-usage`, this view wires the `mutate`
- * channel so the prompt box and Refresh button can call back into the CLI.
+ * and dumps the data. The view wires the `mutate` channel so the prompt box
+ * and Refresh button can call back into the CLI.
  */
 
 import { spawn } from 'node:child_process';

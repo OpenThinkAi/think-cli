@@ -452,7 +452,6 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think mcp` |  | Manage the think MCP server (start in stdio mode, or install/uninstall). |
 | `think mcp install` |  | Register the think MCP server in Claude Code MCP config. |
 | `think mcp uninstall` |  | Remove the think MCP server from Claude Code MCP config. |
-| `think retro-usage` |  | Open a report of how your retros surface in recall/brief |
 | `think dashboard` |  | Open a status dashboard (today's work) with an AI prompt box |
 | `think doctor` |  | Report this machine's think install health, and repair what is safe |
 | `think team` |  | Team settings carried in the cortex, applied per machine on opt-in |
