@@ -95,3 +95,10 @@ export const briefCommand = removedCommand(
   'brief',
   'think brief was removed in 4.0; run `think recall "<repo> <topic>"` (or `think about "<topic>"`) instead',
 );
+
+// think 4.0 (AGT-2862): retros are ordinary memories, so recall records no
+// retro surfacings and there is nothing left to report.
+export const retroUsageCommand = removedCommand(
+  'retro-usage',
+  'think retro-usage was removed in 4.0; retros are ordinary memories and recall records no retro statistics',
+);

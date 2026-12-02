@@ -14,7 +14,9 @@
  *   think 4.0  compaction (AGT-2854) and hiding (AGT-2856). Every key under
  *              `compaction` is retired, whatever its name, and so is
  *              `cortex.pruneSupersededGraceDays`. Retros became ordinary
- *              memories (AGT-2860), retiring the retro gate's two keys.
+ *              memories (AGT-2860), retiring the retro gate's two keys,
+ *              and recall ranks them like any memory (AGT-2862), retiring
+ *              `recall.qualityBoost` and `recall.qualityPenalty`.
  */
 
 export type RetiredIn = 'think 3' | 'think 4.0';
@@ -45,6 +47,12 @@ const THINK_4_CORTEX_KEYS: Readonly<Record<string, string>> = {
   pruneSupersededGraceDays: 'nothing is hidden any more',
   retroMinLength: 'retros are ordinary memories',
   retroNearDupThreshold: 'retros are ordinary memories',
+};
+
+/** The `recall.*` keys think 4.0 retired. */
+const THINK_4_RECALL_KEYS: Readonly<Record<string, string>> = {
+  qualityBoost: 'recall ranks retros like any memory',
+  qualityPenalty: 'recall ranks retros like any memory',
 };
 
 const COMPACTION_WHY = 'compaction was removed';
@@ -80,6 +88,7 @@ export const RETIRED_CONFIG_KEYS: ReadonlyMap<string, RetiredSetting> = new Map(
   [
     ...Object.entries(THINK_3_CORTEX_KEYS).map(([k, why]) => ({ key: `cortex.${k}`, retiredIn: 'think 3' as const, why })),
     ...Object.entries(THINK_4_CORTEX_KEYS).map(([k, why]) => ({ key: `cortex.${k}`, retiredIn: 'think 4.0' as const, why })),
+    ...Object.entries(THINK_4_RECALL_KEYS).map(([k, why]) => ({ key: `recall.${k}`, retiredIn: 'think 4.0' as const, why })),
     ...RETIRED_COMPACTION_KEYS.map((k) => ({ key: `compaction.${k}`, retiredIn: 'think 4.0' as const, why: COMPACTION_WHY })),
   ].map((s) => [s.key, s]),
 );
@@ -107,7 +116,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * The retired settings present in a parsed config.json, in a fixed order:
- * the known `cortex.*` keys, then every key under `compaction`. Any key under
+ * the known `cortex.*` keys, the known `recall.*` keys, then every key under
+ * `compaction`. Any key under
  * `compaction` counts, so a key 3.x never had is reported rather than silently
  * kept; a `compaction` value that is not an object is reported as itself.
  */
@@ -118,6 +128,12 @@ export function retiredSettingsInConfig(config: unknown): RetiredSetting[] {
   if (isPlainObject(cortex)) {
     for (const key of [...Object.keys(THINK_3_CORTEX_KEYS), ...Object.keys(THINK_4_CORTEX_KEYS)]) {
       if (cortex[key] !== undefined) found.push(RETIRED_CONFIG_KEYS.get(`cortex.${key}`)!);
+    }
+  }
+  const recall = config.recall;
+  if (isPlainObject(recall)) {
+    for (const key of Object.keys(THINK_4_RECALL_KEYS)) {
+      if (recall[key] !== undefined) found.push(RETIRED_CONFIG_KEYS.get(`recall.${key}`)!);
     }
   }
   const compaction = config.compaction;

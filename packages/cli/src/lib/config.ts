@@ -145,8 +145,9 @@ export interface CortexConfig {
   pruneSupersededGraceDays?: number;
   /**
    * Retention window, in days, for the local usage-telemetry log
-   * (`~/.think/usage.db`, table `retro_surfacings`, which stores each recall
-   * query that surfaced a retro). The daemon's scheduled prune loop deletes
+   * (`~/.think/usage.db`, table `retro_surfacings`, which stored each recall
+   * query that surfaced a retro; think 4.0 writes no new rows, AGT-2862). The
+   * daemon's scheduled prune loop deletes
    * rows older than this on every pass. Default: 90. Set to `0` (or any value
    * ≤ 0) to keep rows forever. Runs on the `pruneIntervalHours` cadence, so
    * `pruneIntervalHours = 0` also stops the age-out.
@@ -596,46 +597,24 @@ export interface RecallConfig {
   relevanceFloor?: number;
 
   /**
-   * Additive quality boost applied to a recall candidate whose retro is
-   * curator-promoted (`retros.promoted = 1`), on top of the cosine × recency
-   * score (AGT-459 / design doc §5 M4).
-   *
-   * The boost is intentionally small relative to the cosine spread so curated
-   * quality breaks ties and lifts a promoted lesson above an equal-similarity
-   * un-promoted one, WITHOUT letting a weak-but-promoted match drown a strong
-   * exact match (design doc §8 open question). Memory rows and un-curated
-   * cortexes have no matching `retros` row and receive no boost, so ranking is
-   * unchanged for them (graceful degradation).
-   *
-   * Set to `0` to disable the boost.
-   *
-   * Default: 0.1
+   * @deprecated Unread since think 4.0 (AGT-2862): recall ranks retros like
+   * any memory. Kept so an existing config file still parses.
    */
   qualityBoost?: number;
 
   /**
-   * Additive quality penalty (subtracted from the score) applied to a recall
-   * candidate whose retro was curator-relegated — `retros.promoted = 0` with
-   * prior recall history (`recalled_count > 0`), i.e. a retro that was once
-   * promoted and later demoted by the relegation pass (AGT-457). This is
-   * distinct from a never-curated retro (`promoted = 0`, `recalled_count = 0`),
-   * which receives no penalty so un-curated cortexes do not regress.
-   *
-   * Stored as a non-negative magnitude; it is subtracted from the score.
-   *
-   * Set to `0` to disable the penalty.
-   *
-   * Default: 0.1
+   * @deprecated Unread since think 4.0 (AGT-2862): recall ranks retros like
+   * any memory. Kept so an existing config file still parses.
    */
   qualityPenalty?: number;
 
   /**
    * Additive boost (iterative-learning v3 — retro locality) applied to a recall
-   * candidate retro tagged with the caller's active working context
+   * candidate tagged with the caller's active working context
    * (`repo:<context>`), where context is the git-repo basename the command runs
    * in. Surfaces lessons for the current codebase first without hard-filtering
-   * out cross-context lessons (brief scopes; recall boosts). Applied after
-   * recency weighting, like qualityBoost. Only affects rows carrying the
+   * out cross-context lessons. Applied after recency weighting. Only affects
+   * rows carrying the
    * matching `repo:` topic; ignored when no context is supplied.
    *
    * Set to `0` to disable.

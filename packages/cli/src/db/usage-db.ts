@@ -1,24 +1,23 @@
 /**
  * Local usage-telemetry DB (~/.think/usage.db).
  *
- * Records an append-only event log of *retro surfacings* — every time a
- * retro (a kind='retro' memory) is returned by the daemon `recall` handler,
- * one row lands here. This is the data behind `think retro-usage`.
+ * Holds the append-only log of *retro surfacings* that think 3.x wrote: one
+ * row each time the daemon `recall` handler returned a retro. think 4.0
+ * retired retros (D-32), so recall writes no new rows (AGT-2862) and the
+ * `think retro-usage` report is gone; the rows already on disk stay until
+ * the prune loop ages them out.
  *
  * Each row answers: which retro (retro_id), from which repo/cortex (cortex),
  * how it was pulled in (source), and where in the session (session_id +
- * session_seq). Count over retro_id = "how many times a retro was called".
+ * session_seq).
  *
  * Design notes:
  *   - Separate from the per-cortex index DBs on purpose. The sync adapters
  *     only ever touch the index DBs + JSONL; usage.db is never synced, so the
  *     "memories are immutable via sync" invariant is unaffected.
- *   - Append-only. Aggregation happens at read time; each surfacing is a fact.
  *   - Aged out. Each row keeps the recall query text, so rows older than
  *     `cortex.usageRetentionDays` (default 90) are deleted by the daemon's
  *     scheduled prune loop (see pruneRetroSurfacings).
- *   - Best-effort. Recording must never break recall, so callers wrap writes
- *     in try/catch and swallow failures (see recordRetroSurfacings).
  */
 
 import fs from 'node:fs';
@@ -73,72 +72,6 @@ export function closeUsageDb(): void {
   if (db) {
     db.close();
     db = null;
-  }
-}
-
-/** One retro returned by a single recall call. */
-export interface SurfacedRetro {
-  retro_id: string;
-  /** The repo/cortex the returned retro belongs to. */
-  cortex: string;
-  /** Recency-weighted recall score; null in FTS-fallback mode. */
-  score: number | null;
-}
-
-/** A single recall call that returned one or more retros. */
-export interface RetroSurfacingCall {
-  /** The query that triggered the recall. */
-  query: string;
-  /** Calling surface: 'brief' | 'recall' | 'mcp' | 'hook'. */
-  source: string;
-  /** Harness session id (CLAUDE_CODE_SESSION_ID / hook payload); null if unknown. */
-  session_id: string | null;
-  /** The retros this call returned. */
-  retros: SurfacedRetro[];
-}
-
-/**
- * Record one recall call's retro surfacings. Computes session_seq (the 1-based
- * ordinal of this call within its session, so seq=1 means "session start") and
- * writes one row per returned retro in a single transaction.
- *
- * Best-effort: any failure is swallowed so telemetry can never break recall.
- */
-export function recordRetroSurfacings(call: RetroSurfacingCall): void {
-  if (call.retros.length === 0) return;
-
-  try {
-    const database = getUsageDb();
-    const now = new Date().toISOString();
-
-    // session_seq = 1 + number of prior calls in this session. Distinct
-    // surfaced_at values approximate distinct calls (each call stamps one ts).
-    let seq: number | null = null;
-    if (call.session_id) {
-      const row = database
-        .prepare('SELECT COUNT(DISTINCT surfaced_at) AS n FROM retro_surfacings WHERE session_id = ?')
-        .get(call.session_id) as { n: number };
-      seq = row.n + 1;
-    }
-
-    const stmt = database.prepare(
-      `INSERT INTO retro_surfacings
-         (retro_id, cortex, query, surfaced_at, score, source, session_id, session_seq)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-
-    database.exec('BEGIN');
-    try {
-      for (const r of call.retros) {
-        stmt.run(r.retro_id, r.cortex, call.query, now, r.score, call.source, call.session_id, seq);
-      }
-      database.exec('COMMIT');
-    } catch (err) {
-      database.exec('ROLLBACK');
-      throw err;
-    }
-  } catch {
-    /* best-effort: telemetry must never break recall */
   }
 }
 
