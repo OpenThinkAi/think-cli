@@ -69,7 +69,8 @@ Settings:
   think config set about.limit 5         most memories returned (1 to 50)
   think config set about.threshold 0.75  how close a past search must be
 
-Measuring and tuning: docs/tuning-tags.md
+Measuring and tuning:
+  https://github.com/OpenThinkAi/think-cli/blob/main/docs/tuning-tags.md
 
 Example:
   think about "auth token rotation"`)

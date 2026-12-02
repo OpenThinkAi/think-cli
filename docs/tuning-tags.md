@@ -63,7 +63,7 @@ This reads only. It does not count as a search, and it is not limited by what a 
 
 ### Tags
 
-There is no command that lists tags. They are rows in each cortex's index, which can be opened read-only:
+There is no command that lists tags. They are rows in each cortex's index, which can be opened read-only. The columns are internal and can change between versions:
 
 ```sh
 sqlite3 -readonly ~/.think/index/<cortex>.db \
@@ -168,7 +168,7 @@ echo '{"hook_event_name":"UserPromptSubmit","prompt":"what did the hook add to t
 unset CLAUDE_CODE_SESSION_ID
 ```
 
-It prints `{}` when there is nothing to add. Use a new id for each run, since the first run's results count as seen.
+The script's path is for a global npm install; change it for a local checkout. It prints `{}` when there is nothing to add. Use a new id for each run, since the first run's results count as seen.
 
 **Anything that writes tags or memories** belongs in a scratch home, where it cannot reach your memories or a shared cortex:
 
