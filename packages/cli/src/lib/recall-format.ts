@@ -32,6 +32,49 @@ export interface FormatOptions {
    * imposed in default mode (--full CLI flag, AC5).
    */
   full?: boolean;
+  /**
+   * AGT-2839: when true, each entry line carries the entry's short id right
+   * after the date (`YYYY-MM-DD  <short id>  [kind]  …`) so a reader can name
+   * the memory to `think tag`. `think recall` sets this; `think brief` does not.
+   */
+  showIds?: boolean;
+}
+
+// AGT-2839: minimum length of a displayed short id. Ids are 36-character
+// UUIDs; `think tag` (a separate 4.0 change) takes a shortened id.
+const SHORT_ID_MIN = 8;
+// A short id never grows past a full UUID.
+const SHORT_ID_MAX = 36;
+// The short id is printed OUTSIDE the <recall-result> envelope, in the part of
+// the line that is think's own text, while an id can come from a peer cortex.
+// Only ids made of UUID characters are shown; anything else prints this
+// placeholder (the full id still reaches agents, attribute-escaped, inside
+// the envelope).
+const SAFE_ID = /^[0-9A-Za-z-]+$/;
+const UNSAFE_ID_PLACEHOLDER = '?';
+
+/**
+ * Short id for every entry: the id's first eight characters, lengthened
+ * (git-style, up to 36) until no other entry in the same result set shares
+ * the prefix. Entries that share a full id (the same memory) share a short
+ * id. An id with characters outside `[0-9A-Za-z-]` gets `?`.
+ */
+export function shortIds(entries: RecallEntry[]): Map<string, string> {
+  const ids = [...new Set(entries.map(e => e.id))];
+  const out = new Map<string, string>();
+  for (const id of ids) {
+    if (!SAFE_ID.test(id)) {
+      out.set(id, UNSAFE_ID_PLACEHOLDER);
+      continue;
+    }
+    const max = Math.min(SHORT_ID_MAX, id.length);
+    let len = Math.min(SHORT_ID_MIN, max);
+    while (len < max && ids.some(other => other !== id && other.startsWith(id.slice(0, len)))) {
+      len++;
+    }
+    out.set(id, id.slice(0, len));
+  }
+  return out;
 }
 
 /**
@@ -98,6 +141,7 @@ export function formatRecallOutput(
 
   const multiCortex = cortexes.size > 1;
   const lines: string[] = [];
+  const sids = opts.showIds ? shortIds(entries) : null;
 
   // Group entries by kind, preserving rank order within each group.
   const groups = new Map<string, RecallEntry[]>();
@@ -120,7 +164,9 @@ export function formatRecallOutput(
     lines.push(`── ${pluralKind(kind)} (${count}) ──`);
 
     for (const entry of groupEntries) {
-      const date = formatDate(entry.ts);
+      // AGT-2839: the short id rides with the date so every line keeps the
+      // same `date  [kind]  …` shape after it.
+      const date = sids ? `${formatDate(entry.ts)}  ${sids.get(entry.id)}` : formatDate(entry.ts);
       const content = opts.full
         ? entry.content
         : truncateUnicode(entry.content, CONTENT_TRUNCATE_CHARS);
@@ -263,9 +309,12 @@ export function wrapForAgent(formatted: string, entries: RecallEntry[]): string 
   // `searchFrom` is a cursor that advances past each processed entry line so
   // duplicate prefixes find the correct (next) occurrence rather than the first.
   let searchFrom = 0;
+  // AGT-2839: the formatter may have put a short id after the date
+  // (showIds). Recompute the same ids and try the id-bearing prefixes first.
+  const sids = shortIds(entries);
 
   for (const entry of entries) {
-    const date = entry.ts.slice(0, 10);
+    const day = entry.ts.slice(0, 10);
     const kind = entry.kind ?? 'memory';
     // The cortex field is always set for entries returned by the daemon/FTS paths.
     const cortexRaw = entry.cortex ?? '';
@@ -289,22 +338,25 @@ export function wrapForAgent(formatted: string, entries: RecallEntry[]): string 
 
     // Build both candidate prefixes; the formatter uses single-cortex form when
     // all entries share one cortex, multi-cortex form otherwise.
-    const prefixSingle = showProvSingle
-      ? (showTier ? `${date}  [${kind}]  [${provRaw}]  [trust:${tierRaw}]  ` : `${date}  [${kind}]  [${provRaw}]  `)
-      : (showTier ? `${date}  [${kind}]  [trust:${tierRaw}]  ` : `${date}  [${kind}]  `);
-    // Multi-cortex: check prov + tier combinations — mirrors the 4-way branch in formatRecallOutput.
-    // Multi-cortex always shows provenance (showProv = true when multiCortex).
-    const prefixMulti = showTier
-      ? `${date}  [${cortexRaw}/${kind}]  [${provRaw}]  [trust:${tierRaw}]  `
-      : `${date}  [${cortexRaw}/${kind}]  [${provRaw}]  `;
-
+    const prefixesFor = (date: string): [string, string] => [
+      showProvSingle
+        ? (showTier ? `${date}  [${kind}]  [${provRaw}]  [trust:${tierRaw}]  ` : `${date}  [${kind}]  [${provRaw}]  `)
+        : (showTier ? `${date}  [${kind}]  [trust:${tierRaw}]  ` : `${date}  [${kind}]  `),
+      // Multi-cortex: check prov + tier combinations — mirrors the 4-way branch in formatRecallOutput.
+      // Multi-cortex always shows provenance (showProv = true when multiCortex).
+      showTier
+        ? `${date}  [${cortexRaw}/${kind}]  [${provRaw}]  [trust:${tierRaw}]  `
+        : `${date}  [${cortexRaw}/${kind}]  [${provRaw}]  `,
+    ];
     // Find the next occurrence of this entry's prefix starting at searchFrom.
-    // Try single-cortex first; if not found at or after searchFrom, try multi.
-    let idx = result.indexOf(prefixSingle, searchFrom);
-    let prefix = prefixSingle;
-    if (idx === -1) {
-      idx = result.indexOf(prefixMulti, searchFrom);
-      prefix = prefixMulti;
+    // Order: id-bearing single, id-bearing multi, then the plain forms
+    // (`think brief` and older callers format without ids).
+    const candidates = [...prefixesFor(`${day}  ${sids.get(entry.id)}`), ...prefixesFor(day)];
+    let idx = -1;
+    let prefix = '';
+    for (const c of candidates) {
+      idx = result.indexOf(c, searchFrom);
+      if (idx !== -1) { prefix = c; break; }
     }
     if (idx === -1) continue; // entry line not found — skip silently
 
@@ -339,4 +391,72 @@ export function wrapForAgent(formatted: string, entries: RecallEntry[]): string 
   }
 
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Recall response — AGT-2839
+// ---------------------------------------------------------------------------
+
+/**
+ * Quote a search text so it pastes back into a shell as one argument.
+ * Plain text gets double quotes (the readable form). Text a double-quoted
+ * string would expand (`"`, `$`, backtick, backslash, `!`) gets single quotes.
+ * Text with control characters (a newline, say) gets `$'…'` quoting so the
+ * command stays on one line.
+ */
+export function quoteSearchText(text: string): string {
+  if (/[\x00-\x1f\x7f]/.test(text)) {
+    const body = text.replace(/[\\'\x00-\x1f\x7f]/g, (ch) => {
+      if (ch === '\\') return '\\\\';
+      if (ch === "'") return "\\'";
+      if (ch === '\n') return '\\n';
+      if (ch === '\t') return '\\t';
+      if (ch === '\r') return '\\r';
+      return '\\x' + ch.charCodeAt(0).toString(16).padStart(2, '0');
+    });
+    return `$'${body}'`;
+  }
+  if (!/["$`\\!]/.test(text)) return `"${text}"`;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/** First line of every recall response: the search text it answers. */
+function formatSearchLine(query: string): string {
+  return `search: ${quoteSearchText(query)}`;
+}
+
+/**
+ * Last line of an agent-facing recall response with results: the `think tag`
+ * command with the search text filled in. The ids are left for the agent to
+ * choose — only the memories that had real value get tagged, not every one
+ * recall returned.
+ */
+function formatTagLine(query: string): string {
+  return `tag the memories that had real value: think tag ${quoteSearchText(query)} <id>...`;
+}
+
+/**
+ * The whole `think recall` response (daemon and keyword-search paths alike):
+ *
+ *   search: "<search text>"
+ *
+ *   <formatRecallOutput body, with short ids; wrapped when forAgent>
+ *
+ *   tag the memories that had real value: think tag "<search text>" <id>...
+ *
+ * The search line and the tag line are think's own text and sit outside the
+ * `<recall-result>` wrappers that mark memory text as untrusted. The tag line
+ * appears only in the agent-facing form and only when there are results.
+ */
+export function formatRecallResponse(
+  query: string,
+  entries: RecallEntry[],
+  cortexes: ReadonlySet<string>,
+  opts: { full?: boolean; forAgent?: boolean } = {},
+): string {
+  const formatted = formatRecallOutput(entries, cortexes, { full: opts.full, showIds: true });
+  const body = opts.forAgent ? wrapForAgent(formatted, entries) : formatted;
+  const parts = [formatSearchLine(query), body];
+  if (opts.forAgent && entries.length > 0) parts.push(formatTagLine(query));
+  return parts.join('\n\n');
 }

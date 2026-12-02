@@ -13,7 +13,7 @@ import type { LongTermEventRow } from '../db/long-term-queries.js';
 import { closeCortexDb } from '../db/engrams.js';
 import type { RecallScope } from '../daemon/recall.js';
 import { NOTE_FTS_FALLBACK, NOTE_FTS_EXPLICIT, validateKind, validateSince, applyProvenanceFilters, deriveProvenance, validateSourceSelector, applyTrustTierFilters, deriveTrustTier, validateTrustTierValue, emitQuarantineDropNotice } from '../daemon/recall.js';
-import { formatRecallOutput, cortexSet, DEFAULT_RECALL_LIMIT, wrapForAgent } from '../lib/recall-format.js';
+import { formatRecallResponse, cortexSet, DEFAULT_RECALL_LIMIT } from '../lib/recall-format.js';
 import { detectWorkingContext, normalizeContext } from '../lib/working-context.js';
 
 export function printDecisions(m: MemoryRow): void {
@@ -146,7 +146,7 @@ export function renderPersonalAll(cortex: string, { days }: { days: number }): v
 
 /**
  * AGT-318: Formatted FTS recall — maps searchMemories results to RecallEntry[]
- * and renders via the pure formatter (formatRecallOutput).
+ * and renders via the pure formatter (formatRecallResponse).
  * Called by the recall action when the daemon is unavailable (FTS degraded mode).
  *
  * AGT-464: accepts `forAgent` to apply <recall-result> wrapping.
@@ -209,10 +209,9 @@ function runFormattedFtsRecall(
   // Ensure the cortex appears in the set even when results are empty.
   cortexes.add(cortex);
 
-  const formatted = formatRecallOutput(filteredEntries, cortexes, { full: opts.full });
   // AGT-464: wrap in <recall-result> delimiters for agent consumers.
-  const output = opts.forAgent ? wrapForAgent(formatted, filteredEntries) : formatted;
-  console.log(output);
+  // AGT-2839: search line, short ids and (agent form) the tag line.
+  console.log(formatRecallResponse(query, filteredEntries, cortexes, { full: opts.full, forAgent: opts.forAgent }));
 }
 
 export const recallCommand = new Command('recall')
@@ -365,7 +364,14 @@ Agent consumers:
     --no-for-agent   Suppress wrapping even when stdout is piped (e.g. piping
                      to 'less' or a script that expects plain text).
 
-  --json ignores --for-agent: JSON output is already a self-delimited envelope.`,
+  --json ignores --for-agent: JSON output is already a self-delimited envelope.
+
+Response shape (AGT-2839):
+  The response starts with the search text ("search: ...") and every entry
+  carries a short id after its date. The agent-facing form ends with one line
+  giving the think tag command with the search text filled in; that line is
+  left out when nothing matched. Both lines sit outside the <recall-result>
+  wrappers.`,
   )
   .action(async function (this: Command, query: string, opts: { engrams?: boolean; all?: boolean; days: string; limit: string; full?: boolean; json?: boolean; includeSuperseded?: boolean; scope: string; embed: boolean; kind?: string; topic?: string; context?: string | boolean; since?: string; forAgent?: boolean; source: string[]; excludeSource: string[]; trustTier: string[]; excludeTrustTier: string[]; includeQuarantined?: boolean }) {
     // think-3 (AGT-1303): hard-remove --engrams. Checked first and
@@ -578,9 +584,9 @@ Agent consumers:
           trustTier: (e.trustTier ?? 'untrusted') as import('../daemon/recall.js').RecallEntry['trustTier'],
         }));
         const cortexes = recallEntries.length > 0 ? cortexSet(recallEntries) : new Set<string>([cortex]);
-        const formatted = formatRecallOutput(recallEntries, cortexes, { full: opts.full });
         // AGT-464: wrap in <recall-result> delimiters for agent consumers.
-        const output = forAgent ? wrapForAgent(formatted, recallEntries) : formatted;
+        // AGT-2839: search line, short ids and (agent form) the tag line.
+        const output = formatRecallResponse(query, recallEntries, cortexes, { full: opts.full, forAgent });
         process.stdout.write(output + '\n');
         closeCortexDb(cortex);
         return;
