@@ -1004,9 +1004,14 @@ describe('createSlackConnector — huddle transcript ingestion', () => {
     const result = await connector.poll({ subscription: SUB, credential: TOKEN, cursor: null });
 
     expect(seen.some((s) => s.url.includes('T-F_'))).toBe(false);
-    expect(seen.every((s) => s.auth === null || new URL(s.url).hostname.endsWith('slack.com'))).toBe(
-      true,
-    );
+    // Every request that carried the token went to slack.com or a *.slack.com host.
+    expect(
+      seen.every((s) => {
+        if (s.auth === null) return true;
+        const host = new URL(s.url).hostname;
+        return host === 'slack.com' || host.endsWith('.slack.com');
+      }),
+    ).toBe(true);
     expect(transcriptsOf(result.events)).toHaveLength(0);
     expect(result.events).toHaveLength(1);
   });

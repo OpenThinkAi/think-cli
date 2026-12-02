@@ -344,8 +344,7 @@ export function isSlackFileUrl(raw: string): boolean {
   }
   if (parsed.protocol !== 'https:') return false;
   if (parsed.username || parsed.password) return false;
-  const host = parsed.hostname.toLowerCase();
-  return host.endsWith('.slack.com');
+  return parsed.hostname.endsWith('.slack.com');
 }
 
 function normalizeReactionName(raw: string): string {
