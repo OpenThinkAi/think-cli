@@ -501,6 +501,29 @@ export interface SubscriptionsConfig {
   redact?: Record<string, string[]>;
 }
 
+/** The largest limit `think about` accepts, so one call cannot return without bound. */
+export const MAX_ABOUT_LIMIT = 50;
+
+/** Settings for `think about` (think 4.0, AGT-2845). */
+export interface AboutConfig {
+  /**
+   * The most memories `think about` returns. A whole number from 1 to 50.
+   *
+   * Default: 5
+   */
+  limit?: number;
+
+  /**
+   * How close a past search must be to the search text given to `think about`
+   * for its tags to count: the cosine similarity of the two search texts'
+   * embeddings, in [−1, 1]. A tag counts when its search is at least this
+   * close. Raise it to return less; lower it to return more.
+   *
+   * Default: 0.75
+   */
+  threshold?: number;
+}
+
 export interface SearchConfig {
   /**
    * Vector search engine. `"brute-force"` runs cosine over all L2 BLOBs
@@ -880,6 +903,7 @@ export interface Config {
   search?: SearchConfig;
   daemon?: DaemonConfig;
   recall?: RecallConfig;
+  about?: AboutConfig;
   compaction?: CompactionConfig;
   proxy?: ProxyConfig;
   dashboard?: DashboardConfig;

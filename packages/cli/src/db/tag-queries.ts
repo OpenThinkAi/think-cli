@@ -140,3 +140,34 @@ export function removeTags(cortexName: string, memoryIds: string[] | 'all', filt
   }
   return removed;
 }
+
+export interface StoredTag {
+  /** The search text the tag was written under. */
+  query: string;
+  /** The search text's embedding. */
+  embedding: Float32Array;
+  /** The tagged memory's id. The memory may since have been deleted. */
+  memoryId: string;
+}
+
+/**
+ * Every tag in one cortex's index whose search text was embedded with
+ * `embeddingModel` (AGT-2845, `think about`). Tags embedded with any other
+ * model are left out: vectors from two models cannot be compared, so such a
+ * tag can match nothing until its memory is tagged again (which re-embeds it).
+ *
+ * This is a whole-table read. Tags are written a few at a time by an agent's
+ * judgment, so the table stays small next to the memories it points at.
+ */
+export function listTags(cortexName: string, embeddingModel: string): StoredTag[] {
+  const db = getCortexDb(cortexName);
+  const rows = db.prepare(
+    `SELECT query, embedding, memory_id FROM tags WHERE embedding_model = ? ORDER BY id`,
+  ).all(embeddingModel) as { query: string; embedding: Uint8Array; memory_id: string }[];
+  return rows.map((row) => ({
+    query: row.query,
+    // Copy: node:sqlite's buffer may not be aligned for a Float32Array view.
+    embedding: new Float32Array(row.embedding.slice().buffer, 0, Math.floor(row.embedding.byteLength / 4)),
+    memoryId: row.memory_id,
+  }));
+}

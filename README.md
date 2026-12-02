@@ -32,6 +32,7 @@ think retro "hub tests need TEST_DATABASE_URL set"    # retro — a durable less
 think recall "auth token rotation"                    # semantic search across memories, events and retros
 think tag "auth token rotation" 019a3f2c 019a41d7     # mark the recalled memories that had real value
 think untag 019a3f2c                                  # remove a memory's tags (--all clears the cortex's)
+think about "auth token rotation"                     # the memories tagged under similar searches (reads tags only)
 think brief --context think-cli                       # task-start brief: your context + retros for this repo
 
 # The daemon, and the two surfaces that talk to it
@@ -451,6 +452,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think recall` | `<query>` | Search memories, events and retros |
 | `think tag` | `<search-text> <ids...>` | Record which recalled memories had real value, under the search that found them |
 | `think untag` | `[ids...]` | Remove tags from memories, or every tag in the cortex |
+| `think about` | `<search-text>` | Return the memories tagged under searches similar to this one |
 | `think memory` |  | Show current memories from local store |
 | `think memory add` | `<message>` | Add a memory directly, bypassing curation |
 | `think pull` | `<cortex>` | Read another cortex's memories from local store |

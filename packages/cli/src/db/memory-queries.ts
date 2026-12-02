@@ -351,3 +351,34 @@ export function findLiveMemoryIdsByPrefix(cortexName: string, prefix: string, li
   ).all(prefix, `${prefix}\uffff`, limit) as { id: string }[];
   return rows.map((r) => r.id);
 }
+
+/** What `think about` shows of a memory (AGT-2845). */
+export interface LiveMemory {
+  id: string;
+  ts: string;
+  kind: string | null;
+  content: string;
+  episode_key: string | null;
+}
+
+/**
+ * AGT-2845: the live memories among `ids`, fetched by primary key. An id
+ * whose memory has been deleted, or that this index does not hold, is simply
+ * absent from the result. Rows are fetched in chunks to stay under SQLite's
+ * bound-parameter limit.
+ */
+export function getLiveMemoriesByIds(cortexName: string, ids: string[]): LiveMemory[] {
+  const db = getCortexDb(cortexName);
+  const CHUNK = 500;
+  const out: LiveMemory[] = [];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const chunk = ids.slice(i, i + CHUNK);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(
+      `SELECT id, ts, kind, content, episode_key FROM memories
+       WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+    ).all(...chunk) as unknown as LiveMemory[];
+    out.push(...rows);
+  }
+  return out;
+}
