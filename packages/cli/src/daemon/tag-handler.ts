@@ -71,9 +71,9 @@ export type TagResult =
   | { ok: false; query: string; unknown: string[]; invalid: string[]; ambiguous: AmbiguousId[] };
 
 /** The cortexes `think recall` searches by default (its "accessible" scope), keeping those with an index. */
-function candidateCortexes(): string[] {
+function candidateCortexes(caller: string): string[] {
   const out: string[] = [];
-  for (const name of accessibleCortexNames(undefined, 'think tag')) {
+  for (const name of accessibleCortexNames(undefined, caller)) {
     try {
       if (fs.existsSync(getIndexDbPath(name))) out.push(name);
     } catch {
@@ -98,14 +98,35 @@ function parseParams(params: Record<string, unknown>): { query: string; ids: str
   return { query, ids: ids as string[] };
 }
 
-export async function handleTag(params: Record<string, unknown>): Promise<TagResult> {
-  const { query, ids } = parseParams(params);
-  const cortexes = candidateCortexes();
+/** One id that resolved to exactly one memory. */
+export interface ResolvedId {
+  /** The id as given. */
+  given: string;
+  /** The memory's full id. */
+  id: string;
+  /** Every candidate cortex that holds it (the same memory in each). */
+  cortexes: string[];
+}
+
+export interface IdResolution {
+  resolved: ResolvedId[];
+  unknown: string[];
+  invalid: string[];
+  ambiguous: AmbiguousId[];
+}
+
+/**
+ * Resolve memory ids, full or shortened, against the cortexes `think recall`
+ * searches. Shared by `think tag` and `think untag` (AGT-2844). Read-only.
+ * The caller decides what an unresolved id means; both commands fail whole.
+ */
+export function resolveMemoryIds(ids: string[], caller = 'think tag'): IdResolution {
+  const cortexes = candidateCortexes(caller);
 
   const unknown: string[] = [];
   const invalid: string[] = [];
   const ambiguous: AmbiguousId[] = [];
-  const resolved: { given: string; id: string; cortexes: string[] }[] = [];
+  const resolved: ResolvedId[] = [];
 
   for (const given of ids) {
     if (!ID_CHARS.test(given)) {
@@ -138,11 +159,18 @@ export async function handleTag(params: Record<string, unknown>): Promise<TagRes
       });
     } else {
       // One memory. The same id held by more than one cortex (the same
-      // memory in each) is tagged in every cortex that holds it.
+      // memory in each) is resolved in every cortex that holds it.
       const [[id, holders]] = [...byId.entries()];
       resolved.push({ given, id, cortexes: holders });
     }
   }
+
+  return { resolved, unknown, invalid, ambiguous };
+}
+
+export async function handleTag(params: Record<string, unknown>): Promise<TagResult> {
+  const { query, ids } = parseParams(params);
+  const { resolved, unknown, invalid, ambiguous } = resolveMemoryIds(ids, 'think tag');
 
   if (unknown.length > 0 || invalid.length > 0 || ambiguous.length > 0) {
     return { ok: false, query, unknown, invalid, ambiguous };
