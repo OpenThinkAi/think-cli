@@ -16,10 +16,15 @@ import { Command } from 'commander';
 const CORTEX = 'recall-json-daemon-test';
 
 const daemonEntries: Record<string, unknown>[] = [];
+// The params of every daemon call, so a test can check what was asked for.
+const daemonCalls: Record<string, unknown>[] = [];
 
 vi.mock('../../src/lib/daemon-client.js', () => ({
   connectDaemon: async () => ({
-    call: async () => daemonEntries,
+    call: async (_method: string, params: Record<string, unknown>) => {
+      daemonCalls.push(params);
+      return daemonEntries;
+    },
     close: () => {},
   }),
 }));
@@ -75,6 +80,7 @@ describe('think recall --json, daemon path (AGT-2840)', () => {
     );
     getCortexDb(CORTEX);
     daemonEntries.length = 0;
+    daemonCalls.length = 0;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -90,6 +96,19 @@ describe('think recall --json, daemon path (AGT-2840)', () => {
     rmSync(tmpHome, { recursive: true, force: true });
     vi.restoreAllMocks();
     process.exitCode = 0;
+  });
+
+  it('--kind retro searches memories and says so in one line (AGT-2860)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--json', '--no-context', '--kind', 'retro', 'merge checks']);
+
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(daemonCalls).toHaveLength(1);
+    expect(daemonCalls[0]['kind']).toBe('memory');
+    const notes = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/retros are stored as memories since think 4\.0/);
+    expect(notes[0]).not.toContain('\n');
   });
 
   it('prints {search, results}; each result keeps the daemon fields', async () => {
