@@ -40,6 +40,7 @@ import { parseLineFraming, dispatchRequest } from './protocol.js';
 import { handleSync } from './sync-handler.js';
 import { handleDelete, handleForget } from './delete-handler.js';
 import { handleTag } from './tag-handler.js';
+import { handleAbout } from './about-handler.js';
 import { handleDeleteBatches, handleDeleteBulk, handleDeleteRestore } from './delete-bulk-handler.js';
 import { handleRetroMigrate } from './retro-migrate-handler.js';
 import { handleStatus } from './status.js';
@@ -792,6 +793,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     ['delete_batches', handleDeleteBatches],
     ['forget', handleForget],
     ['tag', handleTag],
+    ['about', handleAbout],
     ['compaction_retry', handleCompactionRetry],
     ['compaction_backfill_plan', handleCompactionBackfillPlan],
     ['compaction_run_one', handleCompactionRunOne],

@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { getConfig, saveConfig, type Config, type LlmProviderConfig } from '../lib/config.js';
+import { getConfig, saveConfig, MAX_ABOUT_LIMIT, type Config, type LlmProviderConfig } from '../lib/config.js';
 import { SUPERSEDES_MODES } from '../lib/compaction-config.js';
 import { isValidProxyUrl } from '../lib/proxy-url.js';
 
@@ -48,6 +48,11 @@ const LIVE_KEYS = [
   // Whether a compaction hides the entries it replaces (think-cli#133). The
   // daemon reads it on every compaction, so no restart is needed.
   'compaction.supersedes',
+  // `think about` (AGT-2845): the most memories it returns, and how close a
+  // past search must be for its tags to count. The daemon reads both on
+  // every call, so no restart is needed.
+  'about.limit',
+  'about.threshold',
 ];
 
 /**
@@ -60,6 +65,16 @@ const ALLOWED_KEYS = new Set([...LIVE_KEYS, ...RETIRED_KEYS]);
 const ENUM_KEYS: Record<string, string[]> = {
   'search.engine': ['brute-force', 'sqlite-vec'],
   'compaction.supersedes': [...SUPERSEDES_MODES],
+};
+
+/**
+ * Keys whose values must be numbers. Checked at set time; each rule returns
+ * null when the number is acceptable, or words saying what it must be.
+ */
+const NUMBER_KEYS: Record<string, (n: number) => string | null> = {
+  'about.limit': (n) =>
+    (Number.isInteger(n) && n >= 1 && n <= MAX_ABOUT_LIMIT ? null : `a whole number from 1 to ${MAX_ABOUT_LIMIT}`),
+  'about.threshold': (n) => (n >= -1 && n <= 1 ? null : 'a number from -1 to 1'),
 };
 
 /** Keys whose values must be exactly "true" or "false". Checked at set time. */
@@ -431,11 +446,23 @@ configCommand.addCommand(new Command('set')
       process.exit(1);
     }
 
+    const numberRule = NUMBER_KEYS[key];
+    let asNumber = NaN;
+    if (numberRule !== undefined) {
+      asNumber = value.trim() === '' ? NaN : Number(value);
+      const problem = Number.isFinite(asNumber) ? numberRule(asNumber) : 'a number';
+      if (problem !== null) {
+        console.error(chalk.red(`Invalid value for ${key}: must be ${problem} (got: ${JSON.stringify(value)})`));
+        process.exit(1);
+      }
+    }
+
     const config = getConfig();
 
     // Parse value
     let parsed: unknown = value;
-    if (value === 'true') parsed = true;
+    if (numberRule !== undefined) parsed = asNumber;
+    else if (value === 'true') parsed = true;
     else if (value === 'false') parsed = false;
     else if (/^\d+$/.test(value)) parsed = parseInt(value, 10);
 
