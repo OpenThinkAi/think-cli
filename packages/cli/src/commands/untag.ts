@@ -42,7 +42,7 @@ function plural(n: number, one: string, many: string): string {
 }
 
 /** Error lines for ids that did not resolve. Empty when every id resolved. */
-export function resolutionErrorLines(r: IdResolution): string[] {
+function resolutionErrorLines(r: IdResolution): string[] {
   const err: string[] = [];
   for (const id of r.invalid) {
     err.push(`think untag: '${shown(id, 40)}' is not a memory id (ids are made of letters, digits and dashes)`);
@@ -59,12 +59,11 @@ export function resolutionErrorLines(r: IdResolution): string[] {
   return err;
 }
 
-/** The "under …" / "from …" suffix describing the filter. */
-function filterText(filter: TagFilter): string {
-  const parts: string[] = [];
-  if (filter.query !== undefined) parts.push(`under ${quoteSearchText(filter.query)}`);
-  if (filter.source !== undefined) parts.push(`from ${filter.source}`);
-  return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+/** "3 backfilled tags under "x"": the count, naming the filter. */
+function tagsText(n: number, filter: TagFilter): string {
+  const kind = filter.source === 'backfill' ? 'backfilled ' : filter.source === 'live' ? 'live ' : '';
+  const under = filter.query !== undefined ? ` under ${quoteSearchText(filter.query)}` : '';
+  return `${n} ${kind}${n === 1 ? 'tag' : 'tags'}${under}`;
 }
 
 export interface UntagOptions {
@@ -95,7 +94,7 @@ export function runUntag(
     const removed = removeTags(cortex, 'all', filter);
     return {
       ok: true,
-      out: [`removed ${plural(removed, 'tag', 'tags')}${filterText(filter)} in ${chalk.cyan(`[${shown(cortex, 40)}]`)}`],
+      out: [`removed ${tagsText(removed, filter)} in ${chalk.cyan(`[${shown(cortex, 40)}]`)}`],
       err: [],
     };
   }
@@ -128,7 +127,7 @@ export function runUntag(
   return {
     ok: true,
     out: [
-      `removed ${plural(total, 'tag', 'tags')}${filterText(filter)} from ${plural(memories.size, 'memory', 'memories')}`,
+      `removed ${tagsText(total, filter)} from ${plural(memories.size, 'memory', 'memories')}`,
       ...lines,
     ],
     err: [],
@@ -152,7 +151,8 @@ Examples:
   think untag 019a3f2c                              # every tag on this memory
   think untag 019a3f2c --search "auth token rotation"
   think untag --all                                 # clear the cortex's tags
-  think untag --all --source backfill               # only the backfilled ones`)
+  think untag --all --source backfill               # only the backfilled ones
+  think untag --all --search "auth token rotation"  # one search, whole cortex`)
   .action(function (this: Command, ids: string[], opts: UntagOptions) {
     const globalOpts = this.optsWithGlobals() as { cortex?: string };
     const cortex = globalOpts.cortex ?? getConfig().cortex?.active;

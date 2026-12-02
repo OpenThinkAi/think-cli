@@ -119,9 +119,10 @@ describe('think untag (AGT-2844)', () => {
   it('--all --source backfill removes only the backfilled tags (AC3)', () => {
     const r = runUntag([], { all: true, source: 'backfill' }, A);
     expect(r.ok).toBe(true);
-    expect(r.out[0]).toContain('removed 2 tags from backfill');
+    expect(r.out[0]).toContain('removed 2 backfilled tags in');
     expect(tags(A).every(t => t.source === 'live')).toBe(true);
     expect(tags(A)).toHaveLength(3);
+    expect(runUntag([M2], { source: 'live' }, A).out[0]).toContain('removed 1 live tag from 1 memory');
   });
 
   it('an unknown or ambiguous id fails the whole command and removes nothing', () => {

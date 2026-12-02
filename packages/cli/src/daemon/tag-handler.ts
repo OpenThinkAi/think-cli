@@ -120,7 +120,7 @@ export interface IdResolution {
  * searches. Shared by `think tag` and `think untag` (AGT-2844). Read-only.
  * The caller decides what an unresolved id means; both commands fail whole.
  */
-export function resolveMemoryIds(ids: string[], caller = 'think tag'): IdResolution {
+export function resolveMemoryIds(ids: string[], caller: string): IdResolution {
   const cortexes = candidateCortexes(caller);
 
   const unknown: string[] = [];
