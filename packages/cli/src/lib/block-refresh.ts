@@ -32,7 +32,7 @@ import {
 } from './block-registry.js';
 import {
   buildBlock,
-  buildRetroBlock,
+  removeBlock,
   upsertBlock,
   WORKLOG_UPSERT,
   RETRO_UPSERT,
@@ -67,6 +67,15 @@ export interface BlockRefreshResult {
   refreshed: string[];
   failures: BlockRefreshFailure[];
   /**
+   * The paths in `refreshed` whose retro block was taken out rather than
+   * rewritten (AGT-2864): retros were retired in 4.0, so a refresh removes
+   * the retro block earlier versions wrote. Absent when none was. Each one
+   * is also in `refreshed`, so callers that count the two apart subtract
+   * lengths: a file holding both a work-log and a retro block is in
+   * `refreshed` twice, and filtering by path would undercount.
+   */
+  removed?: string[];
+  /**
    * Set when the refresh changed (or, under `dryRun`, would change) the
    * recall paragraph of at least one work-log block (think-cli#126). That
    * paragraph tells agents how context reaches them, so a change to it is
@@ -89,53 +98,8 @@ export interface RefreshBlocksOptions {
   dryRun?: boolean;
 }
 
-/**
- * Extract the cortex name baked into an existing retro block's body (e.g.
- * "...run: think brief --context <cortex>"). The registry (AGT-1305) records
- * only path/kind/markers — not the cortex — so rebuilding a retro block from
- * today's template needs the cortex re-derived from the text already on
- * disk. Per AGT-1306's implementation notes: never guess a cortex out of
- * thin air; if it can't be found in the existing block, the caller must
- * report the entry as a failure rather than fabricate one.
- */
-function extractRetroCortex(blockBody: string): string | null {
-  const match = blockBody.match(/think brief --context (\S+)/);
-  return match ? match[1] : null;
-}
-
 function upsertOptionsFor(kind: BlockKind) {
   return kind === 'retro' ? RETRO_UPSERT : WORKLOG_UPSERT;
-}
-
-/**
- * Build the up-to-date block body for one registry entry. Throws (caller
- * catches, per-entry) rather than returning a sentinel, so every reason a
- * rebuild can't proceed — vanished file, marker drift, an un-derivable
- * cortex — flows through the same failure path.
- */
-function buildCurrentBlockFor(
-  kind: BlockKind,
-  entryPath: string,
-  beginMarker: string,
-  endMarker: string,
-  recall: RecallVariant,
-): string {
-  if (kind !== 'retro') {
-    return buildBlock(kind === 'minimal', recall);
-  }
-
-  const content = fs.readFileSync(entryPath, 'utf-8');
-  const beginIdx = content.indexOf(beginMarker);
-  const endIdx = content.indexOf(endMarker);
-  if (beginIdx === -1 || endIdx === -1 || endIdx <= beginIdx) {
-    throw new Error('registered marker pair not found in file');
-  }
-  const body = content.slice(beginIdx + beginMarker.length, endIdx);
-  const cortex = extractRetroCortex(body);
-  if (!cortex) {
-    throw new Error('could not determine the cortex baked into the existing retro block');
-  }
-  return buildRetroBlock(cortex);
 }
 
 /**
@@ -150,6 +114,7 @@ export function refreshRegisteredBlocks(options: RefreshBlocksOptions = {}): Blo
   const refreshed: string[] = [];
   const failures: BlockRefreshFailure[] = [];
   const recallChanges: RecallParagraphChange[] = [];
+  const removed: string[] = [];
 
   for (const entry of entries) {
     try {
@@ -164,11 +129,23 @@ export function refreshRegisteredBlocks(options: RefreshBlocksOptions = {}): Blo
         throw new Error('registered marker pair does not match the current template — skipped to avoid an ambiguous rewrite');
       }
 
+      // Retros were retired in 4.0 (AGT-2864, D-32): the retro block is
+      // removed, not rebuilt, whatever cortex or wording it carries. Its
+      // registry entry is not re-recorded; the next registry write prunes
+      // it, since the file no longer holds its markers.
+      if (entry.kind === 'retro') {
+        if (removeBlock(entry.path, { ...opts, dryRun }).kind === 'removed') {
+          refreshed.push(entry.path);
+          removed.push(entry.path);
+        }
+        continue;
+      }
+
       // The recall paragraph is decided per block (think-cli#126):
       // `recall.mode` if set, else what is registered globally or for the
       // project the block's file sits in.
       const recall = currentRecall(path.dirname(entry.path));
-      const block = buildCurrentBlockFor(entry.kind, entry.path, opts.beginMarker, opts.endMarker, recall.variant);
+      const block = buildBlock(entry.kind === 'minimal', recall.variant);
       // Which recall paragraph the block carries now, read before the write.
       const before = entry.kind === 'work-log' ? recallVariantOnDisk(entry.path, opts.beginMarker, opts.endMarker) : null;
       const result = upsertBlock(entry.path, block, { ...opts, dryRun });
@@ -196,7 +173,10 @@ export function refreshRegisteredBlocks(options: RefreshBlocksOptions = {}): Blo
     }
   }
 
-  return recallChanges.length === 0 ? { refreshed, failures } : { refreshed, failures, recall: recallChanges };
+  const result: BlockRefreshResult = { refreshed, failures };
+  if (removed.length > 0) result.removed = removed;
+  if (recallChanges.length > 0) result.recall = recallChanges;
+  return result;
 }
 
 /**
@@ -239,6 +219,13 @@ function readRecallField(value: unknown): RecallParagraphChange[] | undefined {
   return changes.length > 0 ? changes : undefined;
 }
 
+/** The `removed` field of the child's JSON: the string entries, or undefined when there are none. */
+function readRemovedField(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const paths = value.filter((item): item is string => typeof item === 'string');
+  return paths.length > 0 ? paths : undefined;
+}
+
 /** The `team` field of the child's JSON, kept only when it has the expected shape. */
 function readTeamField(value: unknown): { notes: string[]; warnings: string[] } | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
@@ -255,6 +242,8 @@ export interface BlockRefreshViaBinResult {
   ok: boolean;
   refreshed: string[];
   failures: BlockRefreshFailure[];
+  /** The refreshed paths whose retired retro block was removed (AGT-2864). */
+  removed?: string[];
   /** Set when ok=false — spawn failed, or its stdout wasn't parseable JSON. */
   error?: string;
   /**
@@ -283,11 +272,16 @@ export function refreshBlocksViaBin(pkgRoot: string, spawn?: SpawnFn): BlockRefr
   }));
   try {
     const stdout = run(process.execPath, [bin, 'refresh-blocks-internal']);
-    const parsed = JSON.parse(stdout) as Omit<BlockRefreshResult, 'recall'> & { team?: unknown; recall?: unknown };
+    const parsed = JSON.parse(stdout) as Omit<BlockRefreshResult, 'recall' | 'removed'> & {
+      team?: unknown;
+      recall?: unknown;
+      removed?: unknown;
+    };
     return {
       ok: true,
       refreshed: parsed.refreshed,
       failures: parsed.failures,
+      removed: readRemovedField(parsed.removed),
       team: readTeamField(parsed.team),
       recall: readRecallField(parsed.recall),
     };

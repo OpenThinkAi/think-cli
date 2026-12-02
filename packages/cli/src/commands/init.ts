@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { Command } from 'commander';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -138,36 +137,6 @@ async function promptLoggingConfirmation(): Promise<boolean> {
   return /^y(es)?$/i.test(answer.trim());
 }
 
-export function buildRetroBlock(cortex: string): string {
-  const body = `# Iterative Learning
-
-This repo participates in agentic iterative learning via \`think retro\`. Treat retros as a peer-to-future-agents channel: read what others have left for you, and leave behind what would have helped you.
-
-**Read at task start.** Before any non-trivial task in this repo, run:
-
-\`\`\`
-think brief --context ${cortex}
-\`\`\`
-
-Use the output to inform the work — prior conventions, invariants, decisions, and gotchas other agents have already learned. (Retros are stored on your home cortex, scoped to the \`${cortex}\` context; \`think brief\` alone also works when you run it inside this repo.)
-
-**Write when you notice something worth remembering.** When you discover a convention, invariant, prior decision, or gotcha another agent would benefit from knowing, run:
-
-\`\`\`
-think retro "<observation>" --context ${cortex}
-\`\`\`
-
-Loose guidance — you decide when to emit. Examples:
-
-- an undocumented convention you had to figure out
-- a missing or stale type contract that blocked work
-- a surprising invariant in the code
-- a gotcha that looks like a bug but is intentional
-- a prior decision worth not re-litigating
-`;
-  return `${RETRO_BEGIN_MARKER}\n${body}${RETRO_END_MARKER}\n`;
-}
-
 export type UpsertResult =
   | { kind: 'created' }
   | { kind: 'replaced' }
@@ -298,6 +267,44 @@ export function upsertBlock(filePath: string, block: string, opts: UpsertOptions
   return { kind: 'appended' };
 }
 
+export type RemoveResult = { kind: 'removed' } | { kind: 'absent' };
+
+/**
+ * Take a managed block out of `filePath` (AGT-2864): every clean marker pair
+ * from the first BEGIN to the last END, markers included, plus the single
+ * newline that ends the block. Text outside the markers is kept byte for
+ * byte; the one exception is the blank line `upsertBlock`'s plain append put
+ * in front of a block it added at the end of a file, which goes with it.
+ *
+ * A file whose markers are not clean pairs (a stray BEGIN, or nested
+ * BEGINs) is refused with an error rather than guessed at, the same
+ * conservative rule `upsertBlock` follows. A missing file, or one with no
+ * markers, is `absent`. The file itself is never deleted, even when nothing
+ * is left in it.
+ */
+export function removeBlock(
+  filePath: string,
+  opts: Pick<UpsertOptions, 'beginMarker' | 'endMarker' | 'dryRun'>,
+): RemoveResult {
+  const { beginMarker, endMarker, dryRun } = opts;
+  if (!fs.existsSync(filePath)) return { kind: 'absent' };
+  const existing = fs.readFileSync(filePath, 'utf-8');
+  const pairs = findCleanMarkerPairs(existing, beginMarker, endMarker);
+  if (pairs.length === 0) {
+    if (existing.includes(beginMarker)) {
+      throw new Error('managed block markers are not a clean begin/end pair — left as is');
+    }
+    return { kind: 'absent' };
+  }
+  const first = pairs[0];
+  const last = pairs[pairs.length - 1];
+  let before = existing.slice(0, first.start);
+  const after = existing.slice(existing[last.end] === '\n' ? last.end + 1 : last.end);
+  if (after === '' && before.endsWith('\n\n')) before = before.slice(0, -1);
+  if (!dryRun) fs.writeFileSync(filePath, before + after, 'utf-8');
+  return { kind: 'removed' };
+}
+
 // Exported so lib/block-refresh.ts (AGT-1306) can rebuild a registered block
 // from the CURRENT template without duplicating the marker constants or the
 // legacy-migration rule.
@@ -311,21 +318,14 @@ export const WORKLOG_UPSERT: UpsertOptions = {
   },
 };
 
+// The retro block's markers. Retros were retired in 4.0 (AGT-2864, D-32):
+// nothing writes this block any more. The markers are kept so `think update`
+// can find and remove the blocks earlier versions wrote, and so `think
+// doctor` still treats text inside them as think's own.
 export const RETRO_UPSERT: UpsertOptions = {
   beginMarker: RETRO_BEGIN_MARKER,
   endMarker: RETRO_END_MARKER,
 };
-
-function resolveRetroDefaultDir(): string | null {
-  try {
-    return execSync('git rev-parse --show-toplevel', {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      encoding: 'utf-8',
-    }).trim();
-  } catch {
-    return null;
-  }
-}
 
 function prompt(question: string, defaultValue: string): Promise<string> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -366,43 +366,30 @@ function reportResult(filePath: string, result: UpsertResult, label: string): vo
   }
 }
 
+export const RETRO_RETIRED_NOTE =
+  'think init --retro: retros were retired in 4.0, so there is no retro block to write. Nothing was written. `think update` removes the retro blocks earlier versions wrote.';
+
 export const initCommand = new Command('init')
-  .description('Set up CLAUDE.md (and AGENTS.md) for auto-logging and retros')
+  .description('Set up CLAUDE.md (and AGENTS.md) for auto-logging')
   .option('-d, --dir <path>', 'Target directory for CLAUDE.md')
   .option('-y, --yes', 'Skip confirmation, use defaults')
-  .option('--minimal', 'Write a conservative work-log template that logs only explicit shipped outcomes — no decision narration, no retro pattern. Skips the disclosure prompt. Mutually exclusive with --retro.')
-  .option('--retro', 'Upsert the iterative-learning (retro) block instead of the work-logging block. Requires --cortex. When no -d is given: writes silently to the git repo root if inside a repo; prompts with cwd as the default otherwise.')
-  .option('--cortex <name>', 'Cortex name baked into the retro block commands (required with --retro).')
-  .option('--recall <mode>', `How the block tells agents to recall: ${RECALL_MODES.join(', ')}, or auto (follow what is installed). Saved as recall.mode and kept by \`think update\`. Not with --retro.`)
+  .option('--minimal', 'Write a conservative work-log template that logs only explicit shipped outcomes — no decision narration. Skips the disclosure prompt.')
+  .option('--retro', 'Retired in 4.0. Prints a note and writes nothing.')
+  .option('--cortex <name>', 'Retired in 4.0 along with --retro; ignored.')
+  .option('--recall <mode>', `How the block tells agents to recall: ${RECALL_MODES.join(', ')}, or auto (follow what is installed). Saved as recall.mode and kept by \`think update\`.`)
   .option('--block-version <ver>', 'Removed in 3.0.0. Use `think init` without this flag.')
   .option('--list', 'List every file with a registered managed block, and exit. Ignores all other flags.')
   .addHelpText('after', `
-Modes:
-  Default (no --retro):
-    Manages a single block in CLAUDE.md (and AGENTS.md if present)
-    containing work-logging guidance plus generic retro pattern
-    instructions (read with \`think brief\`, write with \`think retro\`,
-    cortex inferred from the repo's root basename). Best installed once at
-    workspace level.
+Manages one block in CLAUDE.md (and AGENTS.md if present) with
+work-logging guidance: when to recall, when to tag, and when to log with
+\`think sync\` and \`think event\`. Best installed once at workspace level.
 
-  --retro --cortex <name>:
-    Manages a *separate* second block scoped to one cortex. The default
-    block teaches the pattern; this one bakes the specific cortex name
-    into the read/write commands literally so agents don't have to infer
-    it. Both managed blocks coexist independently in the same file —
-    install the default block at workspace level, then run --retro at
-    each repo root for the cortex-specific commands.
-
-    Target directory when no -d is given:
-    - Inside a git repo: writes to the git repo root silently (no prompt).
-    - Outside a git repo: prompts with cwd as the seeded default (--yes
-      skips the prompt and uses cwd directly).
+Retros were retired in 4.0: \`--retro\` writes nothing, and \`think update\`
+removes the retro blocks earlier versions wrote.
 
 Examples:
   think init                              # work-log block in ~/CLAUDE.md
   think init --dir . --yes                # work-log block in ./CLAUDE.md
-  think init --retro --cortex fx-tracker  # retro block at git root (silent)
-  think init --dir . --retro --cortex my-repo  # retro block in ./CLAUDE.md
   think init --list                       # print files with a registered managed block
   think init --yes --recall cli           # no hook, no MCP: agents run \`think recall\`
 
@@ -412,11 +399,10 @@ Recall paragraph:
   the hook, the MCP server, both, or neither. --recall hook|mcp|cli fixes
   it regardless of what is registered; --recall auto clears the setting.
 `)
-  .action(async function (this: Command, opts: { dir?: string; yes?: boolean; minimal?: boolean; retro?: boolean; cortex?: string; blockVersion?: string; list?: boolean; recall?: string }) {
+  .action(async function (opts: { dir?: string; yes?: boolean; minimal?: boolean; retro?: boolean; cortex?: string; blockVersion?: string; list?: boolean; recall?: string }) {
     // --list is a standalone query mode: print the registry and exit before
     // any of the write-path option validation below, since it's meaningful
-    // with no other flags at all (and combining it with e.g. --retro would
-    // otherwise force the --cortex requirement for a call that writes nothing).
+    // with no other flags at all.
     if (opts.list) {
       const entries = listRegisteredBlocks();
       if (entries.length === 0) {
@@ -441,30 +427,13 @@ Recall paragraph:
       process.exit(1);
     }
 
-    // The program declares a global `-C, --cortex <name>` option which shadows
-    // the subcommand-local `--cortex` when invoked through the full CLI. Fall
-    // back to the global so both `think -C foo init --retro` and
-    // `think init --retro --cortex foo` resolve to the same value.
-    const globalOpts = this.optsWithGlobals() as { cortex?: string };
-    const cortex = opts.cortex ?? globalOpts.cortex;
-
-    if (opts.minimal && opts.retro) {
-      console.error(chalk.red('think init: --minimal and --retro are mutually exclusive (one writes the work-log block, the other writes the retro block).'));
-      process.exit(1);
-    }
-
-    if (opts.retro && !cortex) {
-      console.error(chalk.red('think init --retro: --cortex <name> is required.'));
-      console.error(
-        chalk.red('The retro block bakes the cortex name into the read/write commands literally; without it the block has no scope.'),
-      );
-      console.error(chalk.red('Pass it as: think init --retro --cortex <name>'));
-      process.exit(1);
-    }
-
-    if (cortex && !opts.retro) {
-      console.error(chalk.red('think init: --cortex is only meaningful with --retro.'));
-      process.exit(1);
+    // Retros were retired in 4.0 (AGT-2864, D-32). `--retro` stays declared
+    // so a repo-setup script that still passes it gets this note and a clean
+    // exit instead of commander's "unknown option" error. It writes nothing,
+    // whatever else was passed; `think update` removes the old blocks.
+    if (opts.retro) {
+      console.log(chalk.yellow(RETRO_RETIRED_NOTE));
+      return;
     }
 
     // --recall (think-cli#126). Validated before any prompt or write so a
@@ -472,10 +441,6 @@ Recall paragraph:
     // alone; `null` = `auto`, clear it.
     let recallChoice: RecallMode | null | undefined;
     if (opts.recall !== undefined) {
-      if (opts.retro) {
-        console.error(chalk.red('think init: --recall applies to the work-log block, not --retro.'));
-        process.exit(1);
-      }
       try {
         recallChoice = parseRecallMode(opts.recall);
       } catch (err) {
@@ -492,24 +457,6 @@ Recall paragraph:
 
     if (opts.dir) {
       targetDir = path.resolve(opts.dir);
-    } else if (opts.retro) {
-      // --retro without -d: use git toplevel silently (in-repo is the 99% case);
-      // fall back to a cwd-seeded prompt (or cwd directly with --yes) when not
-      // inside a git repo, since the outside-a-repo destination is ambiguous.
-      const gitTop = resolveRetroDefaultDir();
-      if (gitTop !== null) {
-        targetDir = gitTop;
-      } else if (opts.yes) {
-        targetDir = process.cwd();
-      } else {
-        const cwd = process.cwd();
-        targetDir = await prompt(
-          `Where should CLAUDE.md be written? ${chalk.dim(`(${cwd})`)} `,
-          cwd,
-        );
-        targetDir = targetDir.replace(/^~/, home);
-        targetDir = path.resolve(targetDir);
-      }
     } else if (opts.yes) {
       targetDir = defaultDir;
     } else {
@@ -526,38 +473,10 @@ Recall paragraph:
       process.exit(1);
     }
 
-    if (opts.retro) {
-      const block = buildRetroBlock(cortex!);
-      const label = 'iterative learning';
-      const kind: BlockKind = 'retro';
-
-      const claudePath = path.join(targetDir, 'CLAUDE.md');
-      reportResult(claudePath, upsertBlock(claudePath, block, RETRO_UPSERT), label);
-      recordBlockWrite(claudePath, kind, RETRO_UPSERT.beginMarker, RETRO_UPSERT.endMarker);
-
-      const agentsPath = path.join(targetDir, 'AGENTS.md');
-      if (fs.existsSync(agentsPath)) {
-        reportResult(agentsPath, upsertBlock(agentsPath, block, RETRO_UPSERT), label);
-        recordBlockWrite(agentsPath, kind, RETRO_UPSERT.beginMarker, RETRO_UPSERT.endMarker);
-      }
-
-      console.log(
-        chalk.dim(
-          `  Agents in this directory will now read \`think brief --cortex ${cortex}\` at task start and emit retros to the same cortex.`,
-        ),
-      );
-      return;
-    }
-
     // Pre-write disclosure prompt unless suppressed by --yes (default
     // template, no prompt) or --minimal (minimal template, no prompt).
     // The prompt names the data flow and bails on a No without writing
-    // anything. `--retro` writes its own (separate) block and does NOT
-    // get this disclosure today — retro-block setup is run per-repo and
-    // may be invoked programmatically by repo-setup automation; adding
-    // interactive friction there would block those flows. The retro
-    // path's own data flow disclosure lives in SECURITY.md
-    // "Per-curation data envelope" + retro-recall docs.
+    // anything.
     if (!opts.yes && !opts.minimal) {
       const proceed = await promptLoggingConfirmation();
       if (!proceed) {
@@ -612,10 +531,16 @@ Recall paragraph:
       for (const change of refresh.recall ?? []) {
         console.log(chalk.dim(`  ${describeRecallChange(change)}`));
       }
-      const recallPaths = new Set((refresh.recall ?? []).flatMap((change) => change.paths));
-      const otherwise = refresh.refreshed.filter((p) => !recallPaths.has(p)).length;
+      // Counted by length, not by path: a file holding both a work-log block
+      // and a retired retro block is in `refreshed` once for each (AGT-2864).
+      const recallCount = (refresh.recall ?? []).reduce((sum, change) => sum + change.paths.length, 0);
+      const removedCount = refresh.removed?.length ?? 0;
+      const otherwise = refresh.refreshed.length - recallCount - removedCount;
       if (otherwise > 0) {
         console.log(chalk.dim(`  Refreshed ${otherwise} other managed block${otherwise === 1 ? '' : 's'} that had fallen behind the template.`));
+      }
+      if (removedCount > 0) {
+        console.log(chalk.dim(`  Removed the retro block from ${removedCount} file${removedCount === 1 ? '' : 's'} (retros were retired in 4.0).`));
       }
       for (const failure of refresh.failures) {
         console.error(chalk.yellow('⚠') + ` Could not refresh the managed block in ${failure.path}: ${failure.reason}`);

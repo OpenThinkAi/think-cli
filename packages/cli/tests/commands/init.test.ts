@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import {
   initCommand,
+  RETRO_RETIRED_NOTE,
   DISCLOSURE_YELLOW_LINES,
   DISCLOSURE_DIM_LINES,
 } from '../../src/commands/init.js';
@@ -247,18 +248,27 @@ think sync "summary"
   });
 });
 
-describe('think init --retro — iterative-learning block', () => {
+// AGT-2864 (D-32): retros were retired in 4.0. `--retro` stays declared so a
+// script that still passes it gets a note and a clean exit, and it writes
+// nothing — not a retro block, not a work-log block, not a registry entry.
+describe('think init --retro — retired in 4.0 (AGT-2864)', () => {
   let homeRoot: string;
   let projectDir: string;
   let prevHome: string | undefined;
+  let prevCwd: string;
   let prevExit: typeof process.exit;
+  let logs: string[];
 
   beforeEach(() => {
     homeRoot = mkdtempSync(path.join(tmpdir(), 'think-init-home-'));
     projectDir = mkdtempSync(path.join(tmpdir(), 'think-init-project-'));
     prevHome = process.env.HOME;
     process.env.HOME = homeRoot;
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    prevCwd = process.cwd();
+    logs = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     prevExit = process.exit;
     process.exit = ((code?: number) => {
@@ -267,6 +277,7 @@ describe('think init --retro — iterative-learning block', () => {
   });
 
   afterEach(() => {
+    process.chdir(prevCwd);
     rmSync(homeRoot, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
     if (prevHome === undefined) delete process.env.HOME;
@@ -275,241 +286,59 @@ describe('think init --retro — iterative-learning block', () => {
     vi.restoreAllMocks();
   });
 
-  function runRetro(cortex: string): Promise<void> {
-    return initCommand.parseAsync(
-      ['--dir', projectDir, '--yes', '--retro', '--cortex', cortex],
-      { from: 'user' },
-    );
-  }
+  it('prints that retros were retired in 4.0 and writes nothing', async () => {
+    await initCommand.parseAsync(['--dir', projectDir, '--yes', '--retro', '--cortex', 'fx-tracker'], { from: 'user' });
 
-  function runWorklog(): Promise<void> {
-    return initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
-  }
-
-  function readClaude(): string {
-    return readFileSync(path.join(projectDir, 'CLAUDE.md'), 'utf-8');
-  }
-
-  it('creates CLAUDE.md with retro markers and bakes the cortex name into both commands', async () => {
-    await runRetro('fx-tracker');
-    const content = readClaude();
-    expect(content).toContain(RETRO_BEGIN_MARKER);
-    expect(content).toContain(RETRO_END_MARKER);
-    expect(content).toContain('# Iterative Learning');
-    expect(content).toContain('think brief --context fx-tracker');
-    expect(content).toContain('think retro "<observation>" --context fx-tracker');
-    expect(content.indexOf(RETRO_BEGIN_MARKER)).toBeLessThan(content.indexOf(RETRO_END_MARKER));
-  });
-
-  it('is idempotent across re-runs', async () => {
-    await runRetro('my-repo');
-    const first = readClaude();
-    await runRetro('my-repo');
-    const second = readClaude();
-    expect(second).toEqual(first);
-    expect((second.match(/think:retro:begin/g) ?? []).length).toBe(1);
-    expect((second.match(/think:retro:end/g) ?? []).length).toBe(1);
-  });
-
-  it('updates the cortex name in place when re-run with a different value', async () => {
-    await runRetro('old-cortex');
-    expect(readClaude()).toContain('think brief --context old-cortex');
-
-    await runRetro('new-cortex');
-    const content = readClaude();
-    expect(content).toContain('think brief --context new-cortex');
-    expect(content).toContain('think retro "<observation>" --context new-cortex');
-    expect(content).not.toContain('old-cortex');
-    // Still exactly one retro block.
-    expect((content.match(/think:retro:begin/g) ?? []).length).toBe(1);
-  });
-
-  it('coexists with the work-logging block (both managed independently)', async () => {
-    await runWorklog();
-    await runRetro('fx-tracker');
-
-    const content = readClaude();
-    // Both blocks present.
-    expect(content).toContain(BEGIN_MARKER);
-    expect(content).toContain(END_MARKER);
-    expect(content).toContain(RETRO_BEGIN_MARKER);
-    expect(content).toContain(RETRO_END_MARKER);
-    expect(content).toContain('# Work Logging');
-    expect(content).toContain('# Iterative Learning');
-    expect(content).toContain('think brief --context fx-tracker');
-
-    // Re-running the work-log path leaves the retro block untouched.
-    const before = content;
-    await runWorklog();
-    const after = readClaude();
-    expect(after).toEqual(before);
-
-    // Re-running the retro path leaves the work-log block untouched.
-    await runRetro('fx-tracker');
-    expect(readClaude()).toEqual(before);
-  });
-
-  it('creates CLAUDE.md when missing (file did not exist before retro init)', async () => {
+    expect(logs).toContain(RETRO_RETIRED_NOTE);
+    expect(RETRO_RETIRED_NOTE).toContain('retros were retired in 4.0');
     expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(false);
-    await runRetro('greenfield');
-    expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(true);
-    const content = readClaude();
-    expect(content).toContain(RETRO_BEGIN_MARKER);
-    expect(content).toContain('think brief --context greenfield');
+    expect(existsSync(path.join(homeRoot, 'CLAUDE.md'))).toBe(false);
+    expect(listRegisteredBlocks()).toEqual([]);
   });
 
-  it('errors clearly and exits non-zero when --retro is passed without --cortex', async () => {
-    const errors: string[] = [];
-    vi.mocked(console.error).mockImplementation((...args: unknown[]) => {
-      errors.push(args.map(String).join(' '));
-    });
-
-    await expect(
-      initCommand.parseAsync(['--dir', projectDir, '--yes', '--retro'], { from: 'user' }),
-    ).rejects.toThrow('process.exit:1');
-
-    const joined = errors.join('\n');
-    expect(joined).toContain('--cortex');
-    expect(joined).toMatch(/required/i);
-    // CLAUDE.md should not have been written.
+  it('does not need --cortex, and does not exit non-zero', async () => {
+    await initCommand.parseAsync(['--dir', projectDir, '--retro'], { from: 'user' });
+    expect(logs.join('\n')).toContain('retros were retired in 4.0');
     expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(false);
   });
 
-  it('errors when --cortex is passed without --retro', async () => {
-    const errors: string[] = [];
-    vi.mocked(console.error).mockImplementation((...args: unknown[]) => {
-      errors.push(args.map(String).join(' '));
-    });
-
-    await expect(
-      initCommand.parseAsync(
-        ['--dir', projectDir, '--yes', '--cortex', 'foo'],
-        { from: 'user' },
-      ),
-    ).rejects.toThrow('process.exit:1');
-
-    expect(errors.join('\n')).toContain('--cortex is only meaningful with --retro');
+  it('wins over --minimal and writes nothing', async () => {
+    await initCommand.parseAsync(['--dir', projectDir, '--minimal', '--retro'], { from: 'user' });
+    expect(logs.join('\n')).toContain('retros were retired in 4.0');
+    expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(false);
   });
 
-  it('writes the retro block to AGENTS.md when it already exists', async () => {
-    writeFileSync(path.join(projectDir, 'AGENTS.md'), '# Existing agents file\n', 'utf-8');
-    await runRetro('fx-tracker');
-    const agents = readFileSync(path.join(projectDir, 'AGENTS.md'), 'utf-8');
-    expect(agents).toContain('# Existing agents file');
-    expect(agents).toContain(RETRO_BEGIN_MARKER);
-    expect(agents).toContain('think brief --context fx-tracker');
-  });
-
-  it('does not run legacy work-log migration on the retro path', async () => {
-    // Seed CLAUDE.md with content that would trigger the legacy work-log
-    // migration heuristic. The retro path must ignore it: no `.think-backup`
-    // file, no work-log markers added.
+  it('leaves an existing CLAUDE.md byte-for-byte alone, retro block included', async () => {
     const claudePath = path.join(projectDir, 'CLAUDE.md');
-    const seeded = `# My personal preferences\n\nbe terse.\n\n# Work Logging\n\n**After every commit, do X.**\n\nthink sync "x"\n`;
-    writeFileSync(claudePath, seeded, 'utf-8');
+    const before = `# Mine\n\n${RETRO_BEGIN_MARKER}\nold body\n${RETRO_END_MARKER}\n`;
+    writeFileSync(claudePath, before, 'utf-8');
 
-    await runRetro('fx-tracker');
+    await initCommand.parseAsync(['--dir', projectDir, '--retro', '--cortex', 'my-repo'], { from: 'user' });
 
-    const content = readClaude();
-    // Legacy block left exactly as-is.
-    expect(content).toContain('**After every commit, do X.**');
-    // Retro block appended.
-    expect(content).toContain(RETRO_BEGIN_MARKER);
-    // No work-log markers were inserted.
-    expect(content).not.toContain(BEGIN_MARKER);
-    // No backup file was written by the retro path.
-    expect(existsSync(claudePath + '.think-backup')).toBe(false);
-  });
-});
-
-describe('think init --retro — directory resolution (AC #6)', () => {
-  let homeRoot: string;
-  let prevHome: string | undefined;
-  let prevCwd: string;
-  let prevExit: typeof process.exit;
-  let tempDir1: string;
-  let tempDir2: string;
-
-  beforeEach(() => {
-    homeRoot = mkdtempSync(path.join(tmpdir(), 'think-retro-dir-home-'));
-    prevHome = process.env.HOME;
-    process.env.HOME = homeRoot;
-    prevCwd = process.cwd();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    prevExit = process.exit;
-    process.exit = ((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as typeof process.exit;
-    tempDir1 = '';
-    tempDir2 = '';
+    expect(readFileSync(claudePath, 'utf-8')).toBe(before);
   });
 
-  afterEach(() => {
-    // Restore cwd BEFORE rmSync so we're never trying to remove the current dir.
-    process.chdir(prevCwd);
-    if (tempDir1) rmSync(tempDir1, { recursive: true, force: true });
-    if (tempDir2) rmSync(tempDir2, { recursive: true, force: true });
-    rmSync(homeRoot, { recursive: true, force: true });
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    process.exit = prevExit;
-    vi.restoreAllMocks();
-  });
-
-  it('--retro no -d inside a git repo writes to git toplevel without prompting', async () => {
-    tempDir1 = mkdtempSync(path.join(tmpdir(), 'think-retro-git-'));
-    execSync('git init', { cwd: tempDir1, stdio: 'ignore' });
-    process.chdir(tempDir1);
+  it('writes nothing at the git toplevel when run inside a repo without -d', async () => {
+    execSync('git init', { cwd: projectDir, stdio: 'ignore' });
+    process.chdir(projectDir);
 
     await initCommand.parseAsync(['--retro', '--cortex', 'my-repo'], { from: 'user' });
 
-    const claudePath = path.join(tempDir1, 'CLAUDE.md');
-    expect(existsSync(claudePath)).toBe(true);
-    expect(readFileSync(claudePath, 'utf-8')).toContain('think brief --context my-repo');
-  });
-
-  it('--retro no -d outside a git repo with --yes resolves to cwd', async () => {
-    tempDir1 = mkdtempSync(path.join(tmpdir(), 'think-retro-nogit-'));
-    process.chdir(tempDir1);
-
-    await initCommand.parseAsync(['--retro', '--cortex', 'my-repo', '--yes'], { from: 'user' });
-
-    // File should land in the actual cwd (tempDir1), not in $HOME.
-    const resolvedCwd = process.cwd();
-    const claudePath = path.join(resolvedCwd, 'CLAUDE.md');
-    expect(existsSync(claudePath)).toBe(true);
-    expect(readFileSync(claudePath, 'utf-8')).toContain('think brief --context my-repo');
-    expect(existsSync(path.join(homeRoot, 'CLAUDE.md'))).toBe(false);
-  });
-
-  it('--retro with explicit -d honors the override regardless of git state', async () => {
-    tempDir1 = mkdtempSync(path.join(tmpdir(), 'think-retro-explicit-'));
-
-    await initCommand.parseAsync(
-      ['--retro', '--cortex', 'my-repo', '--dir', tempDir1],
-      { from: 'user' },
-    );
-
-    const claudePath = path.join(tempDir1, 'CLAUDE.md');
-    expect(existsSync(claudePath)).toBe(true);
-    expect(readFileSync(claudePath, 'utf-8')).toContain('think brief --context my-repo');
+    expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(false);
   });
 
   it('base think init (no --retro) with --yes still uses $HOME, not cwd', async () => {
-    tempDir1 = mkdtempSync(path.join(tmpdir(), 'think-base-init-'));
-    process.chdir(tempDir1);
+    process.chdir(projectDir);
 
     await initCommand.parseAsync(['--yes'], { from: 'user' });
 
     expect(existsSync(path.join(homeRoot, 'CLAUDE.md'))).toBe(true);
-    expect(existsSync(path.join(tempDir1, 'CLAUDE.md'))).toBe(false);
+    expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(false);
   });
 });
 
 // AGT-067: --minimal flag writes a conservative work-log template; --yes
-// skips the new disclosure prompt; --minimal and --retro are mutually
-// exclusive; the new default template carries the privacy disclosure
+// skips the new disclosure prompt; the new default template carries the privacy disclosure
 // paragraph naming the engrams → curation → Anthropic data flow.
 describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)', () => {
   let homeRoot: string;
@@ -563,19 +392,6 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     expect(content).not.toContain('non-trivial tool-assisted action');
     // The writing section should be present
     expect(content).toContain('Writing:');
-  });
-
-  it('--minimal and --retro are mutually exclusive', async () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit(${code})`);
-    }) as never);
-
-    await expect(
-      initCommand.parseAsync(['--dir', projectDir, '--minimal', '--retro', '--cortex', 'foo'], { from: 'user' }),
-    ).rejects.toThrow(/process\.exit\(1\)/);
-
-    expect(existsSync(path.join(projectDir, 'CLAUDE.md'))).toBe(false);
-    exitSpy.mockRestore();
   });
 
   it('--minimal skips the disclosure prompt (AC #3 bypass) and writes silently', async () => {
@@ -745,15 +561,6 @@ describe('think init — forbidden vocabulary is absent everywhere (AGT-1300)', 
     for (const s of FORBIDDEN_STRINGS) expect(content).not.toContain(s);
   });
 
-  it('--retro template contains none of the forbidden strings', async () => {
-    await initCommand.parseAsync(
-      ['--dir', projectDir, '--yes', '--retro', '--cortex', 'fx-tracker'],
-      { from: 'user' },
-    );
-    const content = readClaude();
-    for (const s of FORBIDDEN_STRINGS) expect(content).not.toContain(s);
-  });
-
   it('the interactive disclosure copy contains none of the forbidden strings', () => {
     const allLines = [...DISCLOSURE_YELLOW_LINES, ...DISCLOSURE_DIM_LINES].join('\n');
     for (const s of FORBIDDEN_STRINGS) expect(allLines).not.toContain(s);
@@ -854,14 +661,6 @@ describe('think init — managed block is byte-identical in CLAUDE.md and AGENTS
     expect(span).toContain('# Work Logging (minimal)');
   });
 
-  it('--retro block is byte-identical between the two files', async () => {
-    seedBothTargets();
-    await runInit(['--yes', '--retro', '--cortex', 'fx-tracker']);
-    const span = expectSpansIdentical(RETRO_BEGIN_MARKER, RETRO_END_MARKER);
-    expect(span).toContain('think brief --context fx-tracker');
-    expect(span).toContain('think retro "<observation>" --context fx-tracker');
-  });
-
   it('stays identical when a re-run replaces an existing block in place', async () => {
     // Replace-in-place is the other half of the write path, and the place a
     // per-target branch would most plausibly diverge: the two files reach the
@@ -880,15 +679,6 @@ describe('think init — managed block is byte-identical in CLAUDE.md and AGENTS
     expect(defaultSpan).not.toBe(minimalSpan);
     expect(defaultSpan).toContain('# Work Logging');
     expect(defaultSpan).not.toContain('(minimal)');
-  });
-
-  it('keeps both blocks identical when the work-log and retro blocks coexist', async () => {
-    seedBothTargets();
-    await runInit(['--yes']);
-    await runInit(['--yes', '--retro', '--cortex', 'fx-tracker']);
-
-    expectSpansIdentical(BEGIN_MARKER, END_MARKER);
-    expectSpansIdentical(RETRO_BEGIN_MARKER, RETRO_END_MARKER);
   });
 
   it('extractManagedSpan has teeth: one differing character fails the comparison', () => {
@@ -1091,18 +881,6 @@ describe('think init — block registry (AGT-1305)', () => {
     const entries = listRegisteredBlocks();
     expect(entries).toHaveLength(2);
     expect(entries.map((e) => path.basename(e.path)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  });
-
-  it('registers the retro block under its own kind, independent of a work-log entry on the same file', async () => {
-    await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
-    await initCommand.parseAsync(
-      ['--dir', projectDir, '--yes', '--retro', '--cortex', 'fx-tracker'],
-      { from: 'user' },
-    );
-
-    const claudePath = path.join(projectDir, 'CLAUDE.md');
-    const entries = listRegisteredBlocks().filter((e) => e.path === claudePath);
-    expect(entries.map((e) => e.kind).sort()).toEqual(['retro', 'work-log']);
   });
 
   it('re-running init does not duplicate the registry entry', async () => {

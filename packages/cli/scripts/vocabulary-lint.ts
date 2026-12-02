@@ -11,7 +11,8 @@
  * `docs/**` (excluding `docs/history/`), `packages/cli/docs/**`,
  * `packages/cli/package.json`'s `description`, the root `package.json`'s
  * `description`, and the rendered `think init` templates
- * (`buildBlock(false)`, `buildBlock(true)`, `buildRetroBlock(...)`).
+ * (`buildBlock(false)`, `buildBlock(true)`). The retro template went with
+ * retros in 4.0 (AGT-2864).
  *
  * "Shipped" means git-TRACKED (r2 fix). The markdown candidates under
  * `docs/**`/`packages/cli/docs/**` are enumerated via `git ls-files`
@@ -90,7 +91,7 @@ import {
   RETIRED_VOCABULARY_TERMS,
   type RetiredVocabularyTerm,
 } from '../src/lib/doctor/retired-vocabulary.js';
-import { buildBlock, buildRetroBlock } from '../src/commands/init.js';
+import { buildBlock } from '../src/commands/init.js';
 import {
   BEGIN_MARKER as COMMANDS_BEGIN_MARKER,
   END_MARKER as COMMANDS_END_MARKER,
@@ -325,17 +326,16 @@ function descriptionTarget(pkgJsonPath: string, root: string): ScanTarget | null
   return { file: path.relative(root, pkgJsonPath), content: lines[idx], lineOffset: idx };
 }
 
-/** The three rendered `think init` templates AC1 calls out — never on disk, always in-memory. */
+/** The rendered `think init` templates AC1 calls out — never on disk, always in-memory. */
 export function renderedInitTemplateTargets(): ScanTarget[] {
   return [
     { file: '<think init --yes template>', content: buildBlock(false) },
     { file: '<think init --minimal template>', content: buildBlock(true) },
-    { file: '<think init --retro template>', content: buildRetroBlock('think-cli') },
   ];
 }
 
 export interface GatherOptions {
-  /** Include the three rendered init templates. Default true; unit tests isolating a planted doc fixture pass false. */
+  /** Include the rendered init templates. Default true; unit tests isolating a planted doc fixture pass false. */
   includeInitTemplates?: boolean;
 }
 

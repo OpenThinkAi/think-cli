@@ -192,6 +192,49 @@ describe('think update — block refresh (AGT-1306)', () => {
     expect(logs.some((l) => l.includes('Recall guidance'))).toBe(false);
   });
 
+  it('counts removed retro blocks apart from refreshed ones (AGT-2864)', async () => {
+    writePkgVersion('2.6.0');
+    mockNpm({ latest: '2.6.0' });
+    vi.mocked(blockRefresh.refreshBlocksViaBin).mockReturnValue({
+      ok: true,
+      refreshed: ['/a/CLAUDE.md', '/b/CLAUDE.md'],
+      removed: ['/b/CLAUDE.md'],
+      failures: [],
+    });
+
+    const { updateCommand } = await importUpdate();
+    await updateCommand.parseAsync([], { from: 'user' });
+
+    expect(logs.some((l) => l.includes('Refreshed 1 managed block.'))).toBe(true);
+    expect(logs.some((l) => l.includes('Removed the retro block from 1 file (retros were retired in 4.0).'))).toBe(true);
+
+    logs.length = 0;
+    vi.mocked(blockRefresh.refreshBlocksViaBin).mockReturnValue({
+      ok: true,
+      refreshed: ['/b/CLAUDE.md'],
+      removed: ['/b/CLAUDE.md'],
+      failures: [],
+    });
+    const again = await importUpdate();
+    await again.updateCommand.parseAsync([], { from: 'user' });
+    expect(logs.some((l) => l.includes('Refreshed'))).toBe(false);
+    expect(logs.some((l) => l.includes('Removed the retro block from 1 file'))).toBe(true);
+
+    // One file holding both a rewritten work-log block and a removed retro
+    // block is in `refreshed` twice; the work-log rewrite still counts.
+    logs.length = 0;
+    vi.mocked(blockRefresh.refreshBlocksViaBin).mockReturnValue({
+      ok: true,
+      refreshed: ['/c/CLAUDE.md', '/c/CLAUDE.md'],
+      removed: ['/c/CLAUDE.md'],
+      failures: [],
+    });
+    const third = await importUpdate();
+    await third.updateCommand.parseAsync([], { from: 'user' });
+    expect(logs.some((l) => l.includes('Refreshed 1 managed block.'))).toBe(true);
+    expect(logs.some((l) => l.includes('Removed the retro block from 1 file'))).toBe(true);
+  });
+
   it('does not attempt a refresh when the package root cannot be resolved at all', async () => {
     mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
       const a = args ?? [];

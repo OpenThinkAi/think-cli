@@ -113,9 +113,17 @@ export const updateCommand = new Command('update')
         return;
       }
       if (result.refreshed.length > 0) {
-        const n = result.refreshed.length;
-        console.log(chalk.green('✓') + ` Refreshed ${n} managed block${n === 1 ? '' : 's'}.`);
-        recordHealAction('refreshedBlocks', n); // AGT-1307
+        // A retro block is removed rather than rewritten (retros were
+        // retired in 4.0, AGT-2864), so those are counted apart. Counted by
+        // length, not by path: one file can hold a work-log block and a
+        // retro block, and then its path is in `refreshed` twice.
+        const m = result.removed?.length ?? 0;
+        const n = result.refreshed.length - m;
+        if (n > 0) console.log(chalk.green('✓') + ` Refreshed ${n} managed block${n === 1 ? '' : 's'}.`);
+        if (m > 0) {
+          console.log(chalk.green('✓') + ` Removed the retro block from ${m} file${m === 1 ? '' : 's'} (retros were retired in 4.0).`);
+        }
+        recordHealAction('refreshedBlocks', result.refreshed.length); // AGT-1307
       }
       for (const failure of result.failures) {
         console.error(chalk.yellow('⚠') + ` Could not refresh the managed block in ${failure.path}: ${failure.reason}`);
