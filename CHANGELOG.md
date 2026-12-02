@@ -6,6 +6,11 @@
 
 - **`docs/tuning-tags.md`**: how to measure whether tags are helping on a machine, what can be changed, and how to experiment without touching real memories.
 
+### Fixed
+
+- **`think export -o <file>` writes the bundle readable by you only (mode 0600).** The bundle holds every exported entry in full and this machine's peer id, in plaintext. A file that already existed with wider permissions is tightened.
+- **`.nvmrc` selects Node 22**, matching the `node >=22.5.0` requirement. It said 20.
+
 ## [4.0.0-rc.2] — 2026-12-02
 
 ### Fixed

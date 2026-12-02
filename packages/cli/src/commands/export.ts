@@ -38,7 +38,11 @@ export const exportCommand = new Command('export')
     const json = JSON.stringify(bundle, null, 2);
 
     if (opts.output) {
-      fs.writeFileSync(opts.output, json, 'utf-8');
+      // The bundle holds every exported entry in full plus this machine's
+      // peer id, in plaintext: owner-only. `mode` covers a new file and
+      // chmod covers one that already existed with wider permissions.
+      fs.writeFileSync(opts.output, json, { encoding: 'utf-8', mode: 0o600 });
+      fs.chmodSync(opts.output, 0o600);
       console.log(chalk.green('✓') + ` Exported ${entries.length} entries to ${opts.output}`);
       if (opts.since) {
         console.log(chalk.dim(`  since: ${opts.since}`));
