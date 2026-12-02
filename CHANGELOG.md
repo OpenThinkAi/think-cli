@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`docs/tuning-tags.md`**: how to measure whether tags are helping on a machine, what can be changed, and how to experiment without touching real memories.
+
 ## [4.0.0-rc.2] — 2026-12-02
 
 ### Fixed
