@@ -123,7 +123,7 @@ describe('retro quality gate (AGT-455)', () => {
 
     expect(result.status).toBe('stored');
     expect(result.folded).toBeUndefined();
-    expect(result.supersession_scheduled).toBe(true);
+    expect((result as Record<string, unknown>).supersession_scheduled).toBeUndefined();
 
     const db = getCortexDb(cortexName);
     const row = db.prepare('SELECT kind, occurrences FROM memories WHERE id = ?')
@@ -240,8 +240,6 @@ describe('retro quality gate (AGT-455)', () => {
 
     expect(dup.folded).toBe(true);
     expect(dup.entry_id).toBe(first.entry_id);
-    // No supersession check is scheduled for a fold.
-    expect(dup.supersession_scheduled).toBeUndefined();
 
     // Still exactly one retro row, with occurrences bumped to 2.
     expect(await countRetros()).toBe(1);

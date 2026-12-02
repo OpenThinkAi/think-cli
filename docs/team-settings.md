@@ -40,7 +40,7 @@ JSON, at most 32 KiB.
     "default": { "kind": "anthropic", "model": "claude-sonnet-4-6" },
     "operations": {
       "summary": { "kind": "openai", "model": "qwen3" },
-      "supersession": { "kind": "openai", "model": "qwen3" }
+      "long-term": { "kind": "openai", "model": "qwen3" }
     },
     "fallback": "skip"
   },

@@ -432,7 +432,7 @@ export interface LlmConfig {
    *   `summary`          `think summary`
    *   `dashboard`        `think dashboard` status digest
    *   `long-term`        `think long-term backfill`
-   *   `supersession`     daemon supersession worker
+   *   `supersession`     unrouted since think 4.0 (retro dedupe was removed)
    *   `compaction`       unrouted since think 4.0 (compaction was removed)
    *
    * NOT routable: the dashboard's `ask` is agentic (multi-turn, MCP tools) and
@@ -441,10 +441,6 @@ export interface LlmConfig {
    *
    * STRUCTURED OUTPUT — how hard the shape is enforced varies by operation, and
    * it matters when picking a provider for one:
-   *
-   *   `supersession` — strict. Enforced server-side on BOTH
-   *     transports (forced tool_use on Anthropic, `response_format:
-   *     json_schema` elsewhere). A malformed response is treated as a bug.
    *
    *   `curation`, `event-detection`, `terminal-event`, `retro-dedupe` — send a
    *     schema, but enforcement is ASYMMETRIC: advisory on Anthropic (whose
@@ -705,8 +701,8 @@ export interface TrustTiersConfig {
  * Compaction was removed in think 4.0 (AGT-2854): nothing reads `enabled`,
  * `triageThreshold`, `supersedes` or `glossaryPath` any more. The block is
  * kept so an existing config or team document still loads; retiring the
- * keys with a note is AGT-2858. `supersedeMinCosine` is still read by retro
- * supersession.
+ * keys with a note is AGT-2858. `supersedeMinCosine` is not read either:
+ * retro supersession was removed too (AGT-2859).
  */
 export interface CompactionConfig {
   /**
@@ -743,7 +739,9 @@ export interface CompactionConfig {
    * (issue #87). A candidate whose similarity to the new entry is below this
    * is never superseded, regardless of what the LLM proposed. Backstops the
    * structural evidence gate (shared topic / named entity), which is the
-   * primary guard. Applies to both compaction and retro supersession.
+   * primary guard. Applied to compaction and retro supersession.
+   *
+   * No longer used: both were removed in think 4.0 (AGT-2854, AGT-2859).
    *
    * To disable, set to -1: cosine similarity is never below -1, so nothing
    * is filtered (the comparison is strict `similarity < floor`).

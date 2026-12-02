@@ -27,8 +27,9 @@
  *
  * The compaction fields (`compaction_queue_depth`,
  * `compaction_permanently_skipped`) are gone: think 4.0 removed compaction
- * (AGT-2854). `supersession_queue_depth` is a forward-compatible placeholder
- * for a future supersession worker — it currently always returns 0.
+ * (AGT-2854). `supersession_queue_depth` always returns 0: think 4.0 also
+ * removed retro supersession (AGT-2859). The field stays so consumers that
+ * read it keep working.
  */
 
 import { learnedRequestForms } from '../lib/llm/anthropic.js';
@@ -54,8 +55,8 @@ export interface CortexStatusEntry {
   last_sync_pull: string | null;
   last_sync_push: string | null;
   /**
-   * Placeholder for a future supersession-worker queue depth. Currently
-   * always 0; reserved so consumers can rely on the field's presence.
+   * Always 0: retro supersession was removed in think 4.0 (AGT-2859). Kept
+   * so consumers can rely on the field's presence.
    */
   supersession_queue_depth: number;
   warnings: string[];
@@ -106,7 +107,7 @@ function getCortexStatus(cortexName: string): CortexStatusEntry {
     entries,
     last_sync_pull,
     last_sync_push,
-    // Supersession queue depth placeholder — wired to real worker in AGT-305.
+    // Always 0 since retro supersession was removed (AGT-2859).
     supersession_queue_depth: 0,
     warnings,
   };

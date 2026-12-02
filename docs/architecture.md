@@ -66,10 +66,10 @@ Single unified L1 entry shape across all kinds:
   "origin_peer_id": "2220...",
   "kind": "memory",                 // memory | retro | event
   "content": "...",                 // for memory: compacted by daemon; for retro/event: preserved as-written
-  "topics": ["..."],                // LLM-extracted at write time; user can override via --topic
-  "supersedes": [],                 // ids this entry replaces; set by compaction (memory) or supersession check (retro)
+  "topics": ["..."],                // from --topic (and `repo:<context>` for retros); no model adds topics since think 4.0
+  "supersedes": [],                 // ids this entry replaced; set by compaction or the retro supersession check (both removed in think 4.0)
   "compacted_from": null,           // for memory only: raw entry ids this compaction folds; null = raw entry
-  "deleted_at": null                // soft-delete tombstone (`think delete`, supersession)
+  "deleted_at": null                // soft-delete tombstone (`think delete`)
 }
 ```
 
@@ -82,7 +82,7 @@ Two L1 line kinds are not entries: `delete-batch` and `restore-batch` name other
 | Kind | Semantics | Compaction? | Supersession check? |
 |---|---|---|---|
 | `memory` | Freeform observation, the sync stream | No (removed in think 4.0) | No |
-| `retro` | Durable wisdom about a codebase | No (text preserved exactly) | Yes (LLM marks conflicts) |
+| `retro` | Durable wisdom about a codebase | No (text preserved exactly) | No (removed in think 4.0) |
 | `event` | Notable thing happened — milestone, decision, incident | No | No (events accumulate, don't conflict) |
 | `tombstone` | Not an entry: `think forget` erasure marker carrying only target `ids`. Peers delete the targeted rows and never re-ingest them. See [cortex-sync-protocol.md](cortex-sync-protocol.md#tombstones-in-l1-and-the-gitfs-adapters) | No | No |
 
@@ -185,13 +185,9 @@ For those older entries, recall returns compacted entries and the raw entries th
 
 Synchronous: same as memory but `compacted_from: null` permanently. Text never gets rewritten.
 
-For retros only, async supersession check:
+No model is called. think 4.0 removed the async retro supersession check, which sent a new retro and its most similar retros to a model and could mark older retros superseded or delete the new one as a duplicate. A retro is never marked superseded or deleted as a duplicate after it is written. The one dedupe left is local: a retro whose embedding is 0.95 cosine or more to an existing retro increments that retro's `occurrences` instead of being stored again.
 
-1. Vector search L2 for top-K similar same-kind entries (threshold gate)
-2. If candidates, LLM call (supersession prompt)
-3. Apply: mark superseded entries; if `is_duplicate: true`, daemon may skip storing
-
-Events skip the supersession check entirely — they accumulate.
+Events accumulate.
 
 ## Read path
 
@@ -275,7 +271,6 @@ think's current write path is additive, not a hard break from what the pre-daemo
 
 | Failure | Behavior |
 |---|---|
-| Supersession LLM fails | Entry stored; supersession queue retries. After N failures, accept no supersession was computed. |
 | Daemon crashes mid-write (after L1, before L2) | L1 durable; daemon catches up L2 by walking entries past last-indexed activity_seq. |
 | Stale socket from prior crash | Connect health-check; if dead, unlink and rebind. |
 | Multiple simultaneous CLI processes | Second connects to existing daemon. No contention. |
@@ -292,7 +287,7 @@ Phases below correspond to ticket groups. Tickets within a phase are mostly para
 - **Phase 3**: Activity-based recency + recency-weighted retrieval
 - **Phase 4**: New write commands (`think sync`/`retro`/`event` routed through daemon)
 - **Phase 5**: Write-time compaction (queue, prompt, supersession links)
-- **Phase 6**: Retro supersession check
+- **Phase 6**: Retro supersession check (removed in think 4.0)
 - **Phase 7**: Cross-cortex federation
 - **Phase 8**: Sync push debounce + proxy-subscribe client
 - **Phase 9**: Hook + MCP integration

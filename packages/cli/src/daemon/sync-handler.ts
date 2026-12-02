@@ -32,7 +32,6 @@ import { getCortexDb } from '../db/engrams.js';
 import { assignNextSeq } from '../db/activity-seq.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { pushDebouncer } from './push-debouncer.js';
-import { runSupersessionWorker } from './supersession/worker.js';
 import { searchVectors } from '../lib/search-vectors.js';
 import { validateRetroContent, getRetroNearDupThreshold } from './retro-gate.js';
 import {
@@ -68,16 +67,10 @@ export interface SyncParams {
 /**
  * Response shape for the `sync` RPC.
  *
- * - `status: 'stored'` — entry written to L1 and L2 successfully. NOTE: when
- *   `supersession_scheduled` is also true, this status reflects the initial
- *   write only; the entry may be tombstoned shortly after by the async
- *   duplicate check.
+ * - `status: 'stored'` — entry written to L1 and L2 successfully. Nothing
+ *   runs after the write: no model is called and no entry is marked
+ *   superseded or deleted as a duplicate (think 4.0, AGT-2859).
  * - `status: 'queued'` — reserved; never returned by this implementation.
- * - `supersession_scheduled` — present and `true` for every `kind=retro` entry.
- *   An async check was scheduled regardless of whether there are candidates.
- *   The entry MAY be tombstoned as a duplicate. There is no completion signal;
- *   tombstone events appear only in the daemon log. Callers should surface this
- *   to the user as an advisory, not as a definitive tombstone warning.
  * - `warnings` — advisory messages (e.g. fields accepted but not yet
  *   queryable via L2). Callers should surface these to the user.
  */
@@ -85,26 +78,11 @@ export interface SyncResult {
   entry_id: string;
   status: 'stored' | 'queued';
   /**
-   * True for every `kind=retro` entry. An async supersession check was scheduled
-   * and will run shortly after this response is returned. The check may tombstone
-   * the entry as a duplicate — there is no completion callback or follow-up signal.
-   * Tombstone events are recorded only in the daemon log at warn level
-   * (`[supersession] retro <id> detected as duplicate; tombstoned`).
-   * Verification path for users: tombstoned entries are L2-soft-deleted via
-   * `deleted_at` and an L1 tombstone line is appended — they will not appear
-   * in default recall results but remain inspectable via daemon log scraping
-   * or a future `--include-deleted` recall flag.
-   * Suggested caller copy: "duplicate check running; retro may be suppressed
-   * if it duplicates an existing one. Check daemon log for tombstone events."
-   */
-  supersession_scheduled?: boolean;
-  /**
    * Present and `true` (AGT-455) when a `kind=retro` write was folded into an
    * existing near-duplicate retro (cosine >= the configured threshold) instead
    * of inserting a new row. When set, `entry_id` is the id of the EXISTING
    * canonical retro whose `occurrences` counter was incremented — not a
-   * newly-minted id. No supersession check is scheduled in this case (the fold
-   * already resolved the duplicate). Callers should surface this as an advisory
+   * newly-minted id. Callers should surface this as an advisory
    * ("folded into an existing retro") rather than reporting a fresh store.
    */
   folded?: boolean;
@@ -177,8 +155,7 @@ function cortexExists(cortexName: string): boolean {
  *
  * "Near-duplicate" = an existing non-deleted retro row whose stored embedding
  * is >= the configured cosine threshold (default 0.95) to the new content's
- * embedding. We re-use the unified `searchVectors` API (same backend the
- * supersession worker uses), then confirm the top hit is actually a retro:
+ * embedding. We re-use the unified `searchVectors` API, then confirm the top hit is actually a retro:
  * `searchVectors` ranks across all kinds, so a memory/event could out-rank a
  * retro — we only fold into retro rows.
  *
@@ -296,8 +273,8 @@ export async function handleSync(params: Record<string, unknown>): Promise<SyncR
   // an existing retro in this cortex is a near-textual duplicate (cosine >=
   // the configured threshold, default 0.95). If so, fold the new write into
   // the existing canonical row by incrementing its `occurrences` counter and
-  // return the existing id — no new row, no supersession check, no extra L1
-  // line. This is cheap dedup that runs before the LLM supersession worker.
+  // return the existing id — no new row and no extra L1 line. Local
+  // embeddings only; no model is called.
   // Only retros are folded; memory/event writes skip this entirely.
   if (kind === 'retro') {
     const folded = foldRetroNearDuplicate(db, safeCortex, embeddingVec);
@@ -364,22 +341,9 @@ export async function handleSync(params: Record<string, unknown>): Promise<SyncR
     throw err;
   }
 
-  // Writing a memory only stores it: nothing is queued for compaction and no
-  // model is called (think 4.0, AGT-2853).
-
-  // --- async supersession worker for retros (AGT-304) ---
-  // Fire-and-forget: vector search + LLM call happens after the sync response
-  // is returned to the caller. Errors are logged but do not fail the sync.
-  if (kind === 'retro') {
-    setImmediate(() => {
-      runSupersessionWorker(id, ts, content, safeCortex).catch((err: unknown) => {
-        console.warn(
-          `[supersession] worker error for entry ${id}: ` +
-          `${err instanceof Error ? err.message : String(err)}`,
-        );
-      });
-    });
-  }
+  // Writing a memory only stores it: nothing is queued for compaction, no
+  // model is called, and a retro is never marked superseded or deleted as a
+  // duplicate afterwards (think 4.0, AGT-2853, AGT-2859).
 
   // Schedule a debounced git commit + push for this cortex (AGT-309).
   // `skipPush` suppresses the remote push when the caller is offline or
@@ -389,6 +353,5 @@ export async function handleSync(params: Record<string, unknown>): Promise<SyncR
   return {
     entry_id: id,
     status: 'stored',
-    ...(kind === 'retro' ? { supersession_scheduled: true } : {}),
   };
 }

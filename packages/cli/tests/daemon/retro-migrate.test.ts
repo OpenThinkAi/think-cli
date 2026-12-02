@@ -10,7 +10,7 @@
  *     the target already holds it (idempotency).
  *
  * embed() is mocked to a content-dependent ORTHOGONAL vector so the
- * near-duplicate fold and supersession worker stay inert (distinct contents →
+ * near-duplicate fold stays inert (distinct contents →
  * ~0 cosine), keeping copy counts exact.
  */
 

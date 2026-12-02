@@ -77,6 +77,12 @@ export const OP_RETRO_DEDUPE = 'retro-dedupe';
 export const OP_SUMMARY = 'summary';
 export const OP_DASHBOARD = 'dashboard';
 export const OP_LONG_TERM = 'long-term';
+/**
+ * Retro supersession (the write-time retro dedupe check) was removed in think
+ * 4.0 (AGT-2859): writing a retro calls no model. The name stays accepted so
+ * a 3.x config that routed it does not get a typo warning, but it routes
+ * nothing and has no default model.
+ */
 export const OP_SUPERSESSION = 'supersession';
 /**
  * Compaction was removed in think 4.0 (AGT-2854). The name stays accepted so
@@ -112,7 +118,6 @@ export const OPERATION_DEFAULT_MODELS = {
   [OP_SUMMARY]: 'claude-haiku-4-5',
   [OP_DASHBOARD]: 'claude-haiku-4-5',
   [OP_LONG_TERM]: 'claude-sonnet-4-6',
-  [OP_SUPERSESSION]: 'claude-haiku-4-5',
 } as const;
 
 export type ModelledOperation = keyof typeof OPERATION_DEFAULT_MODELS;

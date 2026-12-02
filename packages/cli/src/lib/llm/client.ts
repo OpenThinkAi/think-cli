@@ -103,8 +103,8 @@ export interface LlmResponse {
    *
    * Worth surfacing because a truncated structured response is usually
    * unparseable, and "bad JSON" is a much less actionable diagnosis than
-   * "your token budget was too small". The supersession worker treats it as a
-   * hard error rather than retrying an identical call that will truncate again.
+   * "your token budget was too small". Callers should treat it as a hard error
+   * rather than retrying an identical call that will truncate again.
    */
   truncated?: boolean;
 }

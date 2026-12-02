@@ -19,7 +19,7 @@ import { LlmStructuredOutputError, type LlmRequest } from '../../src/lib/llm/cli
 import {
   OPERATION_DEFAULT_MODELS,
   OP_SUMMARY,
-  OP_SUPERSESSION,
+  OP_LONG_TERM,
   describeOperationTarget,
 } from '../../src/lib/llm/router.js';
 import type { LlmConfig } from '../../src/lib/config.js';
@@ -36,7 +36,7 @@ const SCHEMA = {
   schema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] },
 };
 
-/** A request the way supersession sends it: strict schema, the operation's own model. */
+/** A strict-schema request carrying an operation's own model. */
 const strictReq = (model?: string): LlmRequest => ({
   system: 'sys',
   messages: [{ role: 'user', content: 'go' }],
@@ -65,7 +65,7 @@ describe('AnthropicLlmClient: which model is sent', () => {
     const create = vi.fn(async () => toolUse());
     const client = new AnthropicLlmClient({ messagesCreate: create, model: 'claude-sonnet-5-5' });
 
-    await client.complete(strictReq(OPERATION_DEFAULT_MODELS[OP_SUPERSESSION]));
+    await client.complete(strictReq(OPERATION_DEFAULT_MODELS[OP_LONG_TERM]));
 
     expect((create.mock.calls[0][0] as { model: string }).model).toBe('claude-sonnet-5-5');
   });
@@ -119,13 +119,13 @@ describe('describeOperationTarget', () => {
       claude: { kind: 'anthropic' },
       sonnet: { kind: 'anthropic', model: 'claude-sonnet-5-5' },
     },
-    operations: { supersession: 'sonnet' },
+    operations: { 'long-term': 'sonnet' },
     default: 'claude',
     fallback: 'claude',
   };
 
   it('reports the provider\'s model for an operation routed to a provider that names one', () => {
-    for (const op of [OP_SUPERSESSION] as const) {
+    for (const op of [OP_LONG_TERM] as const) {
       expect(describeOperationTarget(op, llm)).toEqual({
         operation: op, provider: 'sonnet', kind: 'anthropic', model: 'claude-sonnet-5-5', modelSource: 'provider',
       });
@@ -139,8 +139,8 @@ describe('describeOperationTarget', () => {
   });
 
   it('reports the built-in model on plain anthropic when no registry is configured', () => {
-    expect(describeOperationTarget(OP_SUPERSESSION, undefined)).toEqual({
-      operation: OP_SUPERSESSION, provider: 'anthropic', kind: 'anthropic', model: 'claude-haiku-4-5', modelSource: 'built-in',
+    expect(describeOperationTarget(OP_LONG_TERM, undefined)).toEqual({
+      operation: OP_LONG_TERM, provider: 'anthropic', kind: 'anthropic', model: 'claude-sonnet-4-6', modelSource: 'built-in',
     });
   });
 
@@ -151,9 +151,9 @@ describe('describeOperationTarget', () => {
         claude: { kind: 'anthropic' },
       },
       // Two providers and no default: an operation that is not mapped selects none.
-      operations: { supersession: 'studio' },
+      operations: { 'long-term': 'studio' },
     };
-    expect(describeOperationTarget(OP_SUPERSESSION, local)).toMatchObject({
+    expect(describeOperationTarget(OP_LONG_TERM, local)).toMatchObject({
       provider: 'studio', kind: 'openai', model: 'qwen3', modelSource: 'provider',
     });
     expect(describeOperationTarget(OP_SUMMARY, local)).toMatchObject({ provider: null, kind: null });

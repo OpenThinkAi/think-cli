@@ -119,9 +119,9 @@ describe('per-operation provider selection', () => {
 
   it('carries strictSchema and cacheSystem through to the selected provider', async () => {
     const qwen = recorder('qwen');
-    const cfg: LlmConfig = { ...TWO_PROVIDERS, operations: { [OP_SUPERSESSION]: 'qwen' } };
+    const cfg: LlmConfig = { ...TWO_PROVIDERS, operations: { [OP_LONG_TERM]: 'qwen' } };
     const client = new RegistryLlmClient({
-      operation: OP_SUPERSESSION,
+      operation: OP_LONG_TERM,
       registry: resolveRegistry(cfg),
       llm: cfg,
       clientFor: () => qwen,

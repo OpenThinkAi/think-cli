@@ -3,8 +3,8 @@
  * daemon workers depend on.
  *
  * The point of these tests is that porting an operation onto `LlmClient` must
- * not silently weaken it. Two ops (compaction, supersession) previously called
- * the Messages API directly with forced tool_use, and treated a malformed
+ * not silently weaken it. Two ops (compaction, supersession — both removed in
+ * think 4.0) previously called the Messages API directly with forced tool_use, and treated a malformed
  * response as a bug rather than a retry. If `strictSchema` ever stops forcing
  * tool_use, or the error taxonomy blurs, those ops degrade quietly — the exact
  * failure mode this suite exists to catch.
