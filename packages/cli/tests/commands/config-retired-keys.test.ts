@@ -114,7 +114,18 @@ describe('think config set — retired engram-tier keys (AGT-1303 AC6)', () => {
     'compaction.designated',
     'compaction.designatedIntervalMinutes',
     'cortex.pruneSupersededGraceDays',
+    'cortex.retroMinLength',
+    'cortex.retroNearDupThreshold',
   ];
+
+  // AGT-2860: the retro gate's two keys say why they went.
+  for (const key of ['cortex.retroMinLength', 'cortex.retroNearDupThreshold']) {
+    it(`gives ${key} the "retros are ordinary memories" reason`, async () => {
+      await makeProgram().parseAsync(['node', 'think', 'config', 'set', key, '5']);
+      const notes = stderr.mock.calls.flat().join('');
+      expect(notes).toContain(`think: ${key} was retired in think 4.0 and is no longer used (retros are ordinary memories).`);
+    });
+  }
 
   for (const key of RETIRED_IN_4) {
     it(`accepts ${key} with a "retired in think 4.0" note`, async () => {

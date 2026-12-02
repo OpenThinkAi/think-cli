@@ -94,7 +94,7 @@ async function memoryRows(cortex: string): Promise<Record<string, unknown>[]> {
 }
 
 describe('indexPendingOutboxEntries', () => {
-  it('indexes one entry of each kind into L2, kind and write time preserved', async () => {
+  it('indexes one entry of each kind into L2, write time preserved, a retro as a memory (AGT-2860)', async () => {
     await enqueue('alpha', makeEntry({ id: 'e-mem', kind: 'memory', content: 'a memory written offline' }));
     await enqueue('alpha', makeEntry({ id: 'e-evt', kind: 'event', content: 'an event written offline', topics: ['deploy'] }));
     await enqueue('alpha', makeEntry({ id: 'e-ret', kind: 'retro', content: 'a retro written offline' }));
@@ -105,14 +105,14 @@ describe('indexPendingOutboxEntries', () => {
     expect(indexed).toBe(3);
     const rows = await memoryRows('alpha');
     expect(rows.map(r => `${r.id}:${r.kind}`).sort()).toEqual([
-      'e-evt:event', 'e-mem:memory', 'e-ret:retro',
+      'e-evt:event', 'e-mem:memory', 'e-ret:memory',
     ]);
     // Original write time, not the boot time.
     expect(rows[0].ts).toBe('2026-09-17T10:00:00.000Z');
     expect(rows[0].created_at).toBe('2026-09-17T10:00:00.000Z');
     expect(rows.find(r => r.id === 'e-evt')!.topics_json).toBe('["deploy"]');
-    // Retro-only occurrences baseline, same as handleSync.
-    expect(rows.find(r => r.id === 'e-ret')!.occurrences).toBe(1);
+    // No retro-only occurrences baseline any more (the fold is gone).
+    expect(rows.find(r => r.id === 'e-ret')!.occurrences).toBeNull();
     expect(rows.find(r => r.id === 'e-mem')!.occurrences).toBeNull();
     // Embedded — the whole reason the daemon (not the CLI) does this.
     expect(rows[0].embedding_model).toBeTruthy();

@@ -11,6 +11,9 @@
  *  5. Outside a git repo (no detected context, no --context), the retro is
  *     stored untagged.
  *  6. v2 subcommands (add / recall) still no-op with a migration message.
+ *  7. think 4.0 (AGT-2860 / D-32): retros are retired — the write is an
+ *     ordinary kind="memory" entry with no length/junk gate; `--force` is
+ *     accepted and ignored.
  *
  * detectWorkingContext is mocked to null by default so topic assertions are
  * deterministic regardless of where the test process runs (it runs inside the
@@ -76,7 +79,7 @@ describe('think retro — v3 locality', () => {
     process.exitCode = 0;
   });
 
-  it('stores on the -C home cortex with kind="retro" (no context → no topics)', async () => {
+  it('stores on the -C home cortex with kind="memory" (no context → no topics)', async () => {
     const mockClient = makeMockClient();
     vi.spyOn(daemonClientModule, 'connectDaemon').mockResolvedValue(mockClient);
 
@@ -88,12 +91,12 @@ describe('think retro — v3 locality', () => {
     expect(mockClient.call).toHaveBeenCalledWith('sync', {
       cortex,
       content: 'some codebase observation',
-      kind: 'retro',
+      kind: 'memory',
     });
     expect(mockClient.close).toHaveBeenCalled();
   });
 
-  it('outputs "✓ [cortex] ... stored retro <id>" with content excerpt on success', async () => {
+  it('outputs "✓ [cortex] ... stored memory <id>" with content excerpt on success', async () => {
     const mockClient = makeMockClient({ entry_id: 'abc123def456' });
     vi.spyOn(daemonClientModule, 'connectDaemon').mockResolvedValue(mockClient);
 
@@ -102,7 +105,7 @@ describe('think retro — v3 locality', () => {
     await prog.parseAsync(['node', 'think', '-C', cortex, 'retro', 'some observation']);
 
     const output = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
-    expect(output).toContain('stored retro abc123def456');
+    expect(output).toContain('stored memory abc123def456');
     expect(output).toContain(cortex);
     expect(output).toContain('some observation');
   });
@@ -231,7 +234,7 @@ describe('think retro — v3 locality', () => {
     expect(errOutput).toContain('"recall" is no longer a subcommand');
   });
 
-  it('L1 entry has kind: "retro"', async () => {
+  it('L1 entry has kind: "memory" (AGT-2860)', async () => {
     const mockClient = makeMockClient({ entry_id: 'kind-check-id' });
     vi.spyOn(daemonClientModule, 'connectDaemon').mockResolvedValue(mockClient);
 
@@ -239,7 +242,7 @@ describe('think retro — v3 locality', () => {
     await prog.parseAsync(['node', 'think', '-C', 'kind-check', 'retro', 'the observation']);
 
     const callArgs = mockClient.call.mock.calls[0][1] as Record<string, unknown>;
-    expect(callArgs.kind).toBe('retro');
+    expect(callArgs.kind).toBe('memory');
   });
 
   it('writes the retro to L1 when the daemon is unavailable (AGT-1298)', async () => {
@@ -261,10 +264,10 @@ describe('think retro — v3 locality', () => {
     const db = getCortexDb(cortex);
     const row = db.prepare('SELECT line FROM l1_outbox LIMIT 1').get() as { line: string } | undefined;
     expect(row).toBeDefined();
-    expect((JSON.parse(row!.line) as Record<string, unknown>).kind).toBe('retro');
+    expect((JSON.parse(row!.line) as Record<string, unknown>).kind).toBe('memory');
     expect(stderrSpy.mock.calls.flat().join('')).toContain('daemon unavailable');
     const output = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
-    expect(output).toContain('stored retro');
+    expect(output).toContain('stored memory');
   });
 
   it('also writes to L1 when the connect fails with a raw socket error', async () => {
@@ -289,8 +292,8 @@ describe('think retro — v3 locality', () => {
   });
 
   it('a daemon that ANSWERS with an error is not routed around', async () => {
-    // The quality gate and every other daemon-side refusal must stay fatal —
-    // degrading here would let a rejected retro in through the back door.
+    // Every daemon-side refusal must stay fatal — degrading here would write
+    // past a daemon that said no.
     const client = {
       call: vi.fn().mockRejectedValue(new Error('retro rejected: content is too short')),
       close: vi.fn(),
@@ -312,21 +315,43 @@ describe('think retro — v3 locality', () => {
     expect(row.count).toBe(0);
   });
 
-  it('still applies the AGT-455 quality gate on the daemon-down path', async () => {
+  it('has no length or junk-shape gate on either path (AGT-2860)', async () => {
+    // Daemon path: short, junk-shaped text goes straight to the daemon, exactly
+    // as written, with no force flag.
+    const mockClient = makeMockClient({ entry_id: 'short-id' });
+    vi.spyOn(daemonClientModule, 'connectDaemon').mockResolvedValue(mockClient);
+    await makeProgram().parseAsync(['node', 'think', '-C', 'no-gate', 'retro', 'test']);
+    expect(process.exitCode).toBeFalsy();
+    const callArgs = mockClient.call.mock.calls[0][1] as Record<string, unknown>;
+    expect(callArgs.content).toBe('test');
+    expect(callArgs.kind).toBe('memory');
+    expect(callArgs).not.toHaveProperty('force');
+
+    // Daemon-down path: written to L1, not rejected.
+    vi.restoreAllMocks();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(workingContext, 'detectWorkingContext').mockReturnValue(null);
     vi.spyOn(daemonClientModule, 'connectDaemon').mockRejectedValue(
       new DaemonUnavailableError('daemon failed to start', '/tmp/think/daemon.log'),
     );
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const cortex = 'unavail-no-gate';
+    await makeProgram().parseAsync(['node', 'think', '-C', cortex, 'retro', 'too short']);
+    expect(process.exitCode).toBeFalsy();
+    const row = getCortexDb(cortex).prepare('SELECT line FROM l1_outbox LIMIT 1').get() as { line: string } | undefined;
+    expect(row).toBeDefined();
+    const line = JSON.parse(row!.line) as Record<string, unknown>;
+    expect(line.content).toBe('too short');
+    expect(line.kind).toBe('memory');
+  });
 
-    const cortex = 'unavail-gate-test';
-    const prog = makeProgram();
-    await prog.parseAsync(['node', 'think', '-C', cortex, 'retro', 'too short']);
-
-    expect(process.exitCode).toBe(1);
-    const errOutput = (console.error as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
-    expect(errOutput).toContain('retro rejected');
-    const db = getCortexDb(cortex);
-    const outbox = db.prepare('SELECT COUNT(*) as count FROM l1_outbox').get() as { count: number };
-    expect(outbox.count).toBe(0);
+  it('accepts --force and ignores it (older scripts keep working)', async () => {
+    const mockClient = makeMockClient({ entry_id: 'force-id' });
+    vi.spyOn(daemonClientModule, 'connectDaemon').mockResolvedValue(mockClient);
+    await makeProgram().parseAsync(['node', 'think', '-C', 'force-noop', 'retro', 'tiny', '--force']);
+    expect(process.exitCode).toBeFalsy();
+    expect(mockClient.call.mock.calls[0][1]).not.toHaveProperty('force');
   });
 
   it('exits non-zero when the daemon is unavailable AND the L1 write fails (AC #4)', async () => {
@@ -338,7 +363,7 @@ describe('think retro — v3 locality', () => {
     const prog = makeProgram();
     await prog.parseAsync([
       'node', 'think', '-C', '../escape', 'retro',
-      'a lesson long enough to clear the quality gate but with nowhere to go',
+      'a lesson with nowhere to go',
     ]);
 
     expect(process.exitCode).toBe(1);
@@ -378,7 +403,7 @@ describe('think retro — v3 locality', () => {
     await prog.parseAsync(['node', 'think', '-C', 'queued-test', 'retro', 'queued content']);
 
     const output = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
-    expect(output).toContain('queued retro queue-id');
+    expect(output).toContain('queued memory queue-id');
   });
 
   // think-cli#98 / AGT-1331: retro accepts --silent like sync and event.
@@ -393,7 +418,7 @@ describe('think retro — v3 locality', () => {
     ]);
 
     expect(mockClient.call).toHaveBeenCalledOnce();
-    expect((mockClient.call.mock.calls[0][1] as Record<string, unknown>).kind).toBe('retro');
+    expect((mockClient.call.mock.calls[0][1] as Record<string, unknown>).kind).toBe('memory');
     expect((console.log as ReturnType<typeof vi.fn>).mock.calls.length).toBe(0);
     expect(process.exitCode).toBeFalsy();
   });
@@ -415,7 +440,7 @@ describe('think retro — v3 locality', () => {
     const db = getCortexDb(cortex);
     const row = db.prepare('SELECT line FROM l1_outbox LIMIT 1').get() as { line: string } | undefined;
     expect(row).toBeDefined();
-    expect((JSON.parse(row!.line) as Record<string, unknown>).kind).toBe('retro');
+    expect((JSON.parse(row!.line) as Record<string, unknown>).kind).toBe('memory');
     expect((console.log as ReturnType<typeof vi.fn>).mock.calls.length).toBe(0);
     const stderr = stderrSpy.mock.calls.flat().join('');
     expect(stderr).toContain('daemon unavailable');

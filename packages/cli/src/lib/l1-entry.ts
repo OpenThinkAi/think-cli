@@ -11,9 +11,24 @@
  * it is safe to import from the CLI hot path.
  */
 
-/** Entry kinds the v3 write path accepts. */
+/**
+ * Entry kinds the v3 write path accepts. `retro` is still accepted so older
+ * clients, MCP callers and L1 lines written by 3.x keep working, but think 4.0
+ * stores it as an ordinary memory (see `storedKind`).
+ */
 export const ALLOWED_KINDS = ['memory', 'retro', 'event'] as const;
 export type EntryKind = (typeof ALLOWED_KINDS)[number];
+
+/**
+ * The kind an entry is stored under (think 4.0, AGT-2860 / D-32). Retros are
+ * retired: a `retro` — written today by an older client, read from a 3.x
+ * teammate's L1 line, or replayed from the outbox — is stored as an ordinary
+ * `memory`. Its topics (including the `repo:<context>` tag) are kept as they
+ * are. Every other kind, known or not, passes through unchanged.
+ */
+export function storedKind<K extends string>(kind: K): K | 'memory' {
+  return kind === 'retro' ? 'memory' : kind;
+}
 
 /**
  * Maximum accepted byte length for `content`. Prevents DoS via oversized

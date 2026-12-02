@@ -43,7 +43,7 @@ import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { assignNextSeq } from '../db/activity-seq.js';
 import { applyMemoryTombstone, isForgotten, parseTombstone } from '../lib/memory-tombstones.js';
 import { applyDeleteOp, batchDeletedAtFor, parseDeleteOp } from '../lib/delete-batches.js';
-import { sourceIdsJsonFromLine } from '../lib/l1-entry.js';
+import { sourceIdsJsonFromLine, storedKind } from '../lib/l1-entry.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -524,7 +524,9 @@ export class PullLoop {
     const author = typeof entry.author === 'string' ? entry.author : 'unknown';
     const content = typeof entry.content === 'string' ? entry.content : null;
     const originPeerId = typeof entry.origin_peer_id === 'string' ? entry.origin_peer_id : null;
-    const kind = typeof entry.kind === 'string' ? entry.kind : 'memory';
+    // A retro written by a teammate on 3.x is ingested as an ordinary memory,
+    // its topics (the `repo:<context>` tag) kept as written (AGT-2860).
+    const kind = storedKind(typeof entry.kind === 'string' ? entry.kind : 'memory');
     const topicsJson = Array.isArray(entry.topics) ? JSON.stringify(entry.topics) : null;
     const lineDeletedAt = typeof entry.deleted_at === 'string' ? entry.deleted_at : null;
 

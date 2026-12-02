@@ -88,7 +88,10 @@ async function liveRetros(cortex: string): Promise<{ id: string; content: string
   const { getCortexDb } = await import('../../src/db/engrams.js');
   const db = getCortexDb(cortex);
   return db.prepare(
-    `SELECT id, content, topics_json FROM memories WHERE kind = 'retro' AND deleted_at IS NULL`,
+    // A migrated copy goes through the sync handler, which stores a retro as
+    // an ordinary memory since think 4.0 (AGT-2860); seeded sources stay
+    // kind='retro'. Either counts here.
+    `SELECT id, content, topics_json FROM memories WHERE kind IN ('retro', 'memory') AND deleted_at IS NULL`,
   ).all() as { id: string; content: string; topics_json: string | null }[];
 }
 
