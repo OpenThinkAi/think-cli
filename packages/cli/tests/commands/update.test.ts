@@ -255,6 +255,8 @@ describe('think update — version precedence (AGT-1324)', () => {
   let errors: string[];
   /** Every `npm install -g` spec the command asked for, in order. */
   let installedSpecs: string[];
+  /** Every `npm view` spec the command asked for, in order. */
+  let viewedSpecs: string[];
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -264,6 +266,7 @@ describe('think update — version precedence (AGT-1324)', () => {
     logs = [];
     errors = [];
     installedSpecs = [];
+    viewedSpecs = [];
     vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
       logs.push(args.map(String).join(' '));
     });
@@ -299,18 +302,31 @@ describe('think update — version precedence (AGT-1324)', () => {
    * i.e. offline); an install of `@latest` lands `resolvesLatestTo ?? latest`
    * on disk, which is how a downgrade would show up here.
    */
-  function mockNpm(opts: { latest: string | null; resolvesLatestTo?: string }): void {
+  function mockNpm(opts: {
+    latest: string | null;
+    resolvesLatestTo?: string;
+    /** Prerelease dist-tags and what each points at (AGT-2841); a tag absent here fails its lookup, like an unpublished tag. */
+    tags?: Record<string, string>;
+  }): void {
     mockedExecFileSync.mockImplementation((_file: string, args?: readonly string[]) => {
       const a = args ?? [];
       if (a[0] === 'root' && a[1] === '-g') return npmRoot;
       if (a[0] === 'view') {
+        viewedSpecs.push(a[1]);
         if (opts.latest === null) throw new Error('getaddrinfo ENOTFOUND registry.npmjs.org');
+        const tag = a[1].startsWith('@openthink/think@') ? a[1].slice('@openthink/think@'.length) : null;
+        if (tag !== null) {
+          const v = opts.tags?.[tag];
+          if (v === undefined) throw new Error(`npm ERR! code ETARGET No matching version for ${a[1]}`);
+          return v;
+        }
         return opts.latest;
       }
       if (a[0] === 'install') {
         const spec = a[a.length - 1];
         installedSpecs.push(spec);
-        const target = opts.resolvesLatestTo ?? opts.latest;
+        const exact = spec.slice('@openthink/think@'.length);
+        const target = exact === 'latest' ? (opts.resolvesLatestTo ?? opts.latest) : exact;
         if (target) writePkgVersion(target);
         return '';
       }
@@ -464,5 +480,108 @@ describe('think update — version precedence (AGT-1324)', () => {
     const out = logs.join('\n');
     expect(out).toContain('npm install -g @openthink/think@3.0.0-1.2');
     expect(out).not.toContain('@openthink/think@1 ');
+  });
+
+  // AGT-2841: a prerelease install follows its own channel as well as `latest`.
+  describe('release-candidate channel (AGT-2841)', () => {
+    it('AC1: on 4.0.0-rc.1 with rc.2 published, installs rc.2', async () => {
+      writePkgVersion('4.0.0-rc.1');
+      mockNpm({ latest: '3.11.1', tags: { rc: '4.0.0-rc.2' } });
+
+      await runUpdate();
+
+      expect(viewedSpecs).toContain('@openthink/think@rc');
+      // Pinned to the exact version, never `@latest` (a downgrade) or a tag npm could resolve from a stale cache.
+      expect(installedSpecs).toEqual(['@openthink/think@4.0.0-rc.2']);
+      expect(installedVersionOnDisk()).toBe('4.0.0-rc.2');
+      expect(logs.join('\n')).toContain('Updated to @openthink/think@4.0.0-rc.2');
+    });
+
+    it('AC1: already on the newest release candidate, installs nothing', async () => {
+      writePkgVersion('4.0.0-rc.2');
+      mockNpm({ latest: '3.11.1', tags: { rc: '4.0.0-rc.2' } });
+
+      await runUpdate();
+
+      expect(installedSpecs).toEqual([]);
+      expect(logs.join('\n')).toContain('Already up to date (@openthink/think@4.0.0-rc.2).');
+      expect(blockRefresh.refreshBlocksViaBin).toHaveBeenCalledTimes(1);
+    });
+
+    it('AC2: on a release candidate with a newer full release published, installs the full release', async () => {
+      writePkgVersion('4.0.0-rc.2');
+      mockNpm({ latest: '4.0.0', tags: { rc: '4.0.0-rc.2' } });
+
+      await runUpdate();
+
+      expect(installedSpecs).toEqual(['@openthink/think@latest']);
+      expect(installedVersionOnDisk()).toBe('4.0.0');
+    });
+
+    it('AC2: the full release wins even when the channel has moved on to an older line', async () => {
+      // `rc` still names 4.0.0-rc.3 but 4.0.1 is out: the higher version wins.
+      writePkgVersion('4.0.0-rc.1');
+      mockNpm({ latest: '4.0.1', tags: { rc: '4.0.0-rc.3' } });
+
+      await runUpdate();
+
+      expect(installedSpecs).toEqual(['@openthink/think@latest']);
+      expect(installedVersionOnDisk()).toBe('4.0.1');
+    });
+
+    it('AC3: a release install never looks at, or moves onto, a release candidate', async () => {
+      writePkgVersion('3.11.1');
+      mockNpm({ latest: '3.11.1', tags: { rc: '4.0.0-rc.2' } });
+
+      await runUpdate();
+
+      expect(viewedSpecs).toEqual(['@openthink/think']);
+      expect(installedSpecs).toEqual([]);
+      expect(installedVersionOnDisk()).toBe('3.11.1');
+    });
+
+    it('AC3: a release install behind `latest` upgrades to `latest`, not the newer candidate', async () => {
+      writePkgVersion('3.11.0');
+      mockNpm({ latest: '3.11.1', tags: { rc: '4.0.0-rc.2' } });
+
+      await runUpdate();
+
+      expect(viewedSpecs).toEqual(['@openthink/think']);
+      expect(installedSpecs).toEqual(['@openthink/think@latest']);
+      expect(installedVersionOnDisk()).toBe('3.11.1');
+    });
+
+    it('a channel lookup that fails leaves `latest` to decide (keeps a candidate ahead of it)', async () => {
+      writePkgVersion('4.0.0-rc.1');
+      mockNpm({ latest: '3.11.1' }); // no `rc` tag answers
+
+      await runUpdate();
+
+      expect(installedSpecs).toEqual([]);
+      expect(installedVersionOnDisk()).toBe('4.0.0-rc.1');
+      expect(logs.join('\n')).toContain('is ahead of latest (3.11.1) — keeping it.');
+    });
+
+    it('an unparsable or non-prerelease channel answer is ignored', async () => {
+      writePkgVersion('4.0.0-rc.1');
+      mockNpm({ latest: '3.11.1', tags: { rc: 'npm ERR! garbage' } });
+      await runUpdate();
+      expect(installedSpecs).toEqual([]);
+
+      mockNpm({ latest: '3.11.1', tags: { rc: '9.9.9' } });
+      await runUpdate();
+      expect(installedSpecs).toEqual([]);
+      expect(installedVersionOnDisk()).toBe('4.0.0-rc.1');
+    });
+
+    it('a channel behind the installed candidate keeps the install', async () => {
+      writePkgVersion('4.0.0-rc.3');
+      mockNpm({ latest: '3.11.1', tags: { rc: '4.0.0-rc.2' } });
+
+      await runUpdate();
+
+      expect(installedSpecs).toEqual([]);
+      expect(logs.join('\n')).toContain('is ahead of the rc channel (4.0.0-rc.2) — keeping it.');
+    });
   });
 });

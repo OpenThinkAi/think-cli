@@ -37,9 +37,15 @@ function legacyOpenThinkInstalled(): boolean {
   }
 }
 
-function getLatestPublishedVersion(): string | null {
+/**
+ * The version a dist-tag points at: `latest` by default, or a prerelease
+ * channel such as `rc`. Null when the lookup fails (offline, npm erroring,
+ * or a tag that was never published).
+ */
+function getPublishedVersion(tag = 'latest'): string | null {
+  const spec = tag === 'latest' ? '@openthink/think' : `@openthink/think@${tag}`;
   try {
-    const v = execFileSync('npm', ['view', '@openthink/think', 'version'], {
+    const v = execFileSync('npm', ['view', spec, 'version'], {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
@@ -55,7 +61,7 @@ export const updateCommand = new Command('update')
     console.log(chalk.cyan('Checking for updates...'));
 
     const before = getInstalledVersion();
-    const latest = getLatestPublishedVersion();
+    const latest = getPublishedVersion();
 
     // Inspect the daemon BEFORE any install touches disk (#91). This loads
     // the daemon-client modules into memory now; after `npm install -g`
@@ -129,7 +135,39 @@ export const updateCommand = new Command('update')
       }
     };
 
-    if (before && latest && before === latest) {
+    // `latest` below is the `latest` DIST-TAG, not the highest published
+    // version: publish.yml routes a prerelease to its own tag (`rc` for
+    // `3.0.0-rc.1`), so on a canary machine the installed version is ahead
+    // of `latest` and installing `@latest` would be a downgrade. hivedb's
+    // managed block runs `think update` once per agent session, so that
+    // downgrade would undo the canary within minutes (AGT-1324).
+    const beforeParsed = parseVersion(before);
+    const latestParsed = parseVersion(latest);
+
+    // Release-candidate channel (AGT-2841). A prerelease install follows the
+    // dist-tag it was published under (`rc` for `4.0.0-rc.1`) as well as
+    // `latest`, and the target is whichever of the two is higher: `rc.2`
+    // when that is the newest, the full release once one outranks the
+    // channel. A release install never looks at a prerelease tag, so it is
+    // never moved onto a release candidate. A channel lookup that fails or
+    // answers something unparsable is ignored and `latest` alone decides,
+    // which is the behaviour before this channel existed.
+    const channelTag = beforeParsed ? prereleaseTag(beforeParsed) : null;
+    const channelVersion = channelTag ? getPublishedVersion(channelTag) : null;
+    const channelParsed = parseVersion(channelVersion);
+    const followChannel =
+      channelParsed !== null &&
+      channelParsed.prerelease.length > 0 &&
+      (latestParsed === null || comparePrecedence(channelParsed, latestParsed) > 0);
+    // What this run compares against and installs: the channel's exact
+    // version when it wins (pinned, so npm cannot resolve a stale cached
+    // tag), otherwise the `latest` tag exactly as before.
+    const target = followChannel ? channelVersion : latest;
+    const targetParsed = followChannel ? channelParsed : latestParsed;
+    const targetSpec = followChannel ? `@openthink/think@${channelVersion}` : '@openthink/think@latest';
+    const targetLabel = followChannel ? `the ${channelTag} channel` : 'latest';
+
+    if (before && target && before === target) {
       console.log(chalk.dim(`Already up to date (@openthink/think@${before}).`));
       // A previous update (or a direct `npm install -g`) may have left the
       // daemon behind even though the package itself is current — heal that
@@ -138,15 +176,6 @@ export const updateCommand = new Command('update')
       refreshBlocks();
       return;
     }
-
-    // `latest` above is the `latest` DIST-TAG, not the highest published
-    // version: publish.yml routes a prerelease to its own tag (`rc` for
-    // `3.0.0-rc.1`), so on a canary machine the installed version is ahead
-    // of `latest` and installing `@latest` would be a downgrade. hivedb's
-    // managed block runs `think update` once per agent session, so that
-    // downgrade would undo the canary within minutes (AGT-1324).
-    const beforeParsed = parseVersion(before);
-    const latestParsed = parseVersion(latest);
 
     // Unparsable registry answer: `npm view` succeeded but returned
     // something that is not a version, so there is no version to compare
@@ -157,7 +186,7 @@ export const updateCommand = new Command('update')
     // through JSON.stringify: this is the one version string that reached
     // us without passing the parser, so quote-and-escape it rather than let
     // registry bytes emit raw control/ANSI sequences into the warning.
-    if (latest !== null && latestParsed === null) {
+    if (!followChannel && latest !== null && latestParsed === null) {
       console.error(
         chalk.yellow('⚠') +
           ` The registry reported an unrecognizable latest version (${JSON.stringify(latest)}) — not installing anything.`,
@@ -174,19 +203,18 @@ export const updateCommand = new Command('update')
     // already-up-to-date path — nothing was installed, but the daemon or a
     // managed block can still be stale.
     const keepInstalled = (): void => {
-      const tag = beforeParsed ? prereleaseTag(beforeParsed) : null;
-      console.log(chalk.dim(`  Reinstall with \`npm install -g @openthink/think@${tag ?? before}\` to refresh.`));
+      console.log(chalk.dim(`  Reinstall with \`npm install -g @openthink/think@${channelTag ?? before}\` to refresh.`));
       syncDaemon(before);
       refreshBlocks();
     };
 
-    // Installed version is genuinely newer than `latest` (a prerelease
-    // canary, or a local build) — keep it. An unparsable INSTALLED version
+    // Installed version is genuinely newer than the target (a prerelease
+    // canary ahead of `latest` and of its channel, or a local build) — keep it. An unparsable INSTALLED version
     // deliberately does not land here: an unknown install is the one case
     // where `@latest` is the best answer available, which is also today's
     // behaviour.
-    if (beforeParsed && latestParsed && comparePrecedence(beforeParsed, latestParsed) > 0) {
-      console.log(chalk.dim(`Installed @openthink/think@${before} is ahead of latest (${latest}) — keeping it.`));
+    if (beforeParsed && targetParsed && comparePrecedence(beforeParsed, targetParsed) > 0) {
+      console.log(chalk.dim(`Installed @openthink/think@${before} is ahead of ${targetLabel} (${target}) — keeping it.`));
       keepInstalled();
       return;
     }
@@ -199,7 +227,7 @@ export const updateCommand = new Command('update')
     // the only safe answer is to leave the prerelease alone. A release
     // install with an unknown `latest` still falls through to the install
     // below: that is the unchanged offline behaviour.
-    if (latest === null && beforeParsed && beforeParsed.prerelease.length > 0) {
+    if (target === null && beforeParsed && beforeParsed.prerelease.length > 0) {
       console.error(
         chalk.yellow('⚠') +
           ` Could not check the registry, so keeping the prerelease install @openthink/think@${before} rather than risk a downgrade.`,
@@ -212,13 +240,13 @@ export const updateCommand = new Command('update')
     // instead of trusting a potentially stale local cache. Without it, npm can
     // silently no-op on `@latest` when its cached latest tag is behind.
     try {
-      execFileSync('npm', ['install', '-g', '--prefer-online', '@openthink/think@latest'], {
+      execFileSync('npm', ['install', '-g', '--prefer-online', targetSpec], {
         encoding: 'utf-8',
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      console.error(chalk.red('Update failed. Try manually: npm install -g @openthink/think@latest'));
+      console.error(chalk.red(`Update failed. Try manually: npm install -g ${targetSpec}`));
       if (message.includes('EACCES')) {
         console.error(chalk.dim('  You may need to run with sudo or fix npm permissions.'));
       }
@@ -228,15 +256,15 @@ export const updateCommand = new Command('update')
     // Verify the install actually landed. npm can exit 0 while doing nothing
     // if its cache thinks the current install satisfies `@latest`.
     const after = getInstalledVersion();
-    if (after && latest && after === latest) {
+    if (after && target && after === target) {
       console.log(chalk.green('✓') + ` Updated to @openthink/think@${after}`);
       syncDaemon(after);
     } else if (after && before && after !== before) {
-      console.log(chalk.green('✓') + ` Updated to @openthink/think@${after}${latest ? chalk.dim(` (registry says latest is ${latest})`) : ''}`);
+      console.log(chalk.green('✓') + ` Updated to @openthink/think@${after}${target ? chalk.dim(` (registry says ${targetLabel} is ${target})`) : ''}`);
       syncDaemon(after);
-    } else if (after && latest && after !== latest) {
-      console.error(chalk.yellow('⚠') + ` npm reported success but installed version is ${after}, expected ${latest}.`);
-      console.error(chalk.dim('  Try: npm cache clean --force && npm install -g @openthink/think@latest'));
+    } else if (after && target && after !== target) {
+      console.error(chalk.yellow('⚠') + ` npm reported success but installed version is ${after}, expected ${target}.`);
+      console.error(chalk.dim(`  Try: npm cache clean --force && npm install -g ${targetSpec}`));
     } else if (after) {
       console.log(chalk.dim(`Installed version: @openthink/think@${after} (could not verify against registry).`));
     } else {
