@@ -258,11 +258,11 @@ shutdown                             → graceful stop
 
 Two surfaces, both talk to the same daemon:
 
-1. **Claude Code `UserPromptSubmit` hook** — fires on every prompt; reads cwd, maps to cortex(es), calls `think recall --scope accessible <prompt>`, injects via `hookSpecificOutput`. Provides session-start orientation and per-prompt grounding.
+1. **Claude Code `UserPromptSubmit` hook** — fires on every prompt and runs `think about` with the searches the agent has run in the session. It asks the daemon for the session's searches (the exact search text of each `think recall`, held in the daemon's memory), asks for the memories tagged under similar searches, and injects up to five of them via `hookSpecificOutput`, without ids, so an injected memory cannot be tagged. It does not search: it never calls recall, the user's message is not used as a search text, and it writes no tag. With no searches in the session, which is every session's first message, it injects nothing. So the hook does not stand in for recall, and the managed block says so: in hook mode its recall paragraph (`lib/recall-mode.ts`) tells agents to run `think recall` at the start of a session and before anything significant, and that the hook only adds memories tagged under searches already run.
 
 2. **MCP server** — exposes `think_recall`, `think_sync`, `think_expand`, `think_tag` and `think_about` as tools (`think_tag` and `think_about` behave as `think tag` and `think about`). Agent calls reflexively mid-turn because tool latency is <100ms. Best for topic shifts within a session.
 
-Both surfaces talk to the same daemon. The hook handles guaranteed orientation; the MCP server handles agent-initiated continuous recall.
+Both surfaces talk to the same daemon. The hook adds memories tagged under searches already run and does not replace recall; the MCP server handles agent-initiated recall.
 
 Neither is required. A machine can run one, or none and have agents run `think recall "<topic>"` in a shell. The managed block's opening paragraph tells agents which of these applies: it follows what is registered, or the `recall.mode` set with `think init --recall hook|mcp|cli`. `think doctor` asks only for the integrations the mode needs.
 

@@ -10,6 +10,12 @@
  *
  *   2026-11-30  [memory]  <recall-result cortex="…" kind="memory" provenance="self" trust="trusted">…</recall-result>
  *
+ * When several search texts were asked about at once (the hook asks about
+ * every search the session has run), the first line names the first three
+ * and counts the rest:
+ *
+ *   memories tagged under searches like "<a>", "<b>", "<c>" and 4 more:
+ *
  * The first line is think's own text. Each memory's text sits inside the
  * same `<recall-result>` wrapper `think recall` uses to mark memory text as
  * untrusted, without the `id` attribute. Memories keep the order they were
@@ -28,11 +34,27 @@ function label(text: string): string {
   return stripControls(text.replace(/\s+/g, ' ')).replace(/[[\]]/g, '');
 }
 
+/** Most search texts named on the first line; the rest are counted. */
+export const ABOUT_HEADING_MAX_SEARCHES = 3;
+
+/** Most characters of one search text shown on the first line. */
+export const ABOUT_HEADING_SEARCH_MAX_CHARS = 120;
+
+function headingSearches(query: string | readonly string[]): string {
+  const all = typeof query === 'string' ? [query] : query;
+  const named = all
+    .slice(0, ABOUT_HEADING_MAX_SEARCHES)
+    .map((q) => quoteSearchText(truncateUnicode(q, ABOUT_HEADING_SEARCH_MAX_CHARS)));
+  const rest = all.length - named.length;
+  return rest > 0 ? `${named.join(', ')} and ${rest} more` : named.join(', ');
+}
+
 /**
- * Render the memories `think about` found. Returns the empty string when
- * there are none: with nothing to return, nothing is printed.
+ * Render the memories `think about` found for one search text, or for
+ * several asked about together. Returns the empty string when there are
+ * none: with nothing to return, nothing is printed.
  */
-export function formatAboutResponse(query: string, memories: readonly AboutMemory[]): string {
+export function formatAboutResponse(query: string | readonly string[], memories: readonly AboutMemory[]): string {
   if (memories.length === 0) return '';
 
   const multiCortex = new Set(memories.map((m) => m.cortex)).size > 1;
@@ -49,5 +71,5 @@ export function formatAboutResponse(query: string, memories: readonly AboutMemor
     return [day, ...tags, wrapped].filter((part) => part.length > 0).join('  ');
   });
 
-  return [`memories tagged under searches like ${quoteSearchText(query)}:`, '', ...lines].join('\n');
+  return [`memories tagged under searches like ${headingSearches(query)}:`, '', ...lines].join('\n');
 }

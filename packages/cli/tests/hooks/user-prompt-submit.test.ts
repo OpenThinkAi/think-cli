@@ -1,18 +1,28 @@
 /**
- * Tests for the Claude Code UserPromptSubmit hook (AGT-312).
+ * Tests for the Claude Code UserPromptSubmit hook (AGT-312; rewritten for
+ * think 4.0 in AGT-2847).
+ *
+ * AGT-2847:
+ * AC1 on each user message the hook asks the daemon for the session's
+ *     searches and injects what `think about` returns for them, up to five
+ *     memories, without ids
+ * AC2 it never calls recall and never writes a tag
+ * AC3 with no searches in the session it injects nothing
+ * AC4 the user's message is not used as a search
  *
  * Strategy:
- *   - Unit tests for `buildAdditionalContext` (imported directly).
- *   - Integration tests that exercise the full stdin→main()→stdout path via
- *     `runHook()`. This helper creates in-memory Readable/Writable streams,
- *     calls the exported `main(stdin, stdout)`, and returns the captured
- *     stdout as a parsed JSON object. No process.stdin/stdout override needed
- *     because `main` accepts injectable I/O for testability.
- *
- * `connectDaemon` is mocked so no real daemon is required.
+ *   - `connectDaemon` is mocked so no real daemon is required. `runHook()`
+ *     drives the full stdin→main()→stdout path through in-memory streams.
+ *   - The first block scripts the daemon's answers. The second routes the
+ *     hook's calls to the daemon's real `session_searches` and `about`
+ *     handlers over a throwaway index, so the hook is tested against what
+ *     the daemon really returns.
  */
 import { Readable, Writable } from 'node:stream';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Mock daemon-client before any import of the hook module
@@ -48,30 +58,91 @@ vi.mock('../../src/lib/daemon-client.js', () => {
 
 import {
   main,
-  buildAdditionalContext,
+  searchTextsToAskAbout,
   writeWithContext,
   writeEmpty,
-  RECALL_LIMIT,
-  RECALL_TIMEOUT_MS,
-  MIN_PROMPT_LENGTH,
+  HOOK_ABOUT_LIMIT,
+  HOOK_MAX_SEARCHES,
+  HOOK_TIMEOUT_MS,
 } from '../../src/hooks/user-prompt-submit.js';
-import type { RecallEntry } from '../../src/daemon/recall.js';
+import { handleAbout, resetAboutQueryVectorsForTest, type AboutMemory } from '../../src/daemon/about-handler.js';
+import {
+  handleSessionSearches,
+  recordSessionSearch,
+  resetSessionSearchesForTest,
+} from '../../src/daemon/session-searches.js';
+import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
+import { insertMemory } from '../../src/db/memory-queries.js';
+import { insertTag } from '../../src/db/tag-queries.js';
+import { saveConfig, type Config } from '../../src/lib/config.js';
+import { recallParagraph } from '../../src/lib/recall-mode.js';
+import * as embedModule from '../../src/lib/embed.js';
+import * as gitModule from '../../src/lib/git.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Build a minimal RecallEntry for tests. */
-function makeEntry(content: string, cortex: string, ts = '2026-11-19T12:00:00.000Z'): RecallEntry {
+const ID_1 = '019a0000-0000-7000-8000-000000000001';
+const ID_2 = '019a0000-0000-7000-8000-000000000002';
+
+/** A memory as the daemon's `about` method returns it. */
+function aboutMemory(content: string, opts: Partial<AboutMemory> = {}): AboutMemory {
   return {
-    id: 'test-id',
-    ts,
-    kind: null,
+    id: ID_1,
+    cortex: 'personal',
+    ts: '2026-11-19T12:00:00.000Z',
+    kind: 'memory',
     content,
-    topics: [],
+    provenance: 'self',
+    trustTier: 'trusted',
+    searches: 1,
     similarity: 0.9,
-    score: 0.9,
-    cortex,
+    ...opts,
+  };
+}
+
+/** A `session_searches` result holding these search texts, oldest first. */
+function searches(...texts: string[]): unknown {
+  return {
+    session_id: 's',
+    searches: texts.map((query) => ({ query, ids: [ID_1], at: '2026-12-01T00:00:00.000Z' })),
+  };
+}
+
+/** An `about` result holding these memories. */
+function about(...memories: AboutMemory[]): unknown {
+  return { query: 'a search', memories };
+}
+
+/** Script the daemon: one answer (or thrown error) per method. */
+function daemonAnswers(answers: Record<string, unknown>): void {
+  mockCall.mockImplementation(async (method: string) => {
+    if (!(method in answers)) throw new Error(`daemon error [method_not_found]: ${method}`);
+    const answer = answers[method];
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+}
+
+/** The daemon methods the hook called, in order. */
+function methodsCalled(): string[] {
+  return mockCall.mock.calls.map((c) => c[0] as string);
+}
+
+function contextOf(parsed: unknown): string {
+  return (parsed as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+}
+
+/** The payload shape Claude Code documents for UserPromptSubmit. */
+function payload(prompt: string, sessionId = 'sess-abc'): Record<string, unknown> {
+  return {
+    hook_event_name: 'UserPromptSubmit',
+    prompt,
+    session_id: sessionId,
+    transcript_path: `/home/user/.claude/projects/x/${sessionId}.jsonl`,
+    cwd: '/home/user',
   };
 }
 
@@ -123,67 +194,6 @@ async function runHookRaw(rawStdin: string): Promise<unknown> {
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests: buildAdditionalContext
-// ---------------------------------------------------------------------------
-
-describe('buildAdditionalContext', () => {
-  it('returns empty string for empty entries', () => {
-    expect(buildAdditionalContext([])).toBe('');
-  });
-
-  it('formats a single entry with plural-aware label', () => {
-    const entries = [makeEntry('apple orchards in the mountains', 'personal')];
-    expect(buildAdditionalContext(entries)).toBe(
-      'Relevant context from think (1 entry):\n- 2026-11-19 [personal] apple orchards in the mountains',
-    );
-  });
-
-  it('formats multiple entries with cortex tags and plural label', () => {
-    const entries = [
-      makeEntry('apple orchards in the mountains', 'personal'),
-      makeEntry('blue ocean waves at sunset', 'work'),
-      makeEntry('cherry blossoms in spring', 'personal'),
-    ];
-    const ctx = buildAdditionalContext(entries);
-    expect(ctx).toMatch(/^Relevant context from think \(3 entries\):/);
-    expect(ctx).toContain('- 2026-11-19 [personal] apple orchards in the mountains');
-    expect(ctx).toContain('- 2026-11-19 [work] blue ocean waves at sunset');
-    expect(ctx).toContain('- 2026-11-19 [personal] cherry blossoms in spring');
-  });
-
-  it('omits cortex tag when cortex is empty string', () => {
-    const ctx = buildAdditionalContext([makeEntry('some content', '')]);
-    expect(ctx).toContain('- 2026-11-19 some content');
-    expect(ctx).not.toContain('[');
-  });
-
-  it('puts each entry\'s own date on its line', () => {
-    const ctx = buildAdditionalContext([
-      makeEntry('the old decision', 'work', '2026-03-02T08:15:00.000Z'),
-      makeEntry('the newer decision', 'work', '2026-11-28T23:59:59.000Z'),
-    ]);
-    expect(ctx).toContain('- 2026-03-02 [work] the old decision');
-    expect(ctx).toContain('- 2026-11-28 [work] the newer decision');
-  });
-
-  it('omits the date when the entry has no parseable timestamp', () => {
-    const ctx = buildAdditionalContext([makeEntry('undated content', 'work', '')]);
-    expect(ctx).toContain('- [work] undated content');
-  });
-
-  it('handles RECALL_LIMIT entries (5)', () => {
-    const entries = Array.from({ length: RECALL_LIMIT }, (_, i) =>
-      makeEntry(`entry ${i + 1} content`, 'personal'),
-    );
-    const ctx = buildAdditionalContext(entries);
-    expect(ctx).toMatch(/^Relevant context from think \(5 entries\):/);
-    for (let i = 1; i <= RECALL_LIMIT; i++) {
-      expect(ctx).toContain(`entry ${i} content`);
-    }
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Unit tests: writeWithContext / writeEmpty output shape
 // ---------------------------------------------------------------------------
 
@@ -224,7 +234,39 @@ describe('writeEmpty', () => {
 
 
 // ---------------------------------------------------------------------------
-// Integration tests: full stdin → main() → stdout path
+// Unit tests: searchTextsToAskAbout
+// ---------------------------------------------------------------------------
+
+describe('searchTextsToAskAbout', () => {
+  it('returns the search texts most recent first', () => {
+    expect(searchTextsToAskAbout(searches('first', 'second', 'third'))).toEqual(['third', 'second', 'first']);
+  });
+
+  it('lists a search text run several times once, at its most recent place', () => {
+    expect(searchTextsToAskAbout(searches('a', 'b', 'a'))).toEqual(['a', 'b']);
+  });
+
+  it('leaves out a blank search text', () => {
+    expect(searchTextsToAskAbout(searches('', 'real', '   '))).toEqual(['real']);
+  });
+
+  it(`keeps the ${HOOK_MAX_SEARCHES} most recent distinct search texts`, () => {
+    const texts = Array.from({ length: HOOK_MAX_SEARCHES + 5 }, (_, i) => `search ${i}`);
+    const kept = searchTextsToAskAbout(searches(...texts));
+    expect(kept).toHaveLength(HOOK_MAX_SEARCHES);
+    expect(kept[0]).toBe(`search ${HOOK_MAX_SEARCHES + 4}`);
+    expect(kept).not.toContain('search 4');
+  });
+
+  it('returns nothing for a result that is not the expected shape', () => {
+    for (const odd of [null, undefined, 'x', 7, [], {}, { searches: 'no' }, { searches: [null, 3, { query: 9 }] }]) {
+      expect(searchTextsToAskAbout(odd)).toEqual([]);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Integration tests: full stdin → main() → stdout path, scripted daemon
 // ---------------------------------------------------------------------------
 
 describe('main() stdin→stdout integration (mocked daemon)', () => {
@@ -234,74 +276,165 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockConnect.mockReset();
   });
 
-  // The payload here is the shape Claude Code documents for UserPromptSubmit
-  // (hook_event_name, prompt, session_id, transcript_path, cwd). Through 3.3.0
-  // these tests fed `user_prompt`, the same wrong name the hook read, so they
-  // passed while the hook returned {} on every real prompt (think-cli#118).
-  it('happy path: emits hookSpecificOutput.additionalContext for a Claude Code payload + recall entries', async () => {
-    const entries: RecallEntry[] = [
-      makeEntry('apple orchards in the mountains', 'personal'),
-      makeEntry('blue ocean waves at sunset', 'work'),
-    ];
-    mockCall.mockResolvedValue(entries);
-    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+  it("asks for the session's searches, then asks about them, and injects the memories (AC1)", async () => {
+    daemonAnswers({
+      session_searches: searches('auth token rotation', 'folio sync'),
+      about: about(
+        aboutMemory('rotate tokens every 30 days'),
+        aboutMemory('folio syncs over wifi', { id: ID_2, ts: '2026-11-20T08:00:00.000Z' }),
+      ),
+    });
 
-    const parsed = await runHook({
-      hook_event_name: 'UserPromptSubmit',
-      prompt: 'what project should I work on today?',
-      session_id: 'sess-abc',
-      transcript_path: '/home/user/.claude/projects/x/sess-abc.jsonl',
-      cwd: '/home/user',
-    }) as Record<string, unknown>;
+    const parsed = await runHook(payload('what project should I work on today?')) as {
+      hookSpecificOutput: { hookEventName: string };
+    };
 
-    const hookOutput = (parsed as { hookSpecificOutput: { hookEventName: string; additionalContext: string } }).hookSpecificOutput;
-    expect(hookOutput.hookEventName).toBe('UserPromptSubmit');
-    expect(hookOutput.additionalContext).toMatch(
-      /^Relevant context from think \(2 entries\):/,
+    expect(mockCall).toHaveBeenNthCalledWith(1, 'session_searches', { session_id: 'sess-abc' }, HOOK_TIMEOUT_MS);
+    expect(mockCall).toHaveBeenNthCalledWith(
+      2,
+      'about',
+      { queries: ['folio sync', 'auth token rotation'], limit: HOOK_ABOUT_LIMIT },
+      expect.any(Number),
     );
-    expect(hookOutput.additionalContext).toContain(
-      '- 2026-11-19 [personal] apple orchards in the mountains',
+    expect(parsed.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit');
+    expect(contextOf(parsed)).toBe(
+      [
+        'memories tagged under searches like "folio sync", "auth token rotation":',
+        '',
+        '2026-11-19  [memory]  <recall-result cortex="personal" kind="memory" provenance="self" trust="trusted">rotate tokens every 30 days</recall-result>',
+        '2026-11-20  [memory]  <recall-result cortex="personal" kind="memory" provenance="self" trust="trusted">folio syncs over wifi</recall-result>',
+      ].join('\n'),
     );
-    expect(hookOutput.additionalContext).toContain(
-      '- 2026-11-19 [work] blue ocean waves at sunset',
-    );
+    expect(mockClose).toHaveBeenCalled();
   });
 
-  it('emits empty object when daemon returns no entries', async () => {
-    mockCall.mockResolvedValue([]);
-    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+  it('gives the two daemon calls one time budget between them', async () => {
+    daemonAnswers({ session_searches: searches('a search'), about: about() });
+    await runHook(payload('anything worth knowing here?'));
+    const aboutTimeout = mockCall.mock.calls[1][2] as number;
+    expect(aboutTimeout).toBeGreaterThanOrEqual(1);
+    expect(aboutTimeout).toBeLessThanOrEqual(HOOK_TIMEOUT_MS);
+  });
 
-    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'what is the status of the project?', cwd: '/', session_id: 's1' });
+  it('injects no memory ids, full or shortened (AC1)', async () => {
+    daemonAnswers({
+      session_searches: searches('auth token rotation'),
+      about: about(aboutMemory('rotate tokens'), aboutMemory('second', { id: ID_2 })),
+    });
+
+    const ctx = contextOf(await runHook(payload('how do we rotate tokens again?')));
+    expect(ctx).toContain('rotate tokens');
+    expect(ctx).not.toContain(ID_1);
+    expect(ctx).not.toContain(ID_2);
+    expect(ctx).not.toContain(ID_1.slice(0, 8));
+    expect(ctx).not.toMatch(/\bid=/);
+  });
+
+  it(`injects at most ${HOOK_ABOUT_LIMIT} memories even if the daemon returns more (AC1)`, async () => {
+    const memories = Array.from({ length: HOOK_ABOUT_LIMIT + 3 }, (_, i) => aboutMemory(`memory number ${i + 1}`));
+    daemonAnswers({ session_searches: searches('a search'), about: about(...memories) });
+
+    const ctx = contextOf(await runHook(payload('tell me everything you know')));
+    expect(ctx.match(/<recall-result /g)).toHaveLength(HOOK_ABOUT_LIMIT);
+    expect(ctx).toContain(`memory number ${HOOK_ABOUT_LIMIT}`);
+    expect(ctx).not.toContain(`memory number ${HOOK_ABOUT_LIMIT + 1}`);
+  });
+
+  it('never calls recall and never writes a tag (AC2)', async () => {
+    daemonAnswers({
+      session_searches: searches('auth token rotation'),
+      about: about(aboutMemory('rotate tokens')),
+      recall: [],
+      tag: {},
+    });
+
+    await runHook(payload('how do we rotate tokens again?'));
+    expect(methodsCalled()).toEqual(['session_searches', 'about']);
+  });
+
+  it('injects nothing, and asks about nothing, when the session has no searches (AC3)', async () => {
+    daemonAnswers({ session_searches: searches(), about: about(aboutMemory('must not appear')) });
+
+    const parsed = await runHook(payload('this is the first message of a brand new session'));
     expect(parsed).toEqual({});
+    expect(methodsCalled()).toEqual(['session_searches']);
+    expect(mockClose).toHaveBeenCalled();
+  });
+
+  it("does not use the user's message as a search (AC4)", async () => {
+    daemonAnswers({
+      session_searches: searches('auth token rotation'),
+      about: about(aboutMemory('rotate tokens')),
+    });
+
+    const ctx = contextOf(await runHook(payload('please look into the zebra-crossing migration for me')));
+    // Nothing the hook sent to the daemon, and nothing it injected, carries the message.
+    expect(JSON.stringify(mockCall.mock.calls)).not.toContain('zebra-crossing');
+    expect(ctx).not.toContain('zebra-crossing');
+  });
+
+  it('runs on every user message, however short, and whatever the prompt field holds (D-16)', async () => {
+    for (const body of [{ prompt: 'ok' }, { prompt: '' }, {}, { prompt: 42 }, { user_prompt: 'legacy field' }]) {
+      daemonAnswers({
+        session_searches: searches('auth token rotation'),
+        about: about(aboutMemory('rotate tokens')),
+      });
+      const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', session_id: 's5', ...body });
+      expect(contextOf(parsed)).toContain('rotate tokens');
+    }
+  });
+
+  it('emits empty object when no similar search tagged anything', async () => {
+    daemonAnswers({ session_searches: searches('a search'), about: about() });
+    expect(await runHook(payload('what is the status of the project?'))).toEqual({});
+  });
+
+  it('emits empty object without a session id, and does not connect', async () => {
+    for (const body of [{ prompt: 'no session here at all' }, { prompt: 'empty session id', session_id: '' }, { prompt: 'odd', session_id: 7 }]) {
+      expect(await runHook(body)).toEqual({});
+    }
+    expect(mockConnect).not.toHaveBeenCalled();
   });
 
   it('emits empty object when daemon is unavailable (DaemonUnavailableError)', async () => {
     const { DaemonUnavailableError } = await import('../../src/lib/daemon-client.js');
     mockConnect.mockRejectedValue(new DaemonUnavailableError('daemon not running', '/tmp/daemon.log'));
 
-    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'show me all recent memories please', cwd: '/', session_id: 's2' });
-    expect(parsed).toEqual({});
+    expect(await runHook(payload('show me all recent memories please'))).toEqual({});
     expect(mockCall).not.toHaveBeenCalled();
   });
 
   it('never asks connectDaemon to start the daemon (AGT-2842)', async () => {
-    mockCall.mockResolvedValue([]);
-    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+    daemonAnswers({ session_searches: searches() });
 
-    await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'what did we decide about the hook?', cwd: '/', session_id: 's2b' });
+    await runHook(payload('what did we decide about the hook?'));
 
     expect(mockConnect).toHaveBeenCalledTimes(1);
     expect(mockConnect).toHaveBeenCalledWith({ spawn: false });
   });
 
-  it('emits empty object when recall RPC rejects (fail-open)', async () => {
-    mockCall.mockRejectedValue(new Error('timeout'));
-    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+  it('emits empty object when either daemon call rejects (fail-open), and still closes', async () => {
+    daemonAnswers({ session_searches: new Error('timeout') });
+    expect(await runHook(payload('what was decided in the last meeting?'))).toEqual({});
+    expect(mockClose).toHaveBeenCalledTimes(1);
 
-    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'what was decided in the last meeting?', cwd: '/', session_id: 's3' });
-    expect(parsed).toEqual({});
-    // close must still be called even on RPC error
-    expect(mockClose).toHaveBeenCalled();
+    daemonAnswers({ session_searches: searches('a search'), about: new Error('timeout') });
+    expect(await runHook(payload('what was decided in the last meeting?'))).toEqual({});
+    expect(mockClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('emits empty object against a daemon too old to know the methods', async () => {
+    daemonAnswers({});
+    expect(await runHook(payload('what was decided in the last meeting?'))).toEqual({});
+  });
+
+  it('emits empty object when the daemon answers with something unexpected', async () => {
+    for (const odd of [null, 'nope', { memories: 'nope' }, { memories: [null] }, { memories: [{ id: ID_1 }] }]) {
+      daemonAnswers({ session_searches: searches('a search'), about: odd });
+      expect(await runHook(payload('what was decided in the last meeting?'))).toEqual({});
+    }
+    daemonAnswers({ session_searches: 'nope', about: about(aboutMemory('must not appear')) });
+    expect(await runHook(payload('what was decided in the last meeting?'))).toEqual({});
   });
 
   it('emits empty object when stdin is malformed JSON', async () => {
@@ -309,67 +442,158 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     expect(parsed).toEqual({});
     expect(mockConnect).not.toHaveBeenCalled();
   });
+});
 
-  it('still reads the legacy user_prompt field when prompt is absent', async () => {
-    mockCall.mockResolvedValue([makeEntry('cherry blossoms in spring', 'personal')]);
+// ---------------------------------------------------------------------------
+// What agents are told about the hook
+// ---------------------------------------------------------------------------
+
+describe('the managed block where the hook is registered', () => {
+  // The hook injects nothing until the agent has run a recall, so the
+  // instructions must not tell agents the hook recalls for them. If the
+  // hook's behaviour changes, this copy changes with it.
+  it.each(['hook', 'both'] as const)('tells agents to run recall, and that the hook does not replace it (%s)', (variant) => {
+    const text = recallParagraph(variant);
+    expect(text).toContain('Run `think recall "<topic>"`');
+    expect(text).toContain('adds memories tagged under searches already run in this session');
+    expect(text).toContain('does not replace recall');
+    expect(text).not.toMatch(/auto-injected|on every turn|don't need to/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The hook against the daemon's real handlers
+// ---------------------------------------------------------------------------
+
+describe('main() against the real session_searches and about handlers (AGT-2847)', () => {
+  const CORTEX = 'hook-about-cortex';
+  const MODEL = embedModule.EMBEDDING_MODEL_NAME;
+  // Each search text embeds to its own axis, so two different ones are unrelated.
+  const VECTORS: Record<string, Float32Array> = {
+    'auth token rotation': new Float32Array([1, 0, 0]),
+    'folio cookbook sync': new Float32Array([0, 1, 0]),
+  };
+  const UNRELATED = new Float32Array([0, 0, 1]);
+
+  let tmpHome: string;
+  let originalHome: string | undefined;
+  let embedSpy: ReturnType<typeof vi.spyOn>;
+  const handlers: Record<string, (params: Record<string, unknown>) => unknown> = {
+    session_searches: handleSessionSearches,
+    about: handleAbout,
+  };
+
+  function memory(id: string, content: string): void {
+    insertMemory(CORTEX, { id, ts: '2026-11-30T00:00:00Z', author: 'test', content });
+  }
+
+  function tagUnder(search: string, memoryId: string): void {
+    insertTag(CORTEX, { query: search, embedding: VECTORS[search], embeddingModel: MODEL, memoryId, source: 'live' });
+  }
+
+  /** Every tag and memory row, to show nothing was written. */
+  function rows(): string {
+    return JSON.stringify([
+      getCortexDb(CORTEX).prepare('SELECT * FROM tags ORDER BY id').all(),
+      getCortexDb(CORTEX).prepare('SELECT id, content, deleted_at FROM memories ORDER BY id').all(),
+    ]);
+  }
+
+  beforeEach(() => {
+    originalHome = process.env.THINK_HOME;
+    tmpHome = mkdtempSync(join(tmpdir(), 'think-hook-about-'));
+    process.env.THINK_HOME = tmpHome;
+    closeAllCortexDbs();
+    resetSessionSearchesForTest();
+    resetAboutQueryVectorsForTest();
+    saveConfig({ cortex: { active: CORTEX } } as Config);
+    getCortexDb(CORTEX);
+    vi.spyOn(gitModule, 'listLocalBranches').mockReturnValue([CORTEX]);
+    embedSpy = vi.spyOn(embedModule, 'default').mockImplementation(async (text: string) => VECTORS[text] ?? UNRELATED);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    mockCall.mockReset();
+    mockClose.mockReset();
+    mockConnect.mockReset();
+    mockCall.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      const handler = handlers[method];
+      if (!handler) throw new Error(`daemon error [method_not_found]: ${method}`);
+      return handler(params);
+    });
     mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
 
-    const parsed = await runHook({ user_prompt: 'anything worth recalling today?', session_id: 's8' }) as {
-      hookSpecificOutput: { additionalContext: string };
-    };
-    expect(parsed.hookSpecificOutput.additionalContext).toContain('cherry blossoms in spring');
+    memory(ID_1, 'rotate tokens every 30 days');
+    memory(ID_2, 'folio syncs over wifi');
+    tagUnder('auth token rotation', ID_1);
+    tagUnder('folio cookbook sync', ID_2);
   });
 
-  it('prefers prompt over user_prompt when both are present', async () => {
-    mockCall.mockResolvedValue([]);
-    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
-
-    await runHook({ prompt: 'the real prompt from Claude Code', user_prompt: 'a stale legacy value', session_id: 's9' });
-    expect(mockCall.mock.calls[0][1]).toMatchObject({ query: 'the real prompt from Claude Code' });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetSessionSearchesForTest();
+    resetAboutQueryVectorsForTest();
+    closeAllCortexDbs();
+    if (originalHome === undefined) delete process.env.THINK_HOME;
+    else process.env.THINK_HOME = originalHome;
+    rmSync(tmpHome, { recursive: true, force: true });
   });
 
-  it('emits empty object when the prompt is missing', async () => {
-    const parsed = await runHook({ cwd: '/', session_id: 's4' });
-    expect(parsed).toEqual({});
-    expect(mockConnect).not.toHaveBeenCalled();
-  });
+  it("stays silent until the agent's first recall, then injects what that search tagged (AC1, AC3, D-42)", async () => {
+    // First message of the session: no search has run.
+    expect(await runHook(payload('auth token rotation', 'sess-1'))).toEqual({});
+    expect(embedSpy).not.toHaveBeenCalled();
 
-  it('emits empty object for short prompts below MIN_PROMPT_LENGTH', async () => {
-    // 'ok' is only 2 chars — below the 10-char threshold
-    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'ok', cwd: '/', session_id: 's5' });
-    expect(parsed).toEqual({});
-    expect(mockConnect).not.toHaveBeenCalled();
-  });
+    // The agent runs a recall; the daemon notes its search text against the session.
+    recordSessionSearch('sess-1', 'auth token rotation', []);
 
-  it('triggers recall for prompts exactly at MIN_PROMPT_LENGTH', async () => {
-    // Exactly 10 chars prompt
-    const prompt = 'a'.repeat(MIN_PROMPT_LENGTH);
-    mockCall.mockResolvedValue([]);
-    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
-
-    const parsed = await runHook({ hook_event_name: 'UserPromptSubmit', prompt: prompt, cwd: '/', session_id: 's6' });
-    expect(parsed).toEqual({});
-    // connectDaemon was called — prompt was long enough to trigger RPC
-    expect(mockConnect).toHaveBeenCalled();
-  });
-
-  it('passes recall params with correct scope and limit to the RPC', async () => {
-    const entries: RecallEntry[] = [makeEntry('cherry blossoms in spring', 'personal')];
-    mockCall.mockResolvedValue(entries);
-    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
-
-    await runHook({ hook_event_name: 'UserPromptSubmit', prompt: 'anything worth recalling today?', cwd: '/', session_id: 's7' });
-
-    expect(mockCall).toHaveBeenCalledWith(
-      'recall',
-      {
-        query: 'anything worth recalling today?',
-        scope: 'accessible',
-        limit: RECALL_LIMIT,
-        source: 'hook',
-        session_id: 's7',
-      },
-      RECALL_TIMEOUT_MS,
+    const ctx = contextOf(await runHook(payload('thanks, carry on', 'sess-1')));
+    expect(ctx).toBe(
+      'memories tagged under searches like "auth token rotation":\n\n' +
+        '2026-11-30  [memory]  <recall-result cortex="hook-about-cortex" kind="memory" provenance="self" trust="trusted">rotate tokens every 30 days</recall-result>',
     );
+    expect(ctx).not.toContain(ID_1.slice(0, 8));
+  });
+
+  it("does not look tags up with the user's message, even one that matches a tag exactly (AC4)", async () => {
+    // The message is word for word a tagged search text, but the session searched for something else.
+    recordSessionSearch('sess-2', 'something nobody tagged', []);
+
+    expect(await runHook(payload('folio cookbook sync', 'sess-2'))).toEqual({});
+    expect(embedSpy.mock.calls.map((c) => c[0])).toEqual(['something nobody tagged']);
+  });
+
+  it("injects the memories tagged under any of the session's searches, and only that session's (AC1)", async () => {
+    recordSessionSearch('sess-3', 'auth token rotation', []);
+    recordSessionSearch('sess-3', 'folio cookbook sync', []);
+    recordSessionSearch('sess-other', 'auth token rotation', []);
+
+    const both = contextOf(await runHook(payload('next step please', 'sess-3')));
+    expect(both).toContain('rotate tokens every 30 days');
+    expect(both).toContain('folio syncs over wifi');
+
+    const other = contextOf(await runHook(payload('next step please', 'sess-other')));
+    expect(other).toContain('rotate tokens every 30 days');
+    expect(other).not.toContain('folio syncs over wifi');
+  });
+
+  it("writes nothing: no tag, no memory, and the hook's lookup is not noted as a search (AC2)", async () => {
+    recordSessionSearch('sess-4', 'auth token rotation', []);
+    const before = rows();
+
+    await runHook(payload('what do we know?', 'sess-4'));
+    await runHook(payload('and what else?', 'sess-4'));
+
+    expect(rows()).toBe(before);
+    expect(handleSessionSearches({ session_id: 'sess-4' }).searches.map((s) => s.query)).toEqual(['auth token rotation']);
+  });
+
+  it('embeds each of the session\'s search texts once across messages', async () => {
+    recordSessionSearch('sess-5', 'auth token rotation', []);
+
+    await runHook(payload('first message', 'sess-5'));
+    await runHook(payload('second message', 'sess-5'));
+    await runHook(payload('third message', 'sess-5'));
+
+    expect(embedSpy).toHaveBeenCalledTimes(1);
   });
 });
