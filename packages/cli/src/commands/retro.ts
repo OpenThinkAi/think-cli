@@ -110,7 +110,7 @@ Find them again with: think recall "<query>" --topic repo:<context>
       // footguns. Print a targeted migration message instead.
       if (content === 'add') {
         console.error(chalk.red('think retro: "add" is no longer a subcommand.'));
-        console.error(chalk.yellow('  v3 usage: think retro "<your observation>"   (context auto-detected)'));
+        console.error(chalk.yellow('  Usage: think retro "<your observation>"   (context auto-detected)'));
         console.error(chalk.yellow('  (drop "add" — the content is now the first positional argument)'));
         process.exitCode = 1;
         return;

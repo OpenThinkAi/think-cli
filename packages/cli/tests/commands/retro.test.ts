@@ -220,6 +220,8 @@ describe('think retro — v3 locality', () => {
     expect(process.exitCode).toBe(1);
     const errOutput = (console.error as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
     expect(errOutput).toContain('"add" is no longer a subcommand');
+    expect(errOutput).toContain('Usage: think retro "<your observation>"');
+    expect(errOutput).not.toMatch(/\bv\d/);
   });
 
   it('content "recall" exits non-zero with migration message', async () => {

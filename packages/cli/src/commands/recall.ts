@@ -156,6 +156,16 @@ function recallIdNeighbours(entries: RecallEntry[]): Map<string, string[]> {
 }
 
 /**
+ * Say that recall fell back to keyword search. With --json the note goes to
+ * stderr, so stdout holds only the JSON object; otherwise it stays with the
+ * text response on stdout.
+ */
+function printFallbackNote(json: boolean): void {
+  if (json) console.error(NOTE_FTS_FALLBACK);
+  else console.log(NOTE_FTS_FALLBACK);
+}
+
+/**
  * AGT-318: Formatted FTS recall — maps searchMemories results to RecallEntry[]
  * and renders via the pure formatter (formatRecallResponse).
  * Called by the recall action when the daemon is unavailable (FTS degraded mode).
@@ -389,6 +399,7 @@ JSON shape (think 4.0, AGT-2840; breaking):
   --json prints one object: {"search": "<search text>", "results": [...]}.
   Each result carries the same fields the bare array carried before 4.0.
   An empty match prints {"search": "...", "results": []}.
+  stdout holds only that object; notes go to stderr.
 
 Response shape (AGT-2839):
   The response starts with the search text ("search: ...") and every entry
@@ -583,7 +594,7 @@ Response shape (AGT-2839):
         // worth knowing because re-running once the model is available may
         // surface different results.
         const daemonUsedFts = entries[0]?.fts_fallback === true;
-        if (daemonUsedFts) console.log(NOTE_FTS_FALLBACK);
+        if (daemonUsedFts) printFallbackNote(opts.json === true);
 
         if (opts.json) {
           // Strip the internal `fts_fallback` signal from machine-readable
@@ -633,7 +644,7 @@ Response shape (AGT-2839):
       }
 
       // Daemon unavailable — fall through to FTS with a note.
-      console.log(NOTE_FTS_FALLBACK);
+      printFallbackNote(opts.json === true);
     }
 
     // ────────────────────────────────────────────────────────────────────

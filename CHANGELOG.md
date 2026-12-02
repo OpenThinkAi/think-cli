@@ -5,6 +5,9 @@
 ### Fixed
 
 - **`think update` checks that the install worked.** After npm finishes, it checks that the package is installed at the expected version and that the `think` command and its entry point exist. If any of that is missing, or npm itself failed, it says what is wrong, prints the command that recovers (`npm install -g @openthink/think@latest`) and exits non-zero. Before, a failed install could exit 0 and print nothing, leaving no `think` installed (#132).
+- **`think config set recall.recencyDecay` works.** `think recall --help` tells you to run it, but `think config` refused the key. It takes a number, 0 or more; 0 turns recency weighting off.
+- **`think recall --json` prints only JSON on stdout.** When recall falls back to keyword search, the note now goes to stderr. Text output is unchanged.
+- **`think retro add` no longer names an old version** in its usage message.
 
 ## [4.0.0-rc.1] — 2026-12-02
 

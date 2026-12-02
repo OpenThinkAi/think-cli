@@ -18,18 +18,24 @@ const CORTEX = 'recall-json-daemon-test';
 const daemonEntries: Record<string, unknown>[] = [];
 // The params of every daemon call, so a test can check what was asked for.
 const daemonCalls: Record<string, unknown>[] = [];
+// When set, connecting to the daemon fails, as when it cannot be started.
+let daemonDown = false;
 
 vi.mock('../../src/lib/daemon-client.js', () => ({
-  connectDaemon: async () => ({
-    call: async (_method: string, params: Record<string, unknown>) => {
-      daemonCalls.push(params);
-      return daemonEntries;
-    },
-    close: () => {},
-  }),
+  connectDaemon: async () => {
+    if (daemonDown) throw new Error('daemon down');
+    return {
+      call: async (_method: string, params: Record<string, unknown>) => {
+        daemonCalls.push(params);
+        return daemonEntries;
+      },
+      close: () => {},
+    };
+  },
 }));
 
 const { recallCommand } = await import('../../src/commands/recall.js');
+const { NOTE_FTS_FALLBACK } = await import('../../src/daemon/recall.js');
 const { getCortexDb, closeAllCortexDbs } = await import('../../src/db/engrams.js');
 
 function makeProgram(): Command {
@@ -81,6 +87,7 @@ describe('think recall --json, daemon path (AGT-2840)', () => {
     getCortexDb(CORTEX);
     daemonEntries.length = 0;
     daemonCalls.length = 0;
+    daemonDown = false;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -134,6 +141,29 @@ describe('think recall --json, daemon path (AGT-2840)', () => {
     expect(parsed.results).toHaveLength(1);
     expect(parsed.results[0]).not.toHaveProperty('fts_fallback');
     expect(parsed.results[0]).toHaveProperty('id', '33333333-aaaa-4bbb-8ccc-000000000003');
+  });
+
+  it.each([
+    ['the daemon fell back', false],
+    ['the daemon is unreachable', true],
+  ])('%s: the note goes to stderr and stdout holds only JSON', async (_name, down) => {
+    daemonDown = down;
+    if (!down) daemonEntries.push(entry('44444444-aaaa-4bbb-8ccc-000000000004', { fts_fallback: true }));
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--json', '--no-context', 'fallback note']);
+
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy.mock.calls.flat()).toEqual([NOTE_FTS_FALLBACK]);
+    expect(JSON.parse(stdoutWriteSpy.mock.calls.flat().join(''))).toHaveProperty('search', 'fallback note');
+  });
+
+  it('without --json the fallback note stays on stdout', async () => {
+    daemonDown = true;
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await makeProgram().parseAsync(['node', 'think', 'recall', '--no-context', 'x']);
+    expect(logSpy.mock.calls.flat()[0]).toBe(NOTE_FTS_FALLBACK);
   });
 
   it('no match: the search text with an empty results list', async () => {
