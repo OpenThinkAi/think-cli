@@ -33,6 +33,8 @@ import { readPackageVersion } from '../lib/version.js';
 import { thinkSyncTool } from './tools/sync.js';
 import { thinkExpandTool } from './tools/expand.js';
 import { thinkRecallTool } from './tools/think-recall.js';
+import { thinkTagTool } from './tools/tag.js';
+import { thinkAboutTool } from './tools/about.js';
 
 // ---------------------------------------------------------------------------
 // Tool registration table
@@ -59,6 +61,8 @@ export const registeredTools: ThinkToolEntry[] = [
   thinkSyncTool,
   thinkExpandTool,
   thinkRecallTool,
+  thinkTagTool,
+  thinkAboutTool,
 ];
 
 // ---------------------------------------------------------------------------

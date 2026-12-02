@@ -260,7 +260,7 @@ Two surfaces, both talk to the same daemon:
 
 1. **Claude Code `UserPromptSubmit` hook** — fires on every prompt; reads cwd, maps to cortex(es), calls `think recall --scope accessible <prompt>`, injects via `hookSpecificOutput`. Provides session-start orientation and per-prompt grounding.
 
-2. **MCP server** — exposes `think_recall`, `think_sync`, `think_expand` as tools. Agent calls reflexively mid-turn because tool latency is <100ms. Best for topic shifts within a session.
+2. **MCP server** — exposes `think_recall`, `think_sync`, `think_expand`, `think_tag` and `think_about` as tools (`think_tag` and `think_about` behave as `think tag` and `think about`). Agent calls reflexively mid-turn because tool latency is <100ms. Best for topic shifts within a session.
 
 Both surfaces talk to the same daemon. The hook handles guaranteed orientation; the MCP server handles agent-initiated continuous recall.
 

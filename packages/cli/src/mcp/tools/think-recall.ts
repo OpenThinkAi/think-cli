@@ -5,7 +5,8 @@
  * relevant entries mid-conversation without leaving the Claude Code context.
  *
  * Input schema: query, scope, limit, kind, cortex (all per AC #2).
- * Output: MCP content block with markdown-formatted results (AC #4 / #5).
+ * Output: the agent-facing `think recall` response — the search text, each
+ * memory's short id, and how to tag with `think_tag` (AGT-2852).
  * Error: isError:true content block when the daemon is unavailable (AC #4).
  */
 
@@ -13,52 +14,78 @@ import type { ThinkToolEntry } from '../server.js';
 import type { DaemonClient } from '../../lib/daemon-client.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { sanitizeForLog } from '../../lib/sanitize.js';
+import { cortexSet, formatRecallResponse } from '../../lib/recall-format.js';
+import { liveMemoryIdNeighbours } from '../../db/memory-queries.js';
+import { indexedAccessibleCortexNames, type RecallEntry } from '../../daemon/recall.js';
 
 // ---------------------------------------------------------------------------
-// Types — mirroring RecallEntry from daemon/recall.ts (no circular import)
+// Response (AGT-2852)
+//
+// The same response `think recall --for-agent` prints, in the tool's form:
+//
+//   search: "<search text>"
+//
+//   ── memories (2) ──
+//   2026-11-30  019a3f2c  [memory]  <recall-result …>…</recall-result>
+//
+//   tag the memories that had real value: call think_tag with search "<search text>" and their ids
+//
+// The search line and each memory's short id are what `think_tag` takes back.
 // ---------------------------------------------------------------------------
 
-interface RecallEntry {
-  id: string;
-  ts: string;
-  kind: string | null;
-  content: string;
-  cortex: string;
+/** A daemon recall entry as it arrives on the wire: optional fields may be absent. */
+type WireRecallEntry = Partial<RecallEntry> & Pick<RecallEntry, 'id' | 'ts' | 'content' | 'cortex'>;
+
+/** Default the fields an older daemon may omit, the way `think recall` does. */
+export function normalizeEntries(entries: WireRecallEntry[]): RecallEntry[] {
+  return entries.map((e) => ({
+    ...e,
+    kind: e.kind ?? null,
+    topics: e.topics ?? [],
+    similarity: e.similarity ?? 0,
+    score: e.score ?? e.similarity ?? 0,
+    compacted_from: e.compacted_from ?? null,
+    supersedes: e.supersedes ?? [],
+    superseded_by: e.superseded_by ?? null,
+    superseded_at: e.superseded_at ?? null,
+    activity_seq: e.activity_seq ?? null,
+    provenance: e.provenance ?? 'unknown',
+    trustTier: e.trustTier ?? 'untrusted',
+  }));
 }
 
-// ---------------------------------------------------------------------------
-// Markdown formatter (pure function — easy to unit-test)
-// ---------------------------------------------------------------------------
-
 /**
- * Format a single recall entry as a markdown list item.
- *
- * Format: `- [cortex/kind] content`
- *
- * When `kind` is absent or null, the tag is `[cortex]` (no kind segment).
- * Content is trimmed; multi-line content is collapsed to its first line for
- * readability in the agent context window.
- *
- * @example
- *   formatEntry({ cortex: "fx-tracker", kind: "memory", content: "Auth uses Ed25519" })
- *   // => "- [fx-tracker/memory] Auth uses Ed25519"
+ * The live memory ids next to each result id across the cortexes `think_tag`
+ * resolves against, so every short id printed is one `think_tag` accepts
+ * (AGT-2870). A read of the memory index only. If the index cannot be read,
+ * ids are kept unique within the results instead of failing the recall.
  */
-export function formatEntry(entry: RecallEntry): string {
-  const tag = entry.kind ? `${entry.cortex}/${entry.kind}` : entry.cortex;
-  // Use only the first line so the agent sees a compact list.
-  const lines = entry.content.trim().split('\n');
-  const firstLine = lines[0] ?? '';
-  const truncated = lines.length > 1;
-  return `- [${tag}] ${firstLine}${truncated ? ' …' : ''}`;
+function idNeighbours(entries: RecallEntry[]): Map<string, string[]> | undefined {
+  if (entries.length === 0) return undefined;
+  try {
+    return liveMemoryIdNeighbours(indexedAccessibleCortexNames('think_recall'), entries.map((e) => e.id));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Format an array of recall entries as a markdown bulleted list.
- * Returns a human-readable "no results" line when the array is empty.
+ * Render a recall response for the tool: the search line, each memory with
+ * its short id inside the `<recall-result>` wrapper, and the tag line.
  */
-export function formatEntries(entries: RecallEntry[]): string {
-  if (entries.length === 0) return '_No matching entries found._';
-  return entries.map(formatEntry).join('\n');
+export function formatToolResponse(
+  query: string,
+  entries: RecallEntry[],
+  opts: { liveNeighbours?: ReadonlyMap<string, readonly string[]>; cortex?: string } = {},
+): string {
+  const cortexes = cortexSet(entries);
+  // An empty response names the cortex searched, or says what was searched.
+  if (cortexes.size === 0) cortexes.add(opts.cortex ?? 'the searched cortexes');
+  return formatRecallResponse(query, entries, cortexes, {
+    forAgent: true,
+    liveNeighbours: opts.liveNeighbours,
+    via: 'mcp',
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -93,9 +120,9 @@ async function handler(
     `[think mcp] recall query="${sanitizeForLog(query)}"\n`,
   );
 
-  let entries: RecallEntry[];
+  let entries: WireRecallEntry[];
   try {
-    entries = (await client.call('recall', rpcParams)) as RecallEntry[];
+    entries = (await client.call('recall', rpcParams)) as WireRecallEntry[];
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {
@@ -104,8 +131,15 @@ async function handler(
     };
   }
 
+  const recallEntries = normalizeEntries(entries);
   return {
-    content: [{ type: 'text', text: formatEntries(entries) }],
+    content: [{
+      type: 'text',
+      text: formatToolResponse(query, recallEntries, {
+        liveNeighbours: idNeighbours(recallEntries),
+        cortex: typeof params['cortex'] === 'string' ? params['cortex'] : undefined,
+      }),
+    }],
   };
 }
 
@@ -116,9 +150,9 @@ async function handler(
 export const thinkRecallTool: ThinkToolEntry = {
   tool: {
     name: 'think_recall',
-    // AC #3 — verbatim description
+    // AC #3 description, plus (AGT-2852) how the response feeds think_tag
     description:
-      "Recall entries (memories, retros, events) from the user's think knowledge base, ranked by semantic similarity and recency. Use this when you need to know what's been decided, learned, or done about something the user is currently working on.",
+      "Recall entries (memories, retros, events) from the user's think knowledge base, ranked by semantic similarity and recency. Use this when you need to know what's been decided, learned, or done about something the user is currently working on. The response starts with the search text and gives each memory's id; pass both to think_tag for the few memories that had real value.",
     inputSchema: {
       type: 'object',
       properties: {

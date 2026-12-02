@@ -441,9 +441,22 @@ export function quoteSearchText(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * How a recall response is read back: `cli` for `think recall` (search text
+ * quoted for a shell, tag line naming `think tag`), `mcp` for the
+ * `think_recall` tool (search text as a JSON string, tag line naming the
+ * `think_tag` tool, whose arguments are JSON).
+ */
+export type RecallResponseVia = 'cli' | 'mcp';
+
+/** The search text quoted the way the reader passes it back. */
+function quoteFor(query: string, via: RecallResponseVia): string {
+  return via === 'mcp' ? JSON.stringify(query) : quoteSearchText(query);
+}
+
 /** First line of every recall response: the search text it answers. */
-function formatSearchLine(query: string): string {
-  return `search: ${quoteSearchText(query)}`;
+function formatSearchLine(query: string, via: RecallResponseVia): string {
+  return `search: ${quoteFor(query, via)}`;
 }
 
 /**
@@ -452,7 +465,10 @@ function formatSearchLine(query: string): string {
  * choose — only the memories that had real value get tagged, not every one
  * recall returned.
  */
-function formatTagLine(query: string): string {
+function formatTagLine(query: string, via: RecallResponseVia): string {
+  if (via === 'mcp') {
+    return `tag the memories that had real value: call think_tag with search ${quoteFor(query, via)} and their ids`;
+  }
   return `tag the memories that had real value: think tag ${quoteSearchText(query)} <id>...`;
 }
 
@@ -470,17 +486,25 @@ function formatTagLine(query: string): string {
  * appears only in the agent-facing form and only when there are results.
  * `opts.liveNeighbours` (AGT-2870) makes every short id unique across the
  * cortexes `think tag` resolves against; see `recallIdNeighbours`.
+ * `opts.via` (AGT-2852) picks the `think_recall` tool's form of the two lines;
+ * the default is the shell form.
  */
 export function formatRecallResponse(
   query: string,
   entries: RecallEntry[],
   cortexes: ReadonlySet<string>,
-  opts: { full?: boolean; forAgent?: boolean; liveNeighbours?: ReadonlyMap<string, readonly string[]> } = {},
+  opts: {
+    full?: boolean;
+    forAgent?: boolean;
+    liveNeighbours?: ReadonlyMap<string, readonly string[]>;
+    via?: RecallResponseVia;
+  } = {},
 ): string {
+  const via = opts.via ?? 'cli';
   const formatted = formatRecallOutput(entries, cortexes, { full: opts.full, showIds: true, liveNeighbours: opts.liveNeighbours });
   const body = opts.forAgent ? wrapForAgent(formatted, entries, opts.liveNeighbours) : formatted;
-  const parts = [formatSearchLine(query), body];
-  if (opts.forAgent && entries.length > 0) parts.push(formatTagLine(query));
+  const parts = [formatSearchLine(query, via), body];
+  if (opts.forAgent && entries.length > 0) parts.push(formatTagLine(query, via));
   return parts.join('\n\n');
 }
 
