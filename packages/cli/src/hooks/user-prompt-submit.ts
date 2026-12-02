@@ -18,10 +18,19 @@
  *   - search. It does not call recall, and the user's message is not a search
  *     text (D-16, D-17). Only the message's length is used, to decide whether
  *     it is substantial enough for the no-recall line (D-21);
- *   - write. It writes no tag and nothing else (D-16);
+ *   - write. It writes no tag and nothing to disk (D-16); the one thing it
+ *     notes is which memories it injected, in the daemon's memory (D-18);
  *   - show a memory id. The injected text carries none, so an injected memory
  *     cannot be passed to `think tag`; tags come only from a recall an agent
  *     ran (D-20).
+ *
+ * Never twice (AGT-2848, D-18): the hook does not inject a memory the session
+ * has already seen, whether one of its recalls returned it or the hook
+ * injected it earlier. The `about` call carries the session id, so the daemon
+ * leaves those out, and after a memory is injected the hook notes it with the
+ * daemon's `session_seen` method. The seen-list lives in the daemon's memory
+ * beside the session's searches (D-19). When nothing new is found the hook
+ * prints the empty result.
  *
  * With no searches in the session there is nothing to look up. That is every
  * session's first message, until the agent's first recall (D-42), and every
@@ -112,6 +121,14 @@ export const NOTICE_MIN_PROMPT_LENGTH = 20;
 /** The one line injected when no recall has run in the session (D-21). */
 export const NO_RECALL_LINE =
   'think: no `think recall` has run in this session yet. Run one about this work before anything significant.';
+
+/**
+ * Least time given to noting the injected memories (`session_seen`) when the
+ * two lookups used up the budget. The call is an in-memory write in the
+ * daemon, so this is ample, and it keeps a slow lookup from leaving the
+ * memories unnoted and so injected again on the next message.
+ */
+export const HOOK_SEEN_MIN_TIMEOUT_MS = 50;
 
 // ---------------------------------------------------------------------------
 // Stdin reader
@@ -220,10 +237,9 @@ export async function main(
 
   // ── 3. The session's searches, then what `think about` returns for them ──
   const deadline = Date.now() + HOOK_TIMEOUT_MS;
-  let about: AboutResult;
-  let searchTexts: string[];
+  let additionalContext = '';
   try {
-    searchTexts = searchTextsToAskAbout(
+    const searchTexts = searchTextsToAskAbout(
       await client.call('session_searches', { session_id: sessionId }, HOOK_TIMEOUT_MS),
     );
     if (searchTexts.length === 0) {
@@ -243,11 +259,34 @@ export async function main(
       writeEmpty(stdout);
       return;
     }
-    about = (await client.call(
+    // `session_id` leaves out what the session has already seen (D-18).
+    const about = (await client.call(
       'about',
-      { queries: searchTexts, limit: HOOK_ABOUT_LIMIT },
+      { queries: searchTexts, limit: HOOK_ABOUT_LIMIT, session_id: sessionId },
       Math.max(1, deadline - Date.now()),
     )) as AboutResult;
+
+    // The same text `think about` prints (D-15), which carries no ids (D-20).
+    let memories: AboutResult['memories'] = [];
+    try {
+      memories = Array.isArray(about?.memories) ? about.memories.slice(0, HOOK_ABOUT_LIMIT) : [];
+      additionalContext = formatAboutResponse(searchTexts, memories);
+    } catch {
+      // A result that is not the expected shape — fail open.
+      additionalContext = '';
+    }
+
+    // Note what is about to be injected, so it is not injected again (D-18).
+    // Failing to note it does not withhold it: at worst it repeats once.
+    if (additionalContext.length > 0) {
+      try {
+        await client.call(
+          'session_seen',
+          { session_id: sessionId, ids: memories.map((m) => m.id) },
+          Math.max(HOOK_SEEN_MIN_TIMEOUT_MS, deadline - Date.now()),
+        );
+      } catch { /* inject anyway */ }
+    }
   } catch {
     // A call failed (timeout, daemon error, older daemon) — fail open.
     writeEmpty(stdout);
@@ -256,15 +295,8 @@ export async function main(
     try { client.close(); } catch { /* best-effort */ }
   }
 
-  // ── 4. Build + emit output ────────────────────────────────────────────────
-  // The same text `think about` prints (D-15), which carries no ids (D-20).
-  let additionalContext = '';
-  try {
-    const memories = Array.isArray(about?.memories) ? about.memories.slice(0, HOOK_ABOUT_LIMIT) : [];
-    additionalContext = formatAboutResponse(searchTexts, memories);
-  } catch {
-    // A result that is not the expected shape — fail open.
-  }
+  // ── 4. Emit output ────────────────────────────────────────────────────────
+  // Nothing new to inject prints the empty result (D-18).
   if (additionalContext.length === 0) {
     writeEmpty(stdout);
     return;

@@ -46,6 +46,11 @@
  *                      config.about.limit, else 5
  *   threshold  number  (optional) closeness threshold in [−1, 1]; default
  *                      config.about.threshold, else 0.75
+ *   session_id string  (optional, AGT-2848, D-18) leave out every memory that
+ *                      session has already seen: one its recalls returned or
+ *                      the hook injected (daemon/session-searches.ts). The
+ *                      limit is filled from what is left. Reads the seen-list
+ *                      only; nothing is noted against the session
  *
  * Returns an AboutResult. Each memory carries its id for callers inside
  * think (the hook keeps a list of what a session has seen); what is printed
@@ -60,6 +65,7 @@ import { cosine } from '../lib/cosine.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { getIndexDbPath } from '../lib/paths.js';
 import { accessibleCortexNames, deriveProvenance, deriveTrustTier } from './recall.js';
+import { getSessionSeenIds } from './session-searches.js';
 
 /** Most memories returned when neither the call nor config says (D-38). */
 export const DEFAULT_ABOUT_LIMIT = 5;
@@ -103,6 +109,7 @@ interface AboutParams {
   queries: string[];
   limit: number;
   threshold: number;
+  sessionId: string | undefined;
 }
 
 function parseParams(params: Record<string, unknown>, cfg: AboutConfig | undefined): AboutParams {
@@ -138,7 +145,12 @@ function parseParams(params: Record<string, unknown>, cfg: AboutConfig | undefin
     throw new Error(`${where} must be a number from -1 to 1, got ${JSON.stringify(thresholdRaw)}`);
   }
 
-  return { queries, limit: limitRaw, threshold: thresholdRaw };
+  const sessionId = params['session_id'];
+  if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.length === 0)) {
+    throw new Error("'session_id' must be a non-empty string");
+  }
+
+  return { queries, limit: limitRaw, threshold: thresholdRaw, sessionId };
 }
 
 /** The cortexes `think recall` searches by default, keeping those with an index. */
@@ -192,18 +204,22 @@ export function resetAboutQueryVectorsForTest(): void {
 
 export async function handleAbout(params: Record<string, unknown>): Promise<AboutResult> {
   const config = getConfig();
-  const { queries, limit, threshold } = parseParams(params, config.about);
+  const { queries, limit, threshold, sessionId } = parseParams(params, config.about);
   const query = queries[0];
   const nothing: AboutResult = { query, memories: [] };
   const activeCortex = config.cortex?.active;
   const cortexes = candidateCortexes(activeCortex);
 
+  // What the session has already seen is never returned to it (D-18).
+  const seen = sessionId !== undefined ? getSessionSeenIds(sessionId) : new Set<string>();
+
   // Read the tags before embedding: with no tags there is nothing to match,
-  // and the embedding model need not be loaded at all.
+  // and the embedding model need not be loaded at all. A tag on a memory the
+  // session has seen is left out here, so the limit fills with unseen ones.
   const tagsByCortex = new Map<string, ReturnType<typeof listTags>>();
   for (const cortex of cortexes) {
     try {
-      const tags = listTags(cortex, EMBEDDING_MODEL_NAME);
+      const tags = listTags(cortex, EMBEDDING_MODEL_NAME).filter((t) => !seen.has(t.memoryId));
       if (tags.length > 0) tagsByCortex.set(cortex, tags);
     } catch (err) {
       // One unreadable index does not take the others down with it.
