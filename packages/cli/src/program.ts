@@ -5,7 +5,6 @@ import { listCommand } from './commands/list.js';
 import { summaryCommand } from './commands/summary.js';
 import { deleteCommand } from './commands/delete.js';
 import { forgetCommand } from './commands/forget.js';
-import { supersessionCommand } from './commands/supersession.js';
 import { exportCommand } from './commands/export.js';
 import { importCommand } from './commands/import.js';
 import { initCommand } from './commands/init.js';
@@ -39,7 +38,7 @@ import { dashboardCommand } from './commands/dashboard.js';
 import { doctorCommand } from './commands/doctor.js';
 import { teamCommand } from './commands/team.js';
 import { refreshBlocksInternalCommand } from './commands/refresh-blocks-internal.js';
-import { curateCommand, monitorCommand, curatorCommand, migrateDataCommand, logCommand, compactionCommand } from './commands/removed-commands.js';
+import { curateCommand, monitorCommand, curatorCommand, migrateDataCommand, logCommand, compactionCommand, supersessionCommand, expandCommand } from './commands/removed-commands.js';
 import { reportPendingHeal } from './lib/heal-summary.js';
 
 /**
@@ -64,7 +63,6 @@ export function buildProgram(): Command {
   program.addCommand(summaryCommand);
   program.addCommand(deleteCommand);
   program.addCommand(forgetCommand);
-  program.addCommand(supersessionCommand);
   program.addCommand(exportCommand);
   program.addCommand(importCommand);
   program.addCommand(initCommand);
@@ -113,6 +111,8 @@ export function buildProgram(): Command {
   program.addCommand(migrateDataCommand, { hidden: true });
   program.addCommand(logCommand, { hidden: true });
   program.addCommand(compactionCommand, { hidden: true });
+  program.addCommand(supersessionCommand, { hidden: true });
+  program.addCommand(expandCommand, { hidden: true });
 
   // AGT-1307 — the first interactive command after a self-heal prints its
   // one-time summary. Runs before every command's own action; see

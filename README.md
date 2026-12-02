@@ -379,12 +379,6 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think summary` |  | Generate a summary of entries (AI-powered or raw) |
 | `think delete` |  | Soft-delete entries (hidden on every peer; `think forget` erases) |
 | `think forget` | `<id>` | Erase a memory here, on every peer and on the hub (git history keeps it) |
-| `think supersession` |  | Inspect and revert supersession links (hidden entries can be restored) |
-| `think supersession list` |  | List superseded (hidden) entries in the active cortex, most recent first |
-| `think supersession show` | `<id>` | Show the supersession state of an entry: what hid it, and what it hid |
-| `think supersession revert` | `<id>` | Clear a supersession link, restoring the entry to active recall on this machine |
-| `think supersession apply` | `[id]` | Apply proposed supersessions: hide the entries on this machine |
-| `think supersession discard` | `[id]` | Discard proposed supersessions without hiding anything |
 | `think export` |  | Export entries as a sync bundle (file-based sync) |
 | `think import` | `<file>` | Import a sync bundle from another device |
 | `think init` |  | Set up CLAUDE.md (and AGENTS.md) for auto-logging |

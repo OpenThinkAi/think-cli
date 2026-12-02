@@ -75,3 +75,16 @@ export const compactionCommand = removedCommand(
   'compaction',
   'think compaction was removed in 4.0; nothing compacts memories any more (use `think tag` and `think about` instead)',
 );
+
+// think 4.0 (AGT-2857): nothing hides memories any more, and there are no
+// compacted entries left to drill into, so the two commands that inspected
+// them are gone.
+export const supersessionCommand = removedCommand(
+  'supersession',
+  'think supersession was removed in 4.0; nothing hides memories any more, so there is nothing to list or revert',
+);
+
+export const expandCommand = removedCommand(
+  'expand',
+  'think expand was removed in 4.0; it only showed compaction links, and compaction is gone (use `think recall` to read a memory)',
+);

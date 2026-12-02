@@ -31,7 +31,6 @@ import {
 import { connectDaemon, DaemonUnavailableError, type DaemonClient } from '../lib/daemon-client.js';
 import { readPackageVersion } from '../lib/version.js';
 import { thinkSyncTool } from './tools/sync.js';
-import { thinkExpandTool } from './tools/expand.js';
 import { thinkRecallTool } from './tools/think-recall.js';
 import { thinkTagTool } from './tools/tag.js';
 import { thinkAboutTool } from './tools/about.js';
@@ -59,7 +58,6 @@ export interface ThinkToolEntry {
  */
 export const registeredTools: ThinkToolEntry[] = [
   thinkSyncTool,
-  thinkExpandTool,
   thinkRecallTool,
   thinkTagTool,
   thinkAboutTool,
