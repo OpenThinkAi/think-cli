@@ -9,6 +9,9 @@
 ### Changed
 
 - **Internal: code shared with compaction moved out of it.** The page reader used by bulk delete moved out of the compaction scan, and compaction's glossary loader moved out of the glossary module `think serve` uses, so compaction can be removed without touching either. No change in behaviour.
+### Changed
+
+- **`think recall` shows the search text, each memory's id, and how to tag.** The response now starts with a `search: "..."` line and every entry carries a short id after its date (the id's first eight characters, longer when two results would share them). The agent-facing form (piped output or `--for-agent`) ends with one line giving the `think tag` command with the search text filled in; it is left out when nothing matched. These lines sit outside the `<recall-result>` wrappers, and the keyword-search path prints the same. Breaking for scripts that parse the plain text output: each entry line gains an id field and the response gains a first line. `--json` is unchanged here.
 
 ## [3.11.1] — 2026-12-01
 

@@ -282,4 +282,48 @@ describe('think recall flags (AGT-319)', () => {
     // The raw JSON string should not contain recall-result tags.
     expect(written).not.toContain('<recall-result');
   });
+  // ---------------------------------------------------------------------------
+  // AGT-2839: search text, short ids and the tag line on the keyword-search path
+  // ---------------------------------------------------------------------------
+
+  it('keyword-search path: agent output starts with the search text and ends with the tag line', async () => {
+    const id = insertMemory(CORTEX, { ts: '2026-06-01T00:00:00.000Z', author: 'tester', content: 'tag line keyword path test' }).id;
+    closeAllCortexDbs();
+
+    const prog = makeProgram();
+    await prog.parseAsync(['node', 'think', 'recall', '--for-agent', 'tag line keyword']);
+
+    const calls = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().map(String);
+    const response = calls[calls.length - 1];
+    const lines = response.split('\n');
+    expect(lines[0]).toBe('search: "tag line keyword"');
+    expect(lines[lines.length - 1]).toBe('tag the memories that had real value: think tag "tag line keyword" <id>...');
+    expect(response).toContain(`  ${id.slice(0, 8)}  [memory]  <recall-result`);
+    expect(response).toContain(`id="${id}"`);
+  });
+
+  it('keyword-search path: plain output starts with the search text and shows a short id', async () => {
+    const id = insertMemory(CORTEX, { ts: '2026-06-01T00:00:00.000Z', author: 'tester', content: 'plain short id keyword test' }).id;
+    closeAllCortexDbs();
+
+    const prog = makeProgram();
+    await prog.parseAsync(['node', 'think', 'recall', '--no-for-agent', 'plain short id keyword']);
+
+    const calls = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().map(String);
+    const response = calls[calls.length - 1];
+    expect(response.split('\n')[0]).toBe('search: "plain short id keyword"');
+    expect(response).toContain(`2026-06-01  ${id.slice(0, 8)}  [memory]  plain short id keyword test`);
+    expect(response).not.toContain('think tag');
+  });
+
+  it('keyword-search path: no results prints the search text and no tag line', async () => {
+    const prog = makeProgram();
+    await prog.parseAsync(['node', 'think', 'recall', '--for-agent', 'zzqx nothing matches']);
+
+    const calls = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().map(String);
+    const response = calls[calls.length - 1];
+    expect(response.split('\n')[0]).toBe('search: "zzqx nothing matches"');
+    expect(response).toContain('note: no entries matched');
+    expect(calls.join('\n')).not.toContain('think tag');
+  });
 });
