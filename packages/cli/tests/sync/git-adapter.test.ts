@@ -183,7 +183,8 @@ describe('git retro sync', () => {
 
   it('propagates tombstones across peers', async () => {
     const { createPeerPair } = await import('../fixtures/peer-pair.js');
-    const { insertRetro, mergeRetro } = await import('../../src/db/retro-queries.js');
+    const { insertRetro } = await import('../../src/db/retro-queries.js');
+    const { mergeRetro } = await import('../helpers/retro-merge.js');
 
     pair = createPeerPair();
     remote = factory.setupRemote(pair.cortexName) as GitRemote;

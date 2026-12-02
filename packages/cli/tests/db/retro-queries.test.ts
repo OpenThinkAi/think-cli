@@ -11,13 +11,13 @@ import {
   insertRetro,
   insertRetroIfNotExists,
   VALID_KINDS,
-  mergeRetro,
   searchRetros,
   bumpRecallStats,
   getRetrosBySyncVersion,
   applyRetroTombstone,
   getRetroCount,
 } from '../../src/db/retro-queries.js';
+import { mergeRetro } from '../helpers/retro-merge.js';
 
 // The curator that promoted retros was removed in think 4.0 (AGT-2861); a
 // 3.x peer can still sync promoted rows, so set the flag directly.
@@ -166,35 +166,6 @@ describe('retro-queries', () => {
     db.prepare('UPDATE retros SET tombstoned_at = ? WHERE id = ?')
       .run(new Date().toISOString(), r2.id);
     expect(getRetroCount(cortex)).toBe(2);
-  });
-
-  it('mergeRetro increments occurrences on canonical and tombstones merged entry', () => {
-    const canonical = insertRetro(cortex, { content: 'run migrations in a transaction' });
-    const dupe = insertRetro(cortex, { content: 'always wrap db migrations in transactions' });
-
-    mergeRetro(cortex, canonical.id, dupe.id);
-
-    const db = getCortexDb(cortex);
-    const canonicalRow = db.prepare('SELECT * FROM retros WHERE id = ?').get(canonical.id) as { occurrences: number; tombstoned_at: string | null };
-    const mergedRow = db.prepare('SELECT * FROM retros WHERE id = ?').get(dupe.id) as { tombstoned_at: string | null; tombstone_reason: string };
-
-    expect(canonicalRow.occurrences).toBe(2);
-    expect(canonicalRow.tombstoned_at).toBeNull();
-    expect(mergedRow.tombstoned_at).toBeTruthy();
-    expect(mergedRow.tombstone_reason).toBe(`merged_into:${canonical.id}`);
-  });
-
-  it('mergeRetro merged row still exists in DB (no deletion)', () => {
-    const canonical = insertRetro(cortex, { content: 'use prepared statements' });
-    const dupe = insertRetro(cortex, { content: 'always use parameterized queries' });
-
-    mergeRetro(cortex, canonical.id, dupe.id);
-
-    const db = getCortexDb(cortex);
-    const all = db.prepare('SELECT id FROM retros').all() as { id: string }[];
-    const allIds = all.map(r => r.id);
-    expect(allIds).toContain(canonical.id);
-    expect(allIds).toContain(dupe.id);
   });
 
   describe('searchRetros', () => {
@@ -392,42 +363,6 @@ describe('retro-queries', () => {
       expect(row.origin_peer_id).toBe('peer-a');
     });
 
-    it('mergeRetro preserves canonical origin_peer_id; merged row keeps its own', () => {
-      const peerA = 'aaaaaaaa-1111-1111-1111-aaaaaaaaaaaa';
-      const peerB = 'bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb';
-      const canonical = insertRetro(cortex, {
-        content: 'older retro from peer A',
-        origin_peer_id: peerA,
-      });
-      const merged = insertRetro(cortex, {
-        content: 'newer near-duplicate from peer B',
-        origin_peer_id: peerB,
-      });
-
-      mergeRetro(cortex, canonical.id, merged.id);
-
-      const db = getCortexDb(cortex);
-      const canonicalRow = db.prepare('SELECT origin_peer_id, occurrences, tombstoned_at FROM retros WHERE id = ?').get(canonical.id) as {
-        origin_peer_id: string;
-        occurrences: number;
-        tombstoned_at: string | null;
-      };
-      const mergedRow = db.prepare('SELECT origin_peer_id, tombstoned_at, tombstone_reason FROM retros WHERE id = ?').get(merged.id) as {
-        origin_peer_id: string;
-        tombstoned_at: string | null;
-        tombstone_reason: string;
-      };
-
-      // Canonical's origin is unchanged — never overwritten by the merged-into row's peer.
-      expect(canonicalRow.origin_peer_id).toBe(peerA);
-      expect(canonicalRow.occurrences).toBe(2);
-      expect(canonicalRow.tombstoned_at).toBeNull();
-
-      // Merged row is tombstoned but its origin_peer_id is preserved on the row, not transferred.
-      expect(mergedRow.origin_peer_id).toBe(peerB);
-      expect(mergedRow.tombstoned_at).toBeTruthy();
-      expect(mergedRow.tombstone_reason).toBe(`merged_into:${canonical.id}`);
-    });
   });
 });
 

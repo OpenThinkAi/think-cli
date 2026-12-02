@@ -130,7 +130,7 @@ describe('think config set — retired engram-tier keys (AGT-1303 AC6)', () => {
     });
   }
 
-  // AGT-2861: retro curation's two keys say why they went.
+  // AGT-2861: retro curation's keys say why they went.
   for (const key of ['cortex.curationIntervalHours', 'cortex.retroRelegateAfterRuns', 'cortex.retroValueSignal']) {
     it(`gives ${key} the "retro curation was removed" reason`, async () => {
       await makeProgram().parseAsync(['node', 'think', 'config', 'set', key, '5']);

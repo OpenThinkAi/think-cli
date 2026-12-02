@@ -138,7 +138,7 @@ describe.skipIf(!existsSync(DIST_INDEX))('removed commands vs. a real unknown co
 
   it('think --help lists none of the removed commands', () => {
     const { stdout } = runCli(['--help']);
-    // Anchored to the command column so `curate-retros` and the
+    // Anchored to the command column so the
     // word "curate" inside a description cannot satisfy the assertion.
     for (const cmd of ['curate', 'monitor', 'curator', 'migrate-data', 'log']) {
       expect(stdout).not.toMatch(new RegExp(`^\\s+${cmd}(\\s|$)`, 'm'));
