@@ -1,4 +1,5 @@
 import { VAULT_KEY_ENV } from './vault/key.js';
+import { EventsRetentionError, parseEventsRetentionDays } from './event-retention.js';
 import { GlossaryError, loadServeGlossary, type ParsedGlossary } from '../lib/curation-glossary.js';
 
 /**
@@ -39,6 +40,12 @@ export interface BootConfig {
    * path that cannot be read fails the boot.
    */
   curationGlossary: ParsedGlossary | null;
+  /**
+   * Days an uncurated event row is kept (`THINK_EVENTS_RETENTION_DAYS`,
+   * AGT-2894). Default 30; `0` keeps uncurated rows forever. Curated rows
+   * have their payload cleared regardless.
+   */
+  eventsRetentionDays: number;
 }
 
 export interface BootGuardOptions {
@@ -80,8 +87,22 @@ export function runBootGuards(
   const pollTimeoutMs = parsePollTimeoutMs(env.THINK_POLL_TIMEOUT_SECONDS);
   const peerIdOverride = parsePeerIdOverride(opts.peerIdOverride);
   const curationGlossary = parseCurationGlossary(env);
+  let eventsRetentionDays: number;
+  try {
+    eventsRetentionDays = parseEventsRetentionDays(env.THINK_EVENTS_RETENTION_DAYS);
+  } catch (err) {
+    if (err instanceof EventsRetentionError) throw new BootGuardError(err.message);
+    throw err;
+  }
 
-  return { port, pollIntervalSeconds, pollTimeoutMs, peerIdOverride, curationGlossary };
+  return {
+    port,
+    pollIntervalSeconds,
+    pollTimeoutMs,
+    peerIdOverride,
+    curationGlossary,
+    eventsRetentionDays,
+  };
 }
 
 // think-cli#122: a set THINK_CURATION_GLOSSARY must be readable. Failing

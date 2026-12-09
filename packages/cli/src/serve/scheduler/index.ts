@@ -9,6 +9,11 @@ import {
 import { pushDebouncer, getPushDebouncerMetrics } from '../../daemon/push-debouncer.js';
 import { useDirectApiCuration } from '../../lib/curator.js';
 import { decodeStoredEventKinds } from '../../lib/subscription-settings.js';
+import {
+  DEFAULT_EVENTS_RETENTION_DAYS,
+  pruneEvents,
+  type PruneResult,
+} from '../event-retention.js';
 
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
 /**
@@ -140,6 +145,13 @@ export interface TickReport {
     successes: number;
     last_failure_at: string | null;
   };
+  /**
+   * Result of the retention pass that runs after the drain (AGT-2894):
+   * payloads cleared on curated rows, and uncurated rows deleted for
+   * being older than the retention window. `null` when the pass failed
+   * (logged; the next tick retries).
+   */
+  prune: PruneResult | null;
 }
 
 export interface SchedulerHandle {
@@ -218,6 +230,13 @@ export interface SchedulerOptions {
    * tests.
    */
   notifyPush?: (cortex: string) => void;
+  /**
+   * Days an uncurated event row is kept before the retention pass deletes
+   * it (`THINK_EVENTS_RETENTION_DAYS`, AGT-2894). `0` keeps uncurated rows
+   * forever. Curated rows have their payload cleared on every pass
+   * regardless. Defaults to `DEFAULT_EVENTS_RETENTION_DAYS` (30).
+   */
+  eventsRetentionDays?: number;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, kind: string, subId: string): Promise<T> {
@@ -285,6 +304,30 @@ export function createScheduler(opts: SchedulerOptions): SchedulerHandle {
   // No-op handed to each per-event write so writeMemoriesForEvent does NOT
   // push per event; the drain fires a single batch push at the end (#66).
   const suppressPerEventPush = (): void => {};
+  const eventsRetentionDays = opts.eventsRetentionDays ?? DEFAULT_EVENTS_RETENTION_DAYS;
+
+  /**
+   * Retention pass (AGT-2894), run after the drain so a row curated this
+   * tick loses its payload in the same tick. A failure is logged and
+   * reported as `prune: null`; it never aborts the tick.
+   */
+  function runPrune(): PruneResult | null {
+    try {
+      // Wall-clock time, not the `now` seam: `now` stamps the report's
+      // timestamps, and tests that script it count its calls.
+      const result = pruneEvents(db, { retentionDays: eventsRetentionDays });
+      if (result.payloads_cleared > 0 || result.uncurated_deleted > 0) {
+        console.log(
+          `[open-think serve] [prune] payloads_cleared=${result.payloads_cleared} uncurated_deleted=${result.uncurated_deleted} retention_days=${eventsRetentionDays}`,
+        );
+      }
+      return result;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[open-think serve] event prune failed: ${message}`);
+      return null;
+    }
+  }
 
   let timer: NodeJS.Timeout | null = null;
   let stopped = false;
@@ -547,6 +590,7 @@ export function createScheduler(opts: SchedulerOptions): SchedulerHandle {
     const poll_finished_at = now();
     const curate_backend = useDirectApiCuration() ? 'api' : 'agent-sdk';
     const { curate_outcomes, curate_skip_reason } = await runDrain(curate_backend);
+    const prune = runPrune();
     const finished_at = now();
 
     // Tick phase-breakdown telemetry (serve-only). The timestamps were already
@@ -577,6 +621,7 @@ export function createScheduler(opts: SchedulerOptions): SchedulerHandle {
         successes: pdm.pushSuccesses,
         last_failure_at: pdm.lastPushErrorAt,
       },
+      prune,
     };
   }
 

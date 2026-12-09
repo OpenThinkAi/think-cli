@@ -516,6 +516,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think serve subscribe` | `<kind> <pattern>` | Add a connector subscription to the running proxy |
 | `think serve set` | `<kind> <pattern>` | Change a subscription's event kinds and curation mode in place |
 | `think serve unsubscribe` | `<kind> <pattern>` | Remove a subscription from the running proxy |
+| `think serve purge` |  | Delete proxy event rows (and their payloads) ingested before a date |
 | `think serve creds` |  | Manage encrypted source credentials stored in the proxy vault. |
 | `think serve creds add` | `<kind> <pattern>` | Store or replace a credential for a proxy subscription |
 | `think subscribe` |  | Subscribe to external event sources via the open-think proxy |
