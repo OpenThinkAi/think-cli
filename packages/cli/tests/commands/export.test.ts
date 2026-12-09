@@ -60,4 +60,8 @@ describe.skipIf(process.platform === 'win32')('think export -o (AGT-2897)', () =
     expect(statSync(out).mode & 0o777).toBe(0o600);
     expect(readFileSync(out, 'utf-8')).not.toBe('old');
   });
+
+  it('writes to a device such as /dev/null without trying to chmod it', async () => {
+    await expect(runExport('/dev/null')).resolves.not.toThrow();
+  });
 });

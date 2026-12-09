@@ -39,10 +39,24 @@ export const exportCommand = new Command('export')
 
     if (opts.output) {
       // The bundle holds every exported entry in full plus this machine's
-      // peer id, in plaintext: owner-only. `mode` covers a new file and
-      // chmod covers one that already existed with wider permissions.
+      // peer id, in plaintext: owner-only. `mode` covers a new file; an
+      // existing regular file is tightened BEFORE the write so the bundle is
+      // never readable under its old permissions. Devices and pipes
+      // (`-o /dev/stdout`, `/dev/null`) are left alone.
+      let unrestricted: string | null = null;
+      try {
+        if (fs.statSync(opts.output).isFile()) fs.chmodSync(opts.output, 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          unrestricted = err instanceof Error ? err.message : String(err);
+        }
+      }
       fs.writeFileSync(opts.output, json, { encoding: 'utf-8', mode: 0o600 });
-      fs.chmodSync(opts.output, 0o600);
+      if (unrestricted) {
+        console.error(
+          chalk.yellow('⚠') + ` Could not restrict ${opts.output} to owner-only (${unrestricted}); it keeps its existing permissions.`,
+        );
+      }
       console.log(chalk.green('✓') + ` Exported ${entries.length} entries to ${opts.output}`);
       if (opts.since) {
         console.log(chalk.dim(`  since: ${opts.since}`));
