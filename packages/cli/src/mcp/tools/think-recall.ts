@@ -13,7 +13,6 @@
 import type { ThinkToolEntry } from '../server.js';
 import type { DaemonClient } from '../../lib/daemon-client.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { sanitizeForLog } from '../../lib/sanitize.js';
 import { cortexSet, formatRecallResponse } from '../../lib/recall-format.js';
 import { liveMemoryIdNeighbours } from '../../db/memory-queries.js';
 import { indexedAccessibleCortexNames, type RecallEntry } from '../../daemon/recall.js';
@@ -116,9 +115,9 @@ async function handler(
   if (typeof params['since'] === 'string') rpcParams['since'] = params['since'];
   if (typeof params['cortex'] === 'string') rpcParams['cortex'] = params['cortex'];
 
-  process.stderr.write(
-    `[think mcp] recall query="${sanitizeForLog(query)}"\n`,
-  );
+  // Log the query's length, not its text: the stderr log outlives the
+  // session and the search text can name people or private work.
+  process.stderr.write(`[think mcp] recall query (${query.length} chars)\n`);
 
   let entries: WireRecallEntry[];
   try {

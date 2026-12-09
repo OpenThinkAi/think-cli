@@ -290,6 +290,13 @@ function writeCortexLlmValue(key: string, parsed: CortexLlmKey, value: unknown, 
   const displayValue =
     parsed.kind === 'provider' && parsed.leaf === 'apiKey' ? JSON.stringify(REDACTED) : JSON.stringify(value);
   console.log(chalk.green('✓') + ` ${key} = ${displayValue}`);
+  if (parsed.kind === 'provider' && parsed.leaf === 'apiKey') {
+    console.error(
+      chalk.yellow('⚠') +
+        ' A key typed on the command line stays in your shell history. Prefer' +
+        ` \`think config set cortex.llm.providers.${parsed.name}.apiKeyEnv <ENV_VAR>\`.`,
+    );
+  }
   const cortex = (config as unknown as Record<string, unknown>).cortex as Record<string, unknown> | undefined ?? {};
   const llm = (cortex.llm as Record<string, unknown> | undefined) ?? {};
   if (parsed.kind === 'fallback') {
