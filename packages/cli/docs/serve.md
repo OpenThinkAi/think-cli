@@ -79,7 +79,7 @@ THINK_POLL_INTERVAL_SECONDS=600 \
   npx @openthink/think serve
 ```
 
-`THINK_TOKEN` is required; `THINK_VAULT_KEY` is required when `NODE_ENV=production` (see Credentials); `PORT` defaults to `4823` (was `3000` pre-AGT-030; pass `PORT=3000` to keep the old binding); `THINK_DB_PATH` defaults to `./open-think.sqlite` relative to the working directory; `THINK_POLL_INTERVAL_SECONDS` defaults to `600` (10 minutes); `THINK_CURATION_GLOSSARY` optionally points at a file of acronym expansions for the curator (see [Acronyms and the curation glossary](#acronyms-and-the-curation-glossary)). All `THINK_*` knobs share the `THINK_` prefix; `NODE_ENV` follows the standard Node convention.
+`THINK_TOKEN` is required; `THINK_VAULT_KEY` is required when `NODE_ENV=production` (see Credentials); `PORT` defaults to `4823` (was `3000` pre-AGT-030; pass `PORT=3000` to keep the old binding); `THINK_DB_PATH` defaults to `./open-think.sqlite` relative to the working directory; `THINK_POLL_INTERVAL_SECONDS` defaults to `600` (10 minutes); `THINK_CURATION_GLOSSARY` optionally points at a file of acronym expansions for the curator (see [Acronyms and the curation glossary](#acronyms-and-the-curation-glossary)); `THINK_EVENTS_RETENTION_DAYS` defaults to `30`, `0` keeps uncurated events forever (see [Event retention](#event-retention)). All `THINK_*` knobs share the `THINK_` prefix; `NODE_ENV` follows the standard Node convention.
 
 Or via `docker-compose` at the repo root (set `THINK_TOKEN` in the environment first):
 
@@ -90,6 +90,21 @@ THINK_TOKEN=<...> docker compose up server
 The compose file publishes the port on `127.0.0.1` only: the proxy speaks plain HTTP with a static bearer token, so it should not be reachable from other machines without TLS. To serve other peers, put a TLS-terminating reverse proxy on the same host in front of `127.0.0.1:4823`, or reach the host over Tailscale/WireGuard.
 
 The container runs with least privilege: a read-only root filesystem, every Linux capability dropped, and `no-new-privileges`. The only writable paths are the `/data` volume (the SQLite DB and `THINK_HOME=/data/think`, so think's config, cortex index and repo persist across container recreation), a `/tmp` tmpfs, and a tmpfs over `/home/node` that is lost on restart. Before 3.2.0, think's own data inside the container lived in the writable layer under `/home/node`, so a cortex configured there must be set up again. One-off root maintenance through `docker compose run` needs an explicit `--cap-add` (for example `--cap-add CHOWN` to fix `/data` ownership). The runtime image does not contain bun.
+
+## Event retention
+
+The `events` table holds raw connector payloads, which for a Slack huddle or a meeting is the verbatim transcript. The proxy keeps a payload only as long as it needs it (AGT-2894):
+
+- **Curated events lose their payload.** After every scheduler tick (polls, then the curator drain) a retention pass sets `payload_json` to JSON `null` on every row with `curated_at` set. The row stays, with its ids, `episode_key` and timestamps, so `UNIQUE(subscription_id, id)` still drops a connector re-emitting the same id instead of curating it twice. `GET /v1/events` returns `payload: null` for such a row.
+- **Uncurated events are deleted after the retention window.** The same pass deletes rows with `curated_at` unset whose `created_at` (ingest time) is more than `THINK_EVENTS_RETENTION_DAYS` days ago. Default `30`; `0` keeps uncurated rows forever (curated payloads are still cleared). A row stays uncurated when its curation keeps failing, or when the proxy has no active cortex to curate into.
+- **Purge on demand.** `think serve purge --before <date>` deletes every row ingested before the date, curated or not, from the DB at `THINK_DB_PATH`. The date is `YYYY-MM-DD` (midnight UTC) or a full ISO timestamp. It works against a running proxy. Deleting a curated row removes its dedup record: a connector that later re-emits that id (for example after its cursor is reset) gets it curated again.
+
+```bash
+think serve purge --before 2026-11-01
+# purged 42 event row(s) ingested before 2026-11-01T00:00:00.000Z
+```
+
+None of this reaches copies outside the table: proxy volume backups, and memories already written to the team cortex (which stay in its git history).
 
 ## If you ran a previous version
 
@@ -296,7 +311,7 @@ This is **opportunistic warning, not a security boundary** — see [`SECURITY.md
 
 > **Breaking change as of AGT-066.** Pre-AGT-066 `think subscribe add <kind> <pattern>` succeeded silently. Existing CI/script callers that don't pass `--accept-data-flow` now exit 1 with an actionable error naming the flag. This is intentional — the friction is the point.
 
-**Two redaction layers run on the proxy, in the terminal-event curator, before the payload reaches the LLM** (AGT-2337). They apply to the parsed JSON payload; a payload that isn't JSON is passed through unchanged. Both work by key path — they remove whole fields and never rewrite free text, so a name or email typed into a comment body is not caught. The redacted payload is what the LLM sees and therefore what can reach the curated memory; the raw payload is still stored as-is in the proxy's `events` table.
+**Two redaction layers run on the proxy, in the terminal-event curator, before the payload reaches the LLM** (AGT-2337). They apply to the parsed JSON payload; a payload that isn't JSON is passed through unchanged. Both work by key path — they remove whole fields and never rewrite free text, so a name or email typed into a comment body is not caught. The redacted payload is what the LLM sees and therefore what can reach the curated memory; the raw payload is stored as-is in the proxy's `events` table until the event is curated (see [Event retention](#event-retention)).
 
 ### 1. Baseline PII strip
 

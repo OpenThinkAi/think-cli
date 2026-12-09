@@ -327,6 +327,44 @@ serveCommand
     }
   });
 
+serveCommand
+  .command('purge')
+  .description('Delete proxy event rows (and their payloads) ingested before a date')
+  .requiredOption('--before <date>', 'Delete events ingested before this date (2026-11-01, read as UTC midnight) or ISO timestamp')
+  .addHelpText('after', `
+Deletes curated and uncurated rows alike. Memories already written to the
+cortex are not touched. Without this command the proxy clears a curated
+row's payload after curation and deletes uncurated rows after
+$THINK_EVENTS_RETENTION_DAYS days (default 30; 0 keeps them forever).
+`)
+  .action(async (opts: { before: string }) => {
+    const { openDb } = await import('../serve/db.js');
+    const { parsePurgeBefore, purgeEventsBefore, EventsRetentionError } = await import(
+      '../serve/event-retention.js'
+    );
+
+    let before: Date;
+    try {
+      before = parsePurgeBefore(opts.before);
+    } catch (err) {
+      if (err instanceof EventsRetentionError) {
+        console.error(`purge: ${err.message}`);
+        process.exitCode = 1;
+        return;
+      }
+      throw err;
+    }
+
+    const DB_PATH = resolveDbPath();
+    const db = openDb(DB_PATH);
+    try {
+      const deleted = purgeEventsBefore(db, before);
+      console.log(`purged ${deleted} event row(s) ingested before ${before.toISOString()}`);
+    } finally {
+      db.close();
+    }
+  });
+
 const credsCommand = serveCommand
   .command('creds')
   .description('Manage encrypted source credentials stored in the proxy vault.');

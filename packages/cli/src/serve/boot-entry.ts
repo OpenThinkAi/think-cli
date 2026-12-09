@@ -89,9 +89,17 @@ export async function runServe(opts: RunServeOptions = {}): Promise<void> {
     // operator's intent is "I haven't picked a cortex yet", not
     // "this is an error."
     getCortexName: () => getConfig().cortex?.active ?? null,
+    // AGT-2894: uncurated rows older than this are deleted on every tick;
+    // curated rows lose their payload on every tick regardless.
+    eventsRetentionDays: cfg.eventsRetentionDays,
   });
   scheduler.start();
   console.log(`[open-think serve] scheduler tick every ${cfg.pollIntervalSeconds}s`);
+  console.log(
+    `[open-think serve] event retention: curated payloads cleared after curation; uncurated rows ${
+      cfg.eventsRetentionDays === 0 ? 'kept forever' : `deleted after ${cfg.eventsRetentionDays} days`
+    }`,
+  );
 
   const shutdown = (signal: string) => {
     console.log(`[open-think serve] ${signal} received, shutting down`);
