@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.3] — 2026-12-09
+
 ### Added
 
 - **`think serve purge --before <date>`** deletes proxy event rows ingested before a date, curated or not.
