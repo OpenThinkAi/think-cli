@@ -4,9 +4,12 @@
 
 ### Added
 
-- **The `think serve` proxy no longer keeps raw connector payloads forever.** After every scheduler tick it clears the payload of each curated event (the row stays, so re-emitted ids are still deduplicated) and deletes uncurated events older than `THINK_EVENTS_RETENTION_DAYS` days (default 30; `0` keeps them forever). For a Slack huddle or a meeting the payload is the verbatim transcript. See [Event retention](packages/cli/docs/serve.md#event-retention).
 - **`think serve purge --before <date>`** deletes proxy event rows ingested before a date, curated or not.
 - **`docs/tuning-tags.md`**: how to measure whether tags are helping on a machine, what can be changed, and how to experiment without touching real memories.
+
+### Changed
+
+- **The `think serve` proxy no longer keeps raw connector payloads forever.** After every scheduler tick it clears the payload of each curated event (the row stays, so re-emitted ids are still deduplicated) and deletes uncurated events older than `THINK_EVENTS_RETENTION_DAYS` days (default 30; `0` keeps them forever). For a Slack huddle or a meeting the payload is the verbatim transcript. **On upgrade, the first tick clears every existing curated payload and deletes uncurated rows older than 30 days**; set `THINK_EVENTS_RETENTION_DAYS=0` beforehand to keep uncurated rows, and back up the proxy DB first if you need the old payloads. `GET /v1/events` now returns `payload: null` for a curated row. See [Event retention](packages/cli/docs/serve.md#event-retention).
 
 ### Fixed
 

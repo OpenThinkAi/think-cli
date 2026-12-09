@@ -98,9 +98,6 @@ export function pruneEvents(
  * curated or not. Returns the number of rows deleted.
  */
 export function purgeEventsBefore(db: Database, before: Date): number {
-  if (Number.isNaN(before.getTime())) {
-    throw new EventsRetentionError('purge date is not a valid date');
-  }
   const r = db.prepare('DELETE FROM events WHERE created_at < ?').run(before.toISOString());
   return Number(r.changes);
 }

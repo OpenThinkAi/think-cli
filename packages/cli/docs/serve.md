@@ -97,11 +97,11 @@ The `events` table holds raw connector payloads, which for a Slack huddle or a m
 
 - **Curated events lose their payload.** After every scheduler tick (polls, then the curator drain) a retention pass sets `payload_json` to JSON `null` on every row with `curated_at` set. The row stays, with its ids, `episode_key` and timestamps, so `UNIQUE(subscription_id, id)` still drops a connector re-emitting the same id instead of curating it twice. `GET /v1/events` returns `payload: null` for such a row.
 - **Uncurated events are deleted after the retention window.** The same pass deletes rows with `curated_at` unset whose `created_at` (ingest time) is more than `THINK_EVENTS_RETENTION_DAYS` days ago. Default `30`; `0` keeps uncurated rows forever (curated payloads are still cleared). A row stays uncurated when its curation keeps failing, or when the proxy has no active cortex to curate into.
-- **Purge on demand.** `think serve purge --before <date>` deletes every row ingested before the date, curated or not, from the DB at `THINK_DB_PATH`. The date is `YYYY-MM-DD` (midnight UTC) or a full ISO timestamp. It works against a running proxy. Deleting a curated row removes its dedup record: a connector that later re-emits that id (for example after its cursor is reset) gets it curated again.
+- **Purge on demand.** `think serve purge --before <date>` deletes every row ingested before the date, curated or not, from the DB at `THINK_DB_PATH`. The date is `YYYY-MM-DD` (midnight UTC) or a full ISO timestamp. It works against a running proxy, and prints the DB path it used: run it with the same `THINK_DB_PATH` (and working directory) as the proxy. Deleting a curated row removes its dedup record: a connector that later re-emits that id (for example after its cursor is reset) gets it curated again.
 
 ```bash
 think serve purge --before 2026-11-01
-# purged 42 event row(s) ingested before 2026-11-01T00:00:00.000Z
+# purged 42 event row(s) from /data/open-think.sqlite ingested before 2026-11-01T00:00:00.000Z
 ```
 
 None of this reaches copies outside the table: proxy volume backups, and memories already written to the team cortex (which stay in its git history).

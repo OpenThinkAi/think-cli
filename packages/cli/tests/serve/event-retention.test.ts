@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, type Database } from '../../src/serve/db.js';
@@ -232,9 +232,10 @@ describe('think serve purge', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('exits 1 on an unreadable date without touching the DB', async () => {
+  it('exits 1 on an unreadable date without creating the DB', async () => {
     await purgeCmd().parseAsync(['node', 'purge', '--before', 'yesterday-ish']);
     expect(process.exitCode).toBe(1);
     expect(errorSpy.mock.calls.flat().join('\n')).toContain('--before must be a date');
+    expect(existsSync(process.env.THINK_DB_PATH!)).toBe(false);
   });
 });

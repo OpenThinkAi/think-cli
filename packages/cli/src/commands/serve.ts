@@ -359,7 +359,9 @@ $THINK_EVENTS_RETENTION_DAYS days (default 30; 0 keeps them forever).
     const db = openDb(DB_PATH);
     try {
       const deleted = purgeEventsBefore(db, before);
-      console.log(`purged ${deleted} event row(s) ingested before ${before.toISOString()}`);
+      console.log(
+        `purged ${deleted} event row(s) from ${DB_PATH} ingested before ${before.toISOString()}`,
+      );
     } finally {
       db.close();
     }
