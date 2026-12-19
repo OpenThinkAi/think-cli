@@ -1,9 +1,10 @@
 import { Command } from 'commander';
-import { sanitizeName } from '../lib/paths.js';
 import chalk from 'chalk';
 import { getConfig, saveConfig, retiredKeysNotedThisProcess, MAX_ABOUT_LIMIT, type Config, type LlmProviderConfig } from '../lib/config.js';
 import { RETIRED_CONFIG_KEYS, retiredConfigKey, retiredKeyNote } from '../lib/retired-settings.js';
 import { isValidProxyUrl } from '../lib/proxy-url.js';
+import { sanitizeName } from '../lib/paths.js';
+import { listLocalBranches } from '../lib/git.js';
 
 /**
  * Keys nothing reads any more: the engram tier's (think 3, AGT-1303), and
@@ -375,6 +376,29 @@ function handleCortexLlmGet(key: string): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
+/** Cortex names separated by commas. "all" is the empty list; null when it is not a list of names. */
+function parseCortexList(value: string): string[] | null {
+  if (value.trim() === 'all') return [];
+  const names = value.split(',').map((name) => name.trim()).filter((name) => name.length > 0);
+  if (names.length === 0) return null;
+  try {
+    names.forEach((name) => sanitizeName(name));
+  } catch {
+    return null;
+  }
+  return names;
+}
+
+/** The names with no local cortex, so a typing mistake shows. Empty when the cortexes cannot be listed. */
+function missingCortexes(names: string[]): string[] {
+  try {
+    const local = new Set(listLocalBranches());
+    return names.filter((name) => !local.has(name));
+  } catch {
+    return [];
+  }
+}
+
 export const configCommand = new Command('config')
   .description('View or update think configuration');
 
@@ -461,17 +485,10 @@ configCommand.addCommand(new Command('set')
       }
     }
 
-    // A comma-separated list of cortex names; "all" clears it.
-    let names: string[] | undefined;
-    if (key === 'recall.cortexes') {
-      names = value.trim() === 'all' ? [] : value.split(',').map((n) => n.trim()).filter((n) => n.length > 0);
-      try {
-        if (names.length === 0 && value.trim() !== 'all') throw new Error('empty');
-        names.forEach((n) => sanitizeName(n));
-      } catch {
-        console.error(chalk.red(`Invalid value for ${key}: must be cortex names separated by commas, or "all" (got: ${JSON.stringify(value)})`));
-        process.exit(1);
-      }
+    const names = key === 'recall.cortexes' ? parseCortexList(value) : undefined;
+    if (names === null) {
+      console.error(chalk.red(`Invalid value for ${key}: must be cortex names separated by commas, or "all" (got: ${JSON.stringify(value)})`));
+      process.exit(1);
     }
 
     const config = getConfig();
@@ -488,6 +505,9 @@ configCommand.addCommand(new Command('set')
     saveConfig(config);
 
     console.log(chalk.green('✓') + ` ${key} = ${JSON.stringify(parsed)}`);
+    for (const name of names ? missingCortexes(names) : []) {
+      console.log(chalk.yellow(`  note: there is no cortex "${name}" on this machine; it is skipped until there is`));
+    }
     // Unless getConfig's note for the whole file already named it.
     if (retired && !retiredKeysNotedThisProcess().has(key)) process.stderr.write(`${retiredKeyNote(retired)}\n`);
     if (DAEMON_RESTART_KEYS.has(key)) {

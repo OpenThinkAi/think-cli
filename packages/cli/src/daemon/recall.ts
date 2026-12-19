@@ -1505,7 +1505,7 @@ export function accessibleCortexNames(
  * a memory from a cortex recall would not have searched.
  */
 export function defaultSearchCortexNames(
-  activeCortex: string | undefined = getConfig().cortex?.active,
+  activeCortex: string | undefined,
   caller = 'think recall',
 ): string[] {
   const all = accessibleCortexNames(activeCortex, caller);

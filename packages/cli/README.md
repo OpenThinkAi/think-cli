@@ -192,11 +192,11 @@ think delete --restore del-20261130-3f9a2c1b                                # un
 
 ## Instruction blocks for your agents
 
-`think init` writes a managed block into `CLAUDE.md` (and `AGENTS.md` if present) that tells agents to run `think recall` at the start of a session and before anything significant, to run `think tag` with the search text and the ids of the few recalled memories that had real value (not all of them), and to log outcomes with `think sync` and decisions with `think event`.
+`think init` writes a managed block into `CLAUDE.md` (and `AGENTS.md` if present) that tells agents to run `think recall` at the start of a session and before anything significant, to run `think tag` with the search text and the ids of the few recalled memories that had real value (not all of them), and to write down with `think event` the few things that would still matter months from now. It tells them not to record commits, deploys or progress.
 
 ```bash
 think init                                 # memory block in ~/CLAUDE.md
-think init --minimal                       # conservative variant: explicit shipped outcomes only
+think init --minimal                       # narrower: write only when you ask to remember something
 think init --list                          # every file that currently has a managed block
 think init --yes --recall cli              # no hook, no MCP server: agents run `think recall`
 ```
@@ -533,7 +533,7 @@ Every repair `--fix` applies is a function self-heal already calls, and none of 
 | `think subscribe show` |  | Show the configured proxy URL (token is redacted) |
 | `think subscribe redact-set` | `<id> [paths...]` | Set per-subscription redact selectors on the proxy (e.g. `$.user.email`) |
 | `think retro` | `<content>` | Write a memory tagged with the repo you are in |
-| `think event` | `<message>` | Record a notable event (milestone, deploy, decision, incident) |
+| `think event` | `<message>` | Record something worth remembering (a decision, lesson, turning point) |
 | `think daemon` |  | Manage the think resident daemon process |
 | `think daemon start` |  | Start the think daemon in the background (no-op if already running) |
 | `think daemon stop` |  | Send the shutdown RPC to the daemon and wait up to 5s for it to exit. |

@@ -517,7 +517,8 @@ export interface RecallConfig {
    * given. Lets a machine keep a small cortex of memories agents read by
    * default, beside larger ones they read only when asked (`--scope all`, or
    * `-C <name>`). Names with no local cortex are skipped; if none is left,
-   * every cortex is searched, with a note on stderr.
+   * every cortex is searched, with a note in the daemon log. `think config set`
+   * says which names it cannot find.
    *
    * Tagging is not limited by it: an id found with `--scope all` can be tagged.
    *

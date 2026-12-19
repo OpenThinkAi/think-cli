@@ -11,7 +11,7 @@
 
 ### Changed
 
-- **The block `think init` writes no longer asks agents to keep a work log.** It tells them to write with `think event` when the user asks them to remember something or when it would still matter months from now, and not to record commits, pushes, deploys or progress. `think update` refreshes blocks already in place. `think sync` still works.
+- **The block `think init` writes no longer asks agents to keep a work log.** It tells them to write with `think event` when the user asks them to remember something or when it would still matter months from now, and not to record commits, pushes, deploys or progress. `think init --minimal` changes with it: agents write only when you ask them to remember something, where it used to log every shipped change. `think update` refreshes blocks already in place. `think sync` still works.
 - **Agents see up to 2,000 characters of each recalled memory, not 200.** People still see the first 200; `--full` shows everything.
 - **`--scope all` is no longer the same as `accessible`** when `recall.cortexes` is set. The `think_recall` tool accepts it too.
 

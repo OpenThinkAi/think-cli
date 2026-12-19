@@ -198,10 +198,11 @@ export function formatRecallOutput(
       // same `date  [kind]  …` shape after it.
       const date = sids ? `${formatDate(entry.ts)}  ${sids.get(entry.id)}` : formatDate(entry.ts);
       const content = opts.full
-        ? oneLine(entry.content)
+        ? (opts.forAgent ? oneLine(entry.content) : entry.content)
         : truncateUnicode(oneLine(entry.content), opts.forAgent ? AGENT_CONTENT_TRUNCATE_CHARS : CONTENT_TRUNCATE_CHARS);
 
-      // Each entry occupies exactly ONE line (`oneLine` above). wrapForAgent depends on this invariant to find and
+      // For an agent each entry occupies exactly ONE line (`oneLine` above); only
+      // `--full` read by a person keeps a memory's line breaks. wrapForAgent depends on this invariant to find and
       // wrap content via a forward-scanning cursor; don't change this without
       // updating wrapForAgent accordingly.
       //

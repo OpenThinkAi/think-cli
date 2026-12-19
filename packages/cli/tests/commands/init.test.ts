@@ -372,8 +372,8 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     await initCommand.parseAsync(['--dir', projectDir, '--minimal'], { from: 'user' });
 
     const content = readClaude();
-    expect(content).toContain('# Work Logging (minimal)');
-    expect(content).toContain('When you ship a change, log the outcome');
+    expect(content).toContain('# Memory (minimal)');
+    expect(content).toContain('When the user asks you to remember something, write it down');
     // No decision-narration example
     expect(content).not.toContain('Dropped the weekly email');
     // No retro pattern in minimal template
@@ -424,7 +424,7 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     await initCommand.parseAsync(['--dir', projectDir, '--minimal'], { from: 'user' });
 
     const content = readClaude();
-    const headerCount = (content.match(/# Work Logging \(minimal\)/g) ?? []).length;
+    const headerCount = (content.match(/# Memory \(minimal\)/g) ?? []).length;
     expect(headerCount).toBe(1);
   });
 
@@ -435,7 +435,7 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     const content = readClaude();
     // After switching, only the default-template header should remain;
     // the minimal header is replaced (not appended alongside).
-    expect(content).not.toContain('# Work Logging (minimal)');
+    expect(content).not.toContain('# Memory (minimal)');
     expect(content).toContain('# Memory\n');
     expect(content).toContain('not a log of work');
   });
@@ -653,14 +653,14 @@ describe('think init — managed block is byte-identical in CLAUDE.md and AGENTS
     const span = expectSpansIdentical(BEGIN_MARKER, END_MARKER);
     // Pin the variant so this case can't silently drift onto another template.
     expect(span).toContain('# Memory\n');
-    expect(span).not.toContain('# Work Logging (minimal)');
+    expect(span).not.toContain('# Memory (minimal)');
   });
 
   it('--minimal block is byte-identical between the two files', async () => {
     seedBothTargets();
     await runInit(['--minimal']);
     const span = expectSpansIdentical(BEGIN_MARKER, END_MARKER);
-    expect(span).toContain('# Work Logging (minimal)');
+    expect(span).toContain('# Memory (minimal)');
   });
 
   it('stays identical when a re-run replaces an existing block in place', async () => {

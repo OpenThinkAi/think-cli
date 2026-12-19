@@ -53,16 +53,19 @@ export function parseEntryDate(value: unknown): string {
   const text = typeof value === 'string' ? value.trim() : '';
   const bare = /^\d{4}-\d{2}-\d{2}$/.test(text);
   const full = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(text);
+  const refused = `invalid date ${JSON.stringify(value)}`;
+  const wanted = `${refused}: use YYYY-MM-DD, or a full ISO-8601 time with a zone`;
+  if (!bare && !full) throw new Error(wanted);
+  // `new Date` rolls 30 February over to March; a day must come back as given.
+  const day = new Date(`${text.slice(0, 10)}T00:00:00Z`);
   const date = new Date(bare ? `${text}T12:00:00` : text);
-  const [year, month, day] = text.slice(0, 10).split('-').map(Number);
-  const realDay = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10) === text.slice(0, 10);
-  if (!(bare || full) || Number.isNaN(date.getTime()) || !realDay) {
-    throw new Error(`invalid date ${JSON.stringify(value)}: use YYYY-MM-DD, or a full ISO-8601 time with a zone`);
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== text.slice(0, 10) || Number.isNaN(date.getTime())) {
+    throw new Error(wanted);
   }
   // Today before noon is a date that has arrived; store it as now.
   const now = new Date();
   if (bare && date > now && date.toDateString() === now.toDateString()) return now.toISOString();
-  if (date > now) throw new Error(`invalid date ${JSON.stringify(value)}: it is in the future`);
+  if (date > now) throw new Error(`${refused}: it is in the future`);
   return date.toISOString();
 }
 

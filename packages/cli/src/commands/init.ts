@@ -54,20 +54,20 @@ Do not record commits, pushes, deploys, closed tickets or progress. Git and the 
 **Privacy: what leaves the machine.** \`think sync\` and \`think event\` write to your local cortex only — nothing is sent anywhere at write time. \`think recall\` and \`think tag\` run on this machine, and tags never leave it.
 `;
 
-// `--minimal` template: only explicit shipped outcomes, no decision example,
-// no per-verb breakdown. Same vocabulary rules as the default template —
-// see the forbidden-vocabulary tests.
-const MINIMAL_WORKLOG_BLOCK = `# Work Logging (minimal)
+// `--minimal` template: agents write only when the user asks them to, and the
+// block says nothing about recall or tags. Same vocabulary rules as the default
+// template — see the forbidden-vocabulary tests.
+const MINIMAL_WORKLOG_BLOCK = `# Memory (minimal)
 
-When you ship a change, log the outcome:
+When the user asks you to remember something, write it down:
 
 \`\`\`
-think sync "shipped X" --silent
+think event "what happened and why it matters" --silent
 \`\`\`
 
-That's all. Don't run \`think sync\` for exploration, debugging, decisions that weren't acted on, or anything mid-conversation.
+That's all. Don't write anything they did not ask you to remember.
 
-**Privacy: what leaves the machine.** Entries write to your local cortex only — nothing is sent anywhere at write time. The minimal template keeps what's logged narrow by design — augment with the default template (\`think init --yes\`) if you want richer logging later.
+**Privacy: what leaves the machine.** Entries write to your local cortex only — nothing is sent anywhere at write time.
 `;
 
 // Fingerprint that identifies a pre-marker (legacy) think block written by an
@@ -105,7 +105,7 @@ export const DISCLOSURE_YELLOW_LINES: readonly string[] = [
 
 export const DISCLOSURE_DIM_LINES: readonly string[] = [
   'This template (the non-minimal default) has agents recall before significant work, tag the few memories that had real value, and write down only what would still matter months from now.',
-  'To skip this prompt: `think init --yes` (this template) or `think init --minimal` (more conservative).',
+  'To skip this prompt: `think init --yes` (this template) or `think init --minimal` (write only when you ask to remember something).',
 ];
 
 // Pre-write disclosure of what the block asks agents to do and what stays on
@@ -368,7 +368,7 @@ export const initCommand = new Command('init')
   .description('Set up CLAUDE.md (and AGENTS.md) for auto-logging')
   .option('-d, --dir <path>', 'Target directory for CLAUDE.md')
   .option('-y, --yes', 'Skip confirmation, use defaults')
-  .option('--minimal', 'Write a conservative work-log template that logs only explicit shipped outcomes — no decision narration. Skips the disclosure prompt.')
+  .option('--minimal', 'Write a narrower block: agents write only when you ask them to remember something, with nothing about recall or tags. Skips the disclosure prompt.')
   .option('--retro', 'Retired in 4.0. Prints a note and writes nothing.')
   .option('--cortex <name>', 'Retired in 4.0 along with --retro; ignored.')
   .option('--recall <mode>', `How the block tells agents to recall: ${RECALL_MODES.join(', ')}, or auto (follow what is installed). Saved as recall.mode and kept by \`think update\`.`)
@@ -489,11 +489,11 @@ Recall paragraph:
     const recall = currentRecall(targetDir);
 
     const block = buildBlock(opts.minimal === true, recall.variant);
-    const label = opts.minimal ? 'minimal work logging' : 'work logging';
+    const label = opts.minimal ? 'minimal memory' : 'memory';
     const kind: BlockKind = opts.minimal ? 'minimal' : 'work-log';
 
     if (opts.minimal) {
-      console.log(chalk.dim('Writing the minimal work-log template — no decision example, no per-verb breakdown.'));
+      console.log(chalk.dim('Writing the minimal block: agents write only when you ask them to remember something.'));
     }
 
     const claudePath = path.join(targetDir, 'CLAUDE.md');

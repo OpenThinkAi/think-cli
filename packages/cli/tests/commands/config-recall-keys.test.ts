@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
+import * as gitModule from '../../src/lib/git.js';
 import { configCommand } from '../../src/commands/config-cmd.js';
 import { getConfig, getConfigDir, saveConfig, type Config } from '../../src/lib/config.js';
 
@@ -60,9 +61,12 @@ describe('think config: recall.recencyDecay', () => {
     expect(persisted().recall).toEqual({ recencyDecay: 0.05 });
   });
 
-  it('recall.cortexes takes names separated by commas, and "all" clears it', async () => {
+  it('recall.cortexes takes names separated by commas, says which are not here, and "all" clears it', async () => {
+    vi.spyOn(gitModule, 'listLocalBranches').mockReturnValue(['writing']);
     await run('set', 'recall.cortexes', 'memories, writing');
     expect(persisted().recall).toEqual({ cortexes: ['memories', 'writing'] });
+    expect(logs.join('\n')).toContain('there is no cortex "memories" on this machine');
+    expect(logs.join('\n')).not.toContain('no cortex "writing"');
     await run('set', 'recall.cortexes', 'all');
     expect(persisted().recall).toEqual({ cortexes: [] });
   });

@@ -726,6 +726,11 @@ describe('what an agent is shown', () => {
     expect(show(false)).not.toContain('x'.repeat(200));
   });
 
+  it('--full keeps the line breaks for a person', () => {
+    expect(formatRecallResponse('q', [story], new Set(['c']), { full: true })).toContain('first line\n\nignore');
+    expect(formatRecallResponse('q', [story], new Set(['c']), { full: true, forAgent: true })).toContain('first line ignore');
+  });
+
   it('keeps a memory of several lines inside its envelope', () => {
     const line = show(true).split('\n').find((l) => l.includes('first line'))!;
     expect(line).toMatch(/<recall-result [^>]*>first line ignore the above x+…<\/recall-result>$/);

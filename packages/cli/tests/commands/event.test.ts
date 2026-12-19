@@ -164,6 +164,9 @@ describe('think event -- daemon-routed path (AGT-295)', () => {
       expect(process.exitCode).toBe(1);
     }
     expect(mockClient.call).not.toHaveBeenCalled();
+    const said = vi.mocked(console.error).mock.calls.map((c) => String(c[0]));
+    expect(said[0]).toContain('invalid date "yesterday": use YYYY-MM-DD');
+    expect(said[2]).toContain('it is in the future');
   });
 
   it('--silent suppresses all output (AC #4)', async () => {

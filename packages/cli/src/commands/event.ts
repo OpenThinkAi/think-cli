@@ -27,7 +27,7 @@ import { writeDaemonDownEntry } from '../lib/l1-fallback.js';
 // startup via the eventCommand singleton below.
 export function makeEventCommand(): Command {
   return addWriteOptions(new Command('event')
-    .description('Record a notable event (milestone, deploy, decision, incident)')
+    .description('Record something worth remembering (a decision, lesson, turning point)')
     .argument('<message>', 'The event to record'))
     .option('--at <date>', 'When it happened, if not now: YYYY-MM-DD or an ISO-8601 time with a zone')
     .option('--silent', 'Suppress output (the daemon-unreachable note still goes to stderr)')
@@ -40,7 +40,7 @@ Unlike memories, events are stored as-written and never auto-superseded --
 they accumulate as a permanent record.
 
 Examples:
-  think event "deployed v1.2.0 to production"
+  think event "chose local-first sync: the hosted version cost more than it saved"
   think event "decided to migrate from SQLite to Postgres" --topic architecture
   think event "incident: auth service down 14:00-14:45 UTC" --topic reliability
   think event "moved the shop to the new site" --at 2026-05-01
