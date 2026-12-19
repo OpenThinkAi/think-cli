@@ -30,31 +30,26 @@ const RETRO_END_MARKER = '<!-- think:retro:end -->';
 // about memory: when to recall (the recall paragraph) and to tag the few
 // recalled memories that had real value. It does not tell them to run
 // `think about` after tagging: the tagged memories are already in that
-// agent's context. Retros and `think brief` are retired, so writing is
-// `think sync` and `think event`. The privacy paragraph names what stays on
+// agent's context. The block does not ask for a work log: writing is
+// `think event`, for what is worth remembering. The privacy paragraph names what stays on
 // the machine; there is no compaction to describe.
 //
 // The first paragraph is the recall paragraph (think-cli#126). It says how
 // context reaches the agent on THIS machine, so it is filled in per variant
 // by `worklogBlock` from `lib/recall-mode.ts`; everything after it is fixed.
-const worklogBlock = (recall: RecallVariant): string => `# Work Logging
+const worklogBlock = (recall: RecallVariant): string => `# Memory
 
 ${recallParagraph(recall)}
 
 When memories from a recall had real value for what you searched, tag them: run \`think tag "<search text>" <id>...\` with the exact search text you recalled with and the ids the response printed. Tag few, not all: only the memories that had real value, not everything recall returned and not everything relevant. You can tag straight away or later, while the response is still in context.
 
-Writing:
-
-- \`think sync "<content>"\` — work stream. Use after shipping a change (commit pushed, PR opened, deploy completed).
-- \`think event "<content>"\` — notable thing happened. Use for milestones, decisions, incidents.
-
-Both write to your home cortex (the active one, or \`-C <name>\`).
-
-Log a decision with \`think event\`, not narration inside \`think sync\`:
+think holds what is worth remembering, not a log of work. Write with \`think event\` when the user asks you to remember something, or when something happened that would still matter months from now: a decision that sets a direction, a lesson learned the hard way, a turning point. Say what happened and why it mattered, so someone who was not there would understand:
 
 \`\`\`
-think event "Decided against X because Y" --silent
+think event "Dropped the weekly email: owners never opened it, and answering replies took longer than writing it" --silent
 \`\`\`
+
+Do not record commits, pushes, deploys, closed tickets or progress. Git and the issue tracker hold those. Most sessions have nothing to write.
 
 **Privacy: what leaves the machine.** \`think sync\` and \`think event\` write to your local cortex only — nothing is sent anywhere at write time. \`think recall\` and \`think tag\` run on this machine, and tags never leave it.
 `;
@@ -103,13 +98,13 @@ export function buildBlock(minimal: boolean, recall: RecallVariant): string {
 // vocabulary/content directly instead of having to drive the TTY prompt
 // through readline end-to-end.
 export const DISCLOSURE_YELLOW_LINES: readonly string[] = [
-  'Heads up: this writes a CLAUDE.md block instructing Claude Code to run `think recall` before significant work, `think tag` on recalled memories that had real value, and `think sync`/`think event` on shipped outcomes and decisions.',
+  'Heads up: this writes a CLAUDE.md block instructing Claude Code to run `think recall` before significant work, `think tag` on recalled memories that had real value, and `think event` for the few things worth remembering.',
   'Entries write to your local cortex only; nothing is sent anywhere at write time.',
   '`think recall` and `think tag` run on this machine, and tags never leave it.',
 ];
 
 export const DISCLOSURE_DIM_LINES: readonly string[] = [
-  'This template (the non-minimal default) has agents recall before significant work, tag the few memories that had real value, and log shipped outcomes + decisions, no conversational deliberation.',
+  'This template (the non-minimal default) has agents recall before significant work, tag the few memories that had real value, and write down only what would still matter months from now.',
   'To skip this prompt: `think init --yes` (this template) or `think init --minimal` (more conservative).',
 ];
 

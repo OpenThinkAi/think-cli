@@ -181,7 +181,7 @@ think delete --restore del-20261130-3f9a2c1b                                # un
 `think init` writes a managed block into `CLAUDE.md` (and `AGENTS.md` if present) that tells agents to run `think recall` at the start of a session and before anything significant, to run `think tag` with the search text and the ids of the few recalled memories that had real value (not all of them), and to log outcomes with `think sync` and decisions with `think event`.
 
 ```bash
-think init                                 # work-log block in ~/CLAUDE.md
+think init                                 # memory block in ~/CLAUDE.md
 think init --minimal                       # conservative variant: explicit shipped outcomes only
 think init --list                          # every file that currently has a managed block
 think init --yes --recall cli              # no hook, no MCP server: agents run `think recall`

@@ -64,7 +64,7 @@ import { getConfig, MAX_ABOUT_LIMIT, type AboutConfig, type TrustTier } from '..
 import { cosine } from '../lib/cosine.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { getIndexDbPath } from '../lib/paths.js';
-import { accessibleCortexNames, deriveProvenance, deriveTrustTier } from './recall.js';
+import { defaultSearchCortexNames, deriveProvenance, deriveTrustTier } from './recall.js';
 import { getSessionSeenIds } from './session-searches.js';
 
 /** Most memories returned when neither the call nor config says (D-38). */
@@ -156,7 +156,7 @@ function parseParams(params: Record<string, unknown>, cfg: AboutConfig | undefin
 /** The cortexes `think recall` searches by default, keeping those with an index. */
 function candidateCortexes(activeCortex: string | undefined): string[] {
   const out: string[] = [];
-  for (const name of accessibleCortexNames(activeCortex, 'think about')) {
+  for (const name of defaultSearchCortexNames(activeCortex, 'think about')) {
     try {
       if (fs.existsSync(getIndexDbPath(name))) out.push(name);
     } catch {

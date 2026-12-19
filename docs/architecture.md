@@ -160,7 +160,7 @@ A tag is one row: one search attached to one memory.
 ```
 # Writes
 think sync "<content>" [--topic <t>]         # kind=memory
-think event "<content>" [--topic <t>]        # kind=event
+think event "<content>" [--topic <t>] [--at <date>]  # kind=event
 think retro "<content>" [--topic <t>]        # kind=memory, plus topic repo:<git repo> (or --context)
 
 # Reads
@@ -183,13 +183,13 @@ think reindex [<cortex>]                     # rebuild L2 from L1 (tags are kept
 
 **`--scope` values:**
 
-- `accessible` (default) — all locally-cloned cortexes (any cortex whose L1 repo branch exists locally)
+- `accessible` (default) — the cortexes named in `recall.cortexes`, or every local cortex when it is not set (any cortex whose L1 repo branch exists locally). `think about` and the hook search the same ones
 - `active` — the active cortex only
-- `all` — same as `accessible`; reserved for future cross-peer remote federation
+- `all` — every local cortex, whatever `recall.cortexes` says
 
 **`--topic`:** Multiple `--topic` flags are accepted on a write; the entry carries all supplied topics (e.g. `think sync "..." --topic cli --topic daemon`).
 
-**Recall output:** a first line `search: "<search text>"`, then the top 8 entries, grouped by kind, each with its date, a short id, kind, cortex provenance when cross-cortex, and a 200-character headline (`--full` lifts the truncation). A short id is the id's first eight characters, lengthened until no other live memory in any cortex `think tag` searches shares it, so every id printed can be passed to `think tag`. The agent-facing form (piped output, or `--for-agent`) wraps each entry in a `<recall-result>` envelope and ends with one line giving the `think tag` command with the search text filled in. The `search:` line and the tag line are think's own text and sit outside every envelope; the memory text inside is untrusted. `--json` prints one object, `{"search": "<search text>", "results": [...]}`.
+**Recall output:** a first line `search: "<search text>"`, then the top 8 entries, grouped by kind, each with its date, a short id, kind, cortex provenance when cross-cortex, and its first 200 characters, or 2,000 in the agent-facing form (`--full` lifts the limit). A short id is the id's first eight characters, lengthened until no other live memory in any cortex `think tag` searches shares it, so every id printed can be passed to `think tag`. The agent-facing form (piped output, or `--for-agent`) wraps each entry in a `<recall-result>` envelope and ends with one line giving the `think tag` command with the search text filled in. The `search:` line and the tag line are think's own text and sit outside every envelope; the memory text inside is untrusted. `--json` prints one object, `{"search": "<search text>", "results": [...]}`.
 
 **About output:** the tagged memories, in the same form whoever runs it, with no ids. What `think about` returns cannot be tagged: tags come only from a recall an agent ran. With nothing to return it prints nothing and exits 0.
 

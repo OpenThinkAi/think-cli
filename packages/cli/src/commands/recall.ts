@@ -252,7 +252,7 @@ export const recallCommand = new Command('recall')
   .option('--all', 'Dump all recent memories + long-term events (ignores query for memories)')
   .option('--days <n>', 'Days of memories to include (only with --all)', '14')
   .option('--limit <n>', 'Max results to return (default: 8)', String(DEFAULT_RECALL_LIMIT))
-  .option('--full', 'Lift the 200-char truncation')
+  .option('--full', 'Show each entry in full (default: the first 200 characters, or 2,000 when an agent reads the output)')
   .option('--json', 'Emit one JSON object: {"search": "<search text>", "results": [one object per entry]}; incompatible with --all')
   // think 4.0 (D-1, D-29): recall hides nothing, so the flag has nothing left
   // to include. Still accepted so existing scripts keep working; it prints a
@@ -328,7 +328,7 @@ export const recallCommand = new Command('recall')
   .addOption(
     new Option(
       '--scope <value>',
-      'Federation scope: active = single cortex; accessible = all your cortexes (default); all = future remote peers',
+      'Which cortexes to search: accessible = the ones in recall.cortexes, or all of them when it is not set (default); all = every local cortex; active = the active cortex',
     )
       .choices(['active', 'accessible', 'all'])
       .default('accessible'),
@@ -516,16 +516,6 @@ Response shape (AGT-2839):
       }
 
       if (client !== null) {
-        // --scope all is documented as "future remote peers" but is not yet
-        // wired to remote-peer federation. The daemon treats it identically
-        // to --scope accessible. Warn loudly so users don't infer that
-        // remote-peer federation is happening silently.
-        if (scope === 'all') {
-          console.warn(chalk.yellow(
-            "note: --scope all is not yet wired to remote-peer federation; behaves like --scope accessible (queries all locally-cloned cortexes).",
-          ));
-        }
-
         const rpcParams: Record<string, unknown> = { query, limit, scope, source: 'recall' };
         const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
         if (sessionId) rpcParams['session_id'] = sessionId;

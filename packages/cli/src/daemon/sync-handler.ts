@@ -42,6 +42,7 @@ import {
   storedKind,
   validateEntryFields,
   type EntryKind,
+  parseEntryDate,
 } from '../lib/l1-entry.js';
 
 // ---------------------------------------------------------------------------
@@ -53,6 +54,8 @@ export interface SyncParams {
   content: string;
   kind: EntryKind;
   topics?: string[];
+  /** When it happened, ISO-8601. Default: now. Never later than now. */
+  ts?: string;
   /**
    * When true, the push-debouncer schedules the local git commit but skips
    * the remote push for this write cycle. Intended for AGT-293 offline mode
@@ -86,7 +89,7 @@ export interface SyncResult {
  * Throws `Error` with a user-readable message that names the offending field.
  */
 function validateSyncParams(raw: Record<string, unknown>): SyncParams {
-  const { cortex, content, kind, topics, skipPush } = raw;
+  const { cortex, content, kind, topics, ts, skipPush } = raw;
 
   if (typeof cortex !== 'string' || cortex.length === 0) {
     throw new Error("invalid field 'cortex': must be a non-empty string");
@@ -106,6 +109,7 @@ function validateSyncParams(raw: Record<string, unknown>): SyncParams {
     // line and the L2 row both say `memory`.
     kind: storedKind(kind as EntryKind),
     topics: parsedTopics,
+    ts: ts === undefined ? undefined : parseEntryDate(ts),
     skipPush: skipPush === true,
   };
 }
@@ -147,7 +151,7 @@ function cortexExists(cortexName: string): boolean {
 export async function handleSync(params: Record<string, unknown>): Promise<SyncResult> {
   // --- validation ---
   // validateSyncParams throws Error with a user-readable message on failure.
-  const { cortex, content, kind, topics, skipPush } = validateSyncParams(params);
+  const { cortex, content, kind, topics, skipPush, ts: givenTs } = validateSyncParams(params);
 
   if (!cortexExists(cortex)) {
     throw new Error(`cortex '${cortex}' not found; run: think cortex create ${cortex}`);
@@ -160,7 +164,7 @@ export async function handleSync(params: Record<string, unknown>): Promise<SyncR
 
   // --- build L1 entry ---
   const id = uuidv7();
-  const ts = new Date().toISOString();
+  const ts = givenTs ?? new Date().toISOString();
   const config = getConfig();
   const author = config.cortex?.author ?? 'unknown';
   const origin_peer_id = getPeerId();

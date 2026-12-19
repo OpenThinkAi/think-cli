@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { sanitizeName } from '../lib/paths.js';
 import chalk from 'chalk';
 import { getConfig, saveConfig, retiredKeysNotedThisProcess, MAX_ABOUT_LIMIT, type Config, type LlmProviderConfig } from '../lib/config.js';
 import { RETIRED_CONFIG_KEYS, retiredConfigKey, retiredKeyNote } from '../lib/retired-settings.js';
@@ -43,6 +44,8 @@ const LIVE_KEYS = [
   // How hard `think recall` favours recent entries; 0 turns it off. Also read
   // on every call.
   'recall.recencyDecay',
+  // Which cortexes recall and about search by default. Read on every call.
+  'recall.cortexes',
 ];
 
 /**
@@ -458,11 +461,25 @@ configCommand.addCommand(new Command('set')
       }
     }
 
+    // A comma-separated list of cortex names; "all" clears it.
+    let names: string[] | undefined;
+    if (key === 'recall.cortexes') {
+      names = value.trim() === 'all' ? [] : value.split(',').map((n) => n.trim()).filter((n) => n.length > 0);
+      try {
+        if (names.length === 0 && value.trim() !== 'all') throw new Error('empty');
+        names.forEach((n) => sanitizeName(n));
+      } catch {
+        console.error(chalk.red(`Invalid value for ${key}: must be cortex names separated by commas, or "all" (got: ${JSON.stringify(value)})`));
+        process.exit(1);
+      }
+    }
+
     const config = getConfig();
 
     // Parse value
     let parsed: unknown = value;
-    if (numberRule !== undefined) parsed = asNumber;
+    if (names !== undefined) parsed = names;
+    else if (numberRule !== undefined) parsed = asNumber;
     else if (value === 'true') parsed = true;
     else if (value === 'false') parsed = false;
     else if (/^\d+$/.test(value)) parsed = parseInt(value, 10);

@@ -44,6 +44,29 @@ export const MAX_TOPICS = 20;
 export const MAX_TOPIC_LENGTH = 128;
 
 /**
+ * The date given for an entry that records something earlier (`think event
+ * --at`), as the ISO-8601 UTC string entries are stored with. A bare date
+ * means noon that day, local time, so it stays that day in any nearby zone.
+ * Throws when it is not a date, or is later than now.
+ */
+export function parseEntryDate(value: unknown): string {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const bare = /^\d{4}-\d{2}-\d{2}$/.test(text);
+  const full = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(text);
+  const date = new Date(bare ? `${text}T12:00:00` : text);
+  const [year, month, day] = text.slice(0, 10).split('-').map(Number);
+  const realDay = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10) === text.slice(0, 10);
+  if (!(bare || full) || Number.isNaN(date.getTime()) || !realDay) {
+    throw new Error(`invalid date ${JSON.stringify(value)}: use YYYY-MM-DD, or a full ISO-8601 time with a zone`);
+  }
+  // Today before noon is a date that has arrived; store it as now.
+  const now = new Date();
+  if (bare && date > now && date.toDateString() === now.toDateString()) return now.toISOString();
+  if (date > now) throw new Error(`invalid date ${JSON.stringify(value)}: it is in the future`);
+  return date.toISOString();
+}
+
+/**
  * One L1 JSONL line, deserialized.
  *
  * `supersedes` and `compacted_from` are set by AGT-299 compaction; `decisions`

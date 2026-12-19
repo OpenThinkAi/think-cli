@@ -61,7 +61,7 @@ describe('recall paragraph variants', () => {
       expect(paragraph).not.toContain('You don\'t need to manually run');
       expect(paragraph).not.toContain('auto-injected');
     }
-    expect(buildBlock(false, 'both')).toContain(`# Work Logging\n\n${recallParagraph('both')}\n\n`);
+    expect(buildBlock(false, 'both')).toContain(`# Memory\n\n${recallParagraph('both')}\n\n`);
   });
 
   it('says what each variant needs to say', () => {
@@ -359,7 +359,7 @@ describe('recall mode on a machine', () => {
     try {
       // Already on the cli paragraph, but behind the template elsewhere.
       const driftedPath = path.join(drifted, 'CLAUDE.md');
-      upsertBlock(driftedPath, buildBlock(false, 'cli').replace('Writing:', 'Writing (old):'), WORKLOG_UPSERT);
+      upsertBlock(driftedPath, buildBlock(false, 'cli').replace('not a log of work', 'not a diary'), WORKLOG_UPSERT);
       recordBlockWrite(driftedPath, 'work-log', WORKLOG_UPSERT.beginMarker, WORKLOG_UPSERT.endMarker);
       // Registered with a marker pair the current template no longer uses.
       const gonePath = path.join(gone, 'CLAUDE.md');
@@ -383,7 +383,7 @@ describe('recall mode on a machine', () => {
       // One file holding a drifted work-log block and a retro block an
       // earlier version wrote: its path is in `refreshed` once for each.
       const otherPath = path.join(other, 'CLAUDE.md');
-      upsertBlock(otherPath, buildBlock(false, 'cli').replace('Writing:', 'Writing (old):'), WORKLOG_UPSERT);
+      upsertBlock(otherPath, buildBlock(false, 'cli').replace('not a log of work', 'not a diary'), WORKLOG_UPSERT);
       writeFileSync(
         otherPath,
         readFileSync(otherPath, 'utf-8') + `\n${RETRO_UPSERT.beginMarker}\nold retro body\n${RETRO_UPSERT.endMarker}\n`,
@@ -515,7 +515,7 @@ describe('recall mode on a machine', () => {
     const claudePath = plantBlock('both');
     writeFileSync(
       claudePath,
-      readFileSync(claudePath, 'utf-8').replace('Writing:', 'Writing (old):'),
+      readFileSync(claudePath, 'utf-8').replace('not a log of work', 'not a diary'),
       'utf-8',
     );
     const result = refreshRegisteredBlocks();

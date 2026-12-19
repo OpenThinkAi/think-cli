@@ -118,6 +118,17 @@ async function readL1Lines(_home: string, cortex: string): Promise<Record<string
 // ---------------------------------------------------------------------------
 
 describe('sync handler (AGT-286)', () => {
+  it('stores the date it is given in L1 and L2, and refuses one in the future', async () => {
+    const { handleSync } = await import('../../src/daemon/sync-handler.js');
+    const { getCortexDb } = await import('../../src/db/engrams.js');
+    const base = { cortex: cortexName, content: 'it happened in May', kind: 'event' };
+    const { entry_id } = await handleSync({ ...base, ts: '2026-05-01T15:00:00.000Z' });
+    expect((await readL1Lines(thinkHome, cortexName))[0]['ts']).toBe('2026-05-01T15:00:00.000Z');
+    expect(getCortexDb(cortexName).prepare('SELECT ts FROM memories WHERE id = ?').get(entry_id)).toEqual({ ts: '2026-05-01T15:00:00.000Z' });
+    await expect(handleSync({ ...base, ts: '2999-01-01' })).rejects.toThrow('in the future');
+    expect(await readL1Lines(thinkHome, cortexName)).toHaveLength(1);
+  });
+
   it('stores a memory in L1 and L2 with embedding non-null', async () => {
     const { handleSync } = await import('../../src/daemon/sync-handler.js');
     const { getCortexDb } = await import('../../src/db/engrams.js');

@@ -153,6 +153,19 @@ describe('think event -- daemon-routed path (AGT-295)', () => {
     expect(callArgs['topics']).toBeUndefined();
   });
 
+  it('--at records when it happened; a date that is wrong or in the future is refused before anything is written', async () => {
+    const mockClient = makeMockClient();
+    vi.spyOn(daemonClientModule, 'connectDaemon').mockResolvedValue(mockClient);
+    await makeProgram().parseAsync(['node', 'think', '-C', 'c', 'event', 'moved', '--at', '2026-05-01T09:00:00-06:00']);
+    expect(mockClient.call).toHaveBeenCalledWith('sync', expect.objectContaining({ ts: '2026-05-01T15:00:00.000Z' }));
+    mockClient.call.mockClear();
+    for (const bad of ['yesterday', '2026-02-30', '2999-01-01', '2026-05-01T09:00']) {
+      await makeProgram().parseAsync(['node', 'think', '-C', 'c', 'event', 'x', '--at', bad]);
+      expect(process.exitCode).toBe(1);
+    }
+    expect(mockClient.call).not.toHaveBeenCalled();
+  });
+
   it('--silent suppresses all output (AC #4)', async () => {
     const mockClient = makeMockClient();
     vi.spyOn(daemonClientModule, 'connectDaemon').mockResolvedValue(mockClient);
