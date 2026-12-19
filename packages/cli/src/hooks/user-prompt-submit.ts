@@ -16,8 +16,9 @@
  *
  * What it never does:
  *   - search. It does not call recall, and the user's message is not a search
- *     text (D-16, D-17). Only the message's length is used, to decide whether
- *     it is substantial enough for the no-recall line (D-21);
+ *     text (D-16, D-17). Only two things about the message are used: its
+ *     length, to decide whether it is substantial enough for the no-recall
+ *     line (D-21), and how it starts, to leave automated messages alone;
  *   - write. It writes no tag and nothing to disk (D-16); the one thing it
  *     notes is which memories it injected, in the daemon's memory (D-18);
  *   - show a memory id. The injected text carries none, so an injected memory
@@ -55,7 +56,8 @@
  *   { hook_event_name: "UserPromptSubmit"; prompt: string; session_id: string;
  *     transcript_path: string; cwd: string }
  *
- * `session_id` is read, and `prompt` only for its trimmed length.
+ * `session_id` is read, and `prompt` only for its trimmed length and whether it
+ * starts like an automated message.
  *
  * Or, after a compaction (registered with the `compact` matcher):
  *   { hook_event_name: "SessionStart"; source: "compact"; session_id: string;
@@ -108,10 +110,31 @@ export const HOOK_ABOUT_LIMIT = 5;
 
 /**
  * Most search texts asked about on one prompt: the session's most recent
- * distinct ones. A long session can run hundreds of recalls; the recent ones
- * say what it is working on now, and the bound keeps the lookup quick.
+ * distinct ones. They say what the session is working on now. Asking about
+ * more keeps bringing memories for subjects the session has left: in a blind
+ * grading of 58 real injections, three searches kept all 8 memories that were
+ * used and dropped half of the 101 that were off topic at twenty.
  */
-export const HOOK_MAX_SEARCHES = 20;
+export const HOOK_MAX_SEARCHES = 3;
+
+/**
+ * How a message starts when Claude Code or another agent sent it, not the
+ * user: a background task finishing, or a subagent's report. The agent is
+ * picking up work already under way, so nothing is injected; the next message
+ * from the user gets whatever is new.
+ */
+const AUTOMATED_MESSAGE_STARTS = [
+  '<task-notification>',
+  '<agent-message',
+  'Another Claude session sent a message:',
+  '[SYSTEM NOTIFICATION',
+];
+
+/** Whether a message was sent by the harness or another agent, judged by how it starts. */
+export function isAutomatedMessage(prompt: string): boolean {
+  const text = prompt.trimStart();
+  return AUTOMATED_MESSAGE_STARTS.some((start) => text.startsWith(start));
+}
 
 /**
  * Time budget in milliseconds for the two daemon calls together.
@@ -212,8 +235,8 @@ export async function main(
   stdout?: NodeJS.WritableStream,
 ): Promise<void> {
   // ── 1. Read + parse stdin ─────────────────────────────────────────────────
-  // The session id is taken, and the message only for its trimmed length
-  // (D-21). It is never a search text (D-17).
+  // The session id is taken, and the message only for its trimmed length (D-21)
+  // and whether it is automated. It is never a search text (D-17).
   let sessionId: string;
   let substantial = false;
   let compacted = false;
@@ -236,8 +259,11 @@ export async function main(
       }
       compacted = true;
     }
-    // The message is used for its length only (D-21), never as a search.
     const prompt = parsed['prompt'];
+    if (!compacted && typeof prompt === 'string' && isAutomatedMessage(prompt)) {
+      writeEmpty(stdout);
+      return;
+    }
     substantial = typeof prompt === 'string' && prompt.trim().length >= NOTICE_MIN_PROMPT_LENGTH;
   } catch {
     // Malformed stdin — fail open, don't block the prompt.

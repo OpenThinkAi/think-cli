@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.4] — 2026-12-19
+
+### Changed
+
+- **Recall's recency is relative to the other matches for the search, across all cortexes.** It used to be counted within each cortex, so the last notes of every dormant cortex came back on almost any search, while entries in a busy cortex lost half their weight within hours. Now the newest of the closest matches keeps its score, the oldest loses `recall.recencyDecay`, and the rest fall in between.
+- **`recall.recencyDecay` means something else.** It is now the most that age can take off a similarity score, not an exponential rate. The default is still `0.05` and `0` still turns recency off. If you set another value, choose it again: candidates mostly score between 0.6 and 0.8, so 0.2 or more makes recency outrank similarity.
+- **The prompt hook looks up the session's three most recent searches, not twenty.** Older searches kept adding memories for subjects the session had left.
+- **The prompt hook adds nothing to automated messages**: a finished background task or a subagent's report.
+
 ## [4.0.0-rc.3] — 2026-12-09
 
 ### Added

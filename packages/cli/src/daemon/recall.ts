@@ -31,7 +31,7 @@
  *
  * Relevance floor (AGT-456, design doc §5 M2):
  *   Candidates whose RAW cosine similarity is below config.recall.relevanceFloor
- *   (default 0.6) are excluded BEFORE recency reweighting, so a sparse cortex
+ *   (default 0.6) are excluded BEFORE recency, so a sparse cortex
  *   returns zero entries instead of a top-K of garbage-tier matches. The floor
  *   does NOT apply to the FTS-fallback path (no cosine to compare), and the
  *   config-default floor does NOT apply to constrained recall (kind/topic/since
@@ -44,15 +44,18 @@
  *   like one. Recall applies no boost or penalty from curator state and
  *   records no retro statistics.
  *
- * Recency weighting (AGT-291):
- *   score = cosine × exp(-decay × (max_seq - entry_seq))
+ * Recency (D-26):
+ *   score = cosine (+ context boost) - recencyDecay × age_rank
  *
- * `max_seq` is MAX(activity_seq) for the cortex — a single cheap query served by
- * the descending idx_entries_activity_seq index on the memories table (AGT-270 /
- * migration 13 in engrams.ts). `decay` defaults to
- * 0.05, which gives ~50% weight at seq_distance=14 and ~25% at seq_distance=28,
- * so the most recent ~20 entries always dominate regardless of corpus age or
- * wall-clock spread. Tunable via config.recall.recencyDecay.
+ * `age_rank` is an entry's place by date among the candidates for this search:
+ * 0 for the newest, 1 for the oldest. The candidates are the closest
+ * `limit × RECENCY_OVERFETCH_FACTOR` entries, pooled across every cortex
+ * searched, so an entry is only ever compared with other entries that match
+ * the same search. Tunable via config.recall.recencyDecay (default 0.05).
+ *
+ * Until 4.0.0-rc.3 recency was exp(-decay × entries written since) within
+ * each cortex. That gave the last notes of every dormant cortex full weight on
+ * every search, and discounted a busy cortex's entries by half within hours.
  *
  * For the sqlite-vec engine, ANN search returns candidates sorted by vector
  * distance only — there is no per-row metadata hook inside the KNN scan. We
@@ -115,10 +118,10 @@ function isEmbedModelUnavailable(msg: string): boolean {
 // with moderate cosine can displace old-but-high-cosine entries.
 const RECENCY_OVERFETCH_FACTOR = 5;
 
-// Default decay constant. At 0.05:
-//   seq_distance=0  → weight=1.00
-//   seq_distance=14 → weight≈0.50
-//   seq_distance=28 → weight≈0.25
+// Default recency weight: the most that age can take off a score. The oldest
+// candidate loses this much, the newest nothing. Kept small relative to the
+// cosine spread among candidates (about 0.6 to 0.8), so recency settles close
+// calls and does not outrank a clearly closer match.
 const DEFAULT_DECAY = 0.05;
 
 // Default absolute cosine-similarity floor (AGT-456 / design doc §5 M2).
@@ -132,10 +135,10 @@ const DEFAULT_RELEVANCE_FLOOR = 0.6;
 // When recall is given a `context` (the repo the caller is working in), entries
 // tagged `repo:<context>` (what `think retro` writes) get an additive boost so
 // memories about the current codebase surface first — WITHOUT hard-filtering
-// out memories about other repos. Additive and applied after
-// recency weighting; a row without the matching
-// `repo:` topic gets no term, so ranking degrades gracefully to cosine ×
-// recency. Config-tunable via config.recall.contextBoost (0 to
+// out memories about other repos. Additive, and applied
+// before recency; a row without the matching
+// `repo:` topic gets no term, so ranking degrades gracefully to cosine
+// and recency. Config-tunable via config.recall.contextBoost (0 to
 // disable). Kept small relative to the cosine spread.
 const DEFAULT_CONTEXT_BOOST = 0.1;
 
@@ -472,8 +475,9 @@ export interface RecallEntry {
   /** Raw cosine similarity in [−1, 1] before recency weighting. 0 in FTS fallback mode. */
   similarity: number;
   /**
-   * Final ranking score: cosine × exp(-decay × (max_seq - entry_seq)).
-   * Equals `similarity` when activity_seq is unavailable (pre-AGT-291 rows).
+   * Final ranking score: similarity, plus the context boost, less up to
+   * `recall.recencyDecay` for age relative to the other candidates (see
+   * {@link rankCandidates}). The newest candidate loses nothing.
    * 0 in FTS fallback mode (rank is determined by FTS5 engine, not this field).
    */
   score: number;
@@ -690,7 +694,7 @@ interface ParsedRecallParams {
   decay: number;
   /**
    * Absolute cosine-similarity floor (AGT-456). Candidates with raw cosine
-   * below this are excluded before recency reweighting. Inapplicable to the
+   * below this are excluded before recency. Inapplicable to the
    * FTS-fallback path (no cosine). Default DEFAULT_RELEVANCE_FLOOR (0.6);
    * config-tunable via config.recall.relevanceFloor.
    */
@@ -1085,7 +1089,6 @@ async function recallOneCortexWithVec(
   topic: string | undefined,
   context: string | undefined,
   since: string | undefined,
-  decay: number,
   relevanceFloor: number,
   relevanceFloorExplicit: boolean,
   contextBoost: number,
@@ -1135,27 +1138,13 @@ async function recallOneCortexWithVec(
     );
   }
 
-  // ── max_seq — each cortex uses its own max for recency normalization ────────
-  // This preserves per-corpus recency semantics: a cortex with 10 entries
-  // and one with 10K entries each have their own "recent" anchor. Flattening
-  // to a global max_seq would distort recency for smaller or older cortexes.
-  let maxSeq: number | null = null;
-  if (hasActivitySeq) {
-    const seqRow = db.prepare(
-      'SELECT MAX(activity_seq) AS max_seq FROM memories WHERE deleted_at IS NULL',
-    ).get() as { max_seq: number | null };
-    maxSeq = seqRow.max_seq;
-  }
-
   // For the sqlite-vec engine, ANN search has no per-row metadata hook inside
   // the KNN scan, so we over-fetch by RECENCY_OVERFETCH_FACTOR and rerank in JS.
   // For brute-force, searchVectors ignores the `limit` parameter entirely and
   // returns all live candidates (see searchBruteForce in lib/search-vectors.ts),
   // so the inflated fetchLimit is also safe there — brute-force ignores it anyway.
   // After reranking, results are sliced to `limit` by the caller.
-  const fetchLimit = (hasActivitySeq && maxSeq !== null)
-    ? limit * RECENCY_OVERFETCH_FACTOR
-    : limit;
+  const fetchLimit = limit * RECENCY_OVERFETCH_FACTOR;
 
   // ── Metadata filters — built BEFORE retrieval (issue #83) ──────────────────
   // kind/topic/since must constrain the candidate set the ranking runs over,
@@ -1268,7 +1257,7 @@ async function recallOneCortexWithVec(
   );
 
   // AGT-456 (design doc §5 M2): apply the absolute cosine-similarity floor to
-  // the RAW cosine, BEFORE recency reweighting. Candidates below the floor are
+  // the RAW cosine, BEFORE recency. Candidates below the floor are
   // dropped entirely so a sparse cortex returns zero entries rather than a
   // top-K of garbage-tier "best of a bad bunch" matches. Recency weighting only
   // discounts, so a sub-floor cosine could never recover above the floor anyway
@@ -1342,24 +1331,11 @@ async function recallOneCortexWithVec(
 
     const similarity = simMap.get(row.id)!;
 
-    // Recency weight: exp(-decay × (max_seq - entry_seq)) ∈ (0, 1].
-    // Falls back to score=cosine when activity_seq is unavailable.
-    //
-    // Sign-aware effective weight (AGT-477): for negative cosine, multiply by
-    // (2 - weight) ∈ [1, 2) so older entries decay toward 2×similarity (more
-    // negative) rather than toward zero, preserving recency monotonicity.
-    // Positive cosine is unchanged: effWeight = weight ∈ (0, 1].
-    let score: number;
-    if (maxSeq !== null && row.activity_seq !== null) {
-      const seqDistance = maxSeq - row.activity_seq;
-      const weight = Math.exp(-decay * seqDistance);
-      const effWeight = similarity >= 0 ? weight : (2 - weight);
-      score = similarity * effWeight;
-    } else {
-      score = similarity;
-    }
+    // Recency is not applied here: it is relative to the candidates from every
+    // cortex searched, so it waits until they are pooled (rankCandidates).
+    let score = similarity;
 
-    // v3 context boost: additive, applied after recency weighting. Only rows
+    // v3 context boost: additive. Only rows
     // carrying the active `repo:<context>` topic get it; everything else is
     // untouched, so this never hard-filters and never perturbs the
     // orthogonal-axis ranking fixtures (which carry no repo: topic and pass no
@@ -1400,6 +1376,36 @@ async function recallOneCortexWithVec(
       trustTier,
     };
   });
+}
+
+/**
+ * Order the pooled candidates of one search and keep the best `limit` (D-26).
+ *
+ * The pool is the `limit × RECENCY_OVERFETCH_FACTOR` best-scoring entries from
+ * all the cortexes searched. Within it the newest entry keeps its score and
+ * the oldest loses `recencyWeight`; the rest lose a share by their place in
+ * date order. Place, not elapsed time, so a project untouched for a year still
+ * returns its own newest memories first. Entries with the same date lose the
+ * same amount. A weight of 0 leaves pure similarity.
+ *
+ * Entries written by an older machine or imported late are placed by `ts`,
+ * when the thing happened, not by when they arrived here.
+ */
+export function rankCandidates(entries: RecallEntry[], recencyWeight: number, limit: number): RecallEntry[] {
+  const pool = [...entries]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit * RECENCY_OVERFETCH_FACTOR);
+  const time = (entry: RecallEntry): number => {
+    const ms = Date.parse(entry.ts);
+    return Number.isNaN(ms) ? -Infinity : ms;
+  };
+  const dates = [...new Set(pool.map(time))].sort((a, b) => b - a);
+  if (recencyWeight > 0 && dates.length > 1) {
+    const place = new Map(dates.map((ms, i) => [ms, i / (dates.length - 1)]));
+    for (const entry of pool) entry.score -= recencyWeight * place.get(time(entry))!;
+    pool.sort((a, b) => b.score - a.score);
+  }
+  return pool.slice(0, limit);
 }
 
 // ---------------------------------------------------------------------------
@@ -1463,13 +1469,12 @@ async function recallSingleCortex(
   }
 
   const entries = await recallOneCortexWithVec(
-    cortexName, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
+    cortexName, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
   );
-  entries.sort((a, b) => b.score - a.score);
   // AGT-465: provenance filter applied post-rerank, post-limit-slice.
   // NEVER apply pre-rerank — per think-cli retro: orthogonal-axis fixtures
   // in recall vector-path tests break silently if filtered before rerank.
-  const sliced = entries.slice(0, limit);
+  const sliced = rankCandidates(entries, decay, limit);
   const provFiltered = applyProvenanceFilters(sliced, sources, excludeSources);
   // AGT-466: trust tier filter applied post-rerank, post-provenance-filter.
   const { entries: tierFiltered, quarantinedDropped } = applyTrustTierFilters(provFiltered, { tiers, excludeTiers, includeQuarantined });
@@ -1532,9 +1537,8 @@ export function indexedAccessibleCortexNames(caller: string): string[] {
  * fetched locally will not be queried. That is the intended semantics for
  * the "accessible" scope level.
  *
- * Per-cortex queries run concurrently via Promise.all. Each cortex's
- * recency normalization uses its own max_seq — cortex A's "most recent"
- * entry is not penalised because cortex B has a larger seq space.
+ * Per-cortex queries run concurrently via Promise.all. Recency is applied
+ * once, over the pooled candidates (see rankCandidates).
  *
  * Per-cortex failures are caught individually. A missing or corrupt L2 DB
  * contributes zero results rather than aborting the whole federated query
@@ -1623,7 +1627,7 @@ async function recallFederated(
     cortexNames.map(async (name) => {
       try {
         return await recallOneCortexWithVec(
-          name, queryVec, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
+          name, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
         );
       } catch (err) {
         // Partial failure: cortex is unavailable or corrupt; contribute zero
@@ -1635,13 +1639,11 @@ async function recallFederated(
     }),
   );
 
-  // Pool all candidates, sort globally by recency-weighted score, truncate.
-  const allEntries = perCortexResults.flat();
-  allEntries.sort((a, b) => b.score - a.score);
+  // Pool all candidates, then rank and truncate them together.
   // AGT-465: provenance filter applied post-rerank, post-limit-slice.
   // NEVER apply pre-rerank — per think-cli retro: orthogonal-axis fixtures
   // break silently if filtered before rerank.
-  const sliced = allEntries.slice(0, limit);
+  const sliced = rankCandidates(perCortexResults.flat(), decay, limit);
   const fedProvFiltered = applyProvenanceFilters(sliced, sources, excludeSources);
   // AGT-466: trust tier filter applied after provenance filter.
   const { entries: fedTierFiltered, quarantinedDropped: fedDropped } = applyTrustTierFilters(fedProvFiltered, { tiers, excludeTiers, includeQuarantined });
