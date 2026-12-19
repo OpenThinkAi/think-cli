@@ -39,12 +39,12 @@ Things that look like faults and are not:
 | Hook on or off | off | Injection | `think hook install`, `think hook uninstall` |
 | `about.threshold` | 0.75 | How close a tagged search must be, for `think about` and for the hook | `think config set about.threshold <n>` |
 | `about.limit` | 5 | How many memories `think about` returns. **Not the hook.** | `think config set about.limit <n>` |
-| `recall.recencyDecay` | 0.05 | How hard recall favours recent entries; 0 turns it off | `think config set recall.recencyDecay <n>` |
+| `recall.recencyDecay` | 0.05 | The most that age can take off a recall score, age being relative to the other matches; 0 turns it off | `think config set recall.recencyDecay <n>` |
 | `think recall --limit` | 8 | How many results an agent has to choose from | Per call |
 
 `about.threshold`, `about.limit` and `recall.recencyDecay` are read on every call; no restart is needed.
 
-Fixed in code: the hook injects at most five memories a prompt, asks about the session's 20 most recent distinct searches, waits at most 400 ms for its lookups, and gives the no-recall line once per session on a message of 20 characters or more.
+Fixed in code: the hook injects at most five memories a prompt, asks about the session's 3 most recent distinct searches, does nothing on an automated message (a finished background task, a subagent's report), waits at most 400 ms for its lookups, and gives the no-recall line once per session on a message of 20 characters or more.
 
 ### The threshold
 

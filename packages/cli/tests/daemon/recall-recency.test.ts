@@ -1,15 +1,8 @@
 /**
- * Recency-weighted ranking tests — AGT-291
- *
- * AC5: Synthesize 100 entries — 50 highly-similar-but-old (low seq), 1
- * moderately-similar-but-new (max seq). Verify the new-but-moderate entry
- * ranks above most of the old-but-similar ones under default decay (0.05).
- *
- * The test also validates that:
- * - `score` is exposed on every RecallEntry
- * - When all activity_seqs are equal (most-recent anchor), recency weight is 1
- *   and `score === similarity`
- * - When all activity_seq values are NULL (pre-backfill), score falls back to cosine similarity
+ * Recency in recall's ranking (D-26): relative to the other candidates for the
+ * same search, pooled across cortexes. The newest candidate keeps its score,
+ * the oldest loses `recall.recencyDecay`, and the rest lose a share by their
+ * place in date order.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -17,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory } from '../../src/db/memory-queries.js';
-import { handleRecall } from '../../src/daemon/recall.js';
+import { handleRecall, rankCandidates, type RecallEntry } from '../../src/daemon/recall.js';
 import { saveConfig, getConfig } from '../../src/lib/config.js';
 import * as embedModule from '../../src/lib/embed.js';
 
@@ -57,7 +50,7 @@ const CORTEX = 'recency-test';
 // Suite
 // ---------------------------------------------------------------------------
 
-describe('handleRecall — recency-weighted ranking (AGT-291)', () => {
+describe('handleRecall — relative recency (D-26)', () => {
   let originalHome: string | undefined;
   let tmpHome: string;
 
@@ -76,97 +69,92 @@ describe('handleRecall — recency-weighted ranking (AGT-291)', () => {
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
-  // ── AC5: new-but-moderate beats most old-but-similar ────────────────────
+  /**
+   * Insert an entry dated `ts` whose cosine to axis(0) is `cos`. `seq` is its
+   * activity_seq, which no longer affects ranking; one test sets it to show so.
+   */
+  function insertAt(cortex: string, cos: number, ts: string, content: string, seq = 1): string {
+    const row = insertMemory(cortex, { ts, author: 'test', content });
+    getCortexDb(cortex)
+      .prepare('UPDATE memories SET embedding = ?, activity_seq = ? WHERE id = ?')
+      .run(toBlob(mixed(cos, Math.sqrt(1 - cos * cos))), seq, row.id);
+    return row.id;
+  }
 
-  it('AC5: moderately-similar-but-new entry ranks above most highly-similar-but-old entries', async () => {
-    const db = getCortexDb(CORTEX);
+  it('a recent entry comes before an about equally similar older one', async () => {
+    const older = insertAt(CORTEX, 0.72, '2026-01-01T00:00:00Z', 'older');
+    const newer = insertAt(CORTEX, 0.70, '2026-05-01T00:00:00Z', 'newer');
+    vi.spyOn(embedModule, 'default').mockResolvedValue(axis(0));
 
-    // Query vector: axis(0) = [1, 0, 0, ...]
-    const QUERY_VEC = axis(0);
-
-    // OLD entries: highly similar to the query (cosine ≈ 0.95), low seq
-    // We insert 50 of them. Vector is slightly off axis(0) so cosine < 1.
-    // Use mixed(0.95, 0.312) so cosine ≈ 0.95 with axis(0) (0.95/1 ≈ 0.95).
-    const highSimOldVec = mixed(0.95, 0.312); // cosine(axis(0), highSimOldVec) ≈ 0.95
-
-    const oldIds: string[] = [];
-    for (let i = 0; i < 50; i++) {
-      const row = insertMemory(CORTEX, {
-        ts: `2020-01-${String(i + 1).padStart(2, '0')}T00:00:00Z`,
-        author: 'test',
-        content: `old-high-sim entry ${i}`,
-      });
-      db.prepare('UPDATE memories SET embedding = ?, activity_seq = ? WHERE id = ?')
-        .run(toBlob(highSimOldVec), i + 1, row.id);
-      oldIds.push(row.id);
-    }
-
-    // NEW entry: moderately similar to the query (cosine ≈ 0.60), max seq.
-    // Use mixed(0.60, 0.80) → cosine(axis(0), v) = 0.60/1 = 0.60.
-    const modSimNewVec = mixed(0.60, 0.80);
-    const newEntry = insertMemory(CORTEX, {
-      ts: '2026-05-17T00:00:00Z',
-      author: 'test',
-      content: 'new-moderate-sim entry',
-    });
-    db.prepare('UPDATE memories SET embedding = ?, activity_seq = ? WHERE id = ?')
-      .run(toBlob(modSimNewVec), 51, newEntry.id);
-
-    // Mock embed to return the query vector without triggering model download.
-    vi.spyOn(embedModule, 'default').mockResolvedValue(QUERY_VEC);
-
-    // Fetch all 51 entries.
-    const results = await handleRecall({ cortex: CORTEX, query: 'test', limit: 51 });
-
-    expect(results.length).toBe(51);
-
-    // Find the new entry's rank (0-based).
-    const newRank = results.findIndex((r) => r.id === newEntry.id);
-    expect(newRank).toBeGreaterThanOrEqual(0);
-
-    // The new-but-moderate entry must rank above MOST (≥40 of 50) old-but-similar entries.
-    // At decay=0.05, seq_distance=50 → weight≈0.082.
-    // old score: 0.95 × 0.082 ≈ 0.078
-    // new score: 0.60 × 1.00  = 0.60 (at max seq)
-    // So the new entry should rank #1. We assert it beats at least 40 of 50 old ones.
-    const newScoreEntry = results[newRank];
-    // entries after newRank that are old-high-sim = how many old it beat
-    const oldBeaten = results.filter((r, i) => i > newRank && oldIds.includes(r.id)).length;
-    expect(oldBeaten).toBeGreaterThanOrEqual(40);
-
-    // The new entry's score should equal its cosine (it's at max_seq, weight=1).
-    expect(newScoreEntry.score).toBeCloseTo(newScoreEntry.similarity, 5);
+    const results = await handleRecall({ cortex: CORTEX, query: 'test' });
+    expect(results.map((r) => r.id)).toEqual([newer, older]);
   });
 
-  // ── score === similarity when all activity_seq values are NULL ──────────
-
-  it('score equals similarity when all activity_seq values are NULL (not-yet-backfilled fallback)', async () => {
-    // getCortexDb runs all migrations so the activity_seq column exists, but rows
-    // can still have NULL activity_seq if the reindex backfill (AGT-292) hasn't
-    // run yet. When MAX(activity_seq) returns NULL, the handler falls back to
-    // score = cosine for every entry.
-    const db = getCortexDb(CORTEX);
-
-    // Insert a few entries with embeddings but no activity_seq populated.
-    for (let i = 0; i < 3; i++) {
-      const row = insertMemory(CORTEX, {
-        ts: new Date().toISOString(),
-        author: 'test',
-        content: `entry ${i}`,
-      });
-      db.prepare('UPDATE memories SET embedding = ? WHERE id = ?')
-        .run(toBlob(axis(i)), row.id);
-      // activity_seq intentionally left NULL — simulates pre-backfill state
+  it('a clearly closer match stays first however many entries were written since', async () => {
+    const close = insertAt(CORTEX, 0.85, '2026-01-01T00:00:00Z', 'close', 1);
+    for (let i = 0; i < 60; i++) {
+      insertAt(CORTEX, 0.65, `2026-02-01T00:00:${String(i).padStart(2, '0')}Z`, `later ${i}`, i + 2);
     }
-
     vi.spyOn(embedModule, 'default').mockResolvedValue(axis(0));
-    const results = await handleRecall({ cortex: CORTEX, query: 'test', limit: 5 });
 
-    expect(results.length).toBeGreaterThan(0);
-    for (const r of results) {
-      // When activity_seq is null, score must equal similarity exactly.
-      expect(r.score).toBe(r.similarity);
-    }
+    const results = await handleRecall({ cortex: CORTEX, query: 'test', limit: 8 });
+    expect(results[0].id).toBe(close);
+  });
+
+  it('elapsed time does not matter, only the order: the same entries a year apart score the same', async () => {
+    insertAt('near', 0.7, '2026-05-01T00:00:00Z', 'a');
+    insertAt('near', 0.7, '2026-05-02T00:00:00Z', 'b');
+    insertAt('far', 0.7, '2024-05-01T00:00:00Z', 'a');
+    insertAt('far', 0.7, '2026-05-02T00:00:00Z', 'b');
+    vi.spyOn(embedModule, 'default').mockResolvedValue(axis(0));
+
+    const near = await handleRecall({ cortex: 'near', query: 'test' });
+    const far = await handleRecall({ cortex: 'far', query: 'test' });
+    expect(far.map((r) => r.score)).toEqual(near.map((r) => r.score));
+  });
+
+  it('recencyDecay 0 ranks by similarity alone', async () => {
+    saveConfig({ ...getConfig(), recall: { recencyDecay: 0 } });
+    const older = insertAt(CORTEX, 0.72, '2026-01-01T00:00:00Z', 'older');
+    const newer = insertAt(CORTEX, 0.70, '2026-05-01T00:00:00Z', 'newer');
+    vi.spyOn(embedModule, 'default').mockResolvedValue(axis(0));
+
+    const results = await handleRecall({ cortex: CORTEX, query: 'test' });
+    expect(results.map((r) => r.id)).toEqual([older, newer]);
+    for (const r of results) expect(r.score).toBe(r.similarity);
+  });
+
+  // The pool is merged before recency is applied, so a cortex nobody writes to
+  // gets no head start from its last note being the newest one it has.
+  describe('rankCandidates across cortexes', () => {
+    const entry = (id: string, cortex: string, score: number, ts: string): RecallEntry =>
+      ({ id, cortex, score, similarity: score, ts }) as RecallEntry;
+
+    it("a dormant cortex's last note does not outrank a closer, newer match from a busy one", () => {
+      const ranked = rankCandidates(
+        [
+          entry('dormant-last', 'dormant', 0.62, '2025-01-01T00:00:00Z'),
+          entry('busy-1', 'busy', 0.70, '2026-05-01T00:00:00Z'),
+          entry('busy-2', 'busy', 0.68, '2026-05-02T00:00:00Z'),
+        ],
+        0.05,
+        3,
+      );
+      expect(ranked.map((r) => r.id)).toEqual(['busy-2', 'busy-1', 'dormant-last']);
+    });
+
+    it('an entry too far down by similarity is not a candidate, however new', () => {
+      const close = Array.from({ length: 5 }, (_, i) => entry(`close-${i}`, 'a', 0.70, '2025-01-01T00:00:00Z'));
+      const ranked = rankCandidates([entry('new-but-far', 'b', 0.69, '2026-01-01T00:00:00Z'), ...close], 0.5, 1);
+      expect(ranked.map((r) => r.id)).toEqual(['close-0']);
+    });
+
+    it('entries with the same date, or an unreadable one, are handled', () => {
+      const same = rankCandidates([entry('a', 'x', 0.7, 'bad'), entry('b', 'x', 0.65, 'bad')], 0.05, 5);
+      expect(same.map((r) => r.score)).toEqual([0.7, 0.65]);
+      const mixedDates = rankCandidates([entry('a', 'x', 0.7, 'bad'), entry('b', 'x', 0.69, '2026-01-01T00:00:00Z')], 0.05, 5);
+      expect(mixedDates.map((r) => r.id)).toEqual(['b', 'a']);
+    });
   });
 
   // ── score field is present on every result ───────────────────────────────
@@ -195,7 +183,7 @@ describe('handleRecall — recency-weighted ranking (AGT-291)', () => {
 
   // ── score ≤ similarity (recency can only discount, not amplify) ──────────
 
-  it('score is always ≤ similarity (recency weight never exceeds 1)', async () => {
+  it('score is always ≤ similarity (recency only ever takes away)', async () => {
     const db = getCortexDb(CORTEX);
     for (let i = 0; i < 5; i++) {
       const row = insertMemory(CORTEX, {
@@ -304,31 +292,5 @@ describe('handleRecall — recency-weighted ranking (AGT-291)', () => {
     expect(newerEntry!.score).toBeGreaterThan(olderEntry!.score);
     expect(newerEntry!.score).toBeGreaterThan(0);
     expect(olderEntry!.score).toBeGreaterThan(0);
-  });
-
-  // ── most-recent entry has score === similarity (weight = 1) ─────────────
-
-  it('the most recent entry (max_seq) has weight=1 so score === similarity', async () => {
-    const db = getCortexDb(CORTEX);
-    // Insert 10 entries with ascending activity_seq.
-    const ids: string[] = [];
-    for (let i = 0; i < 10; i++) {
-      const row = insertMemory(CORTEX, {
-        ts: new Date().toISOString(),
-        author: 'test',
-        content: `entry ${i}`,
-      });
-      db.prepare('UPDATE memories SET embedding = ?, activity_seq = ? WHERE id = ?')
-        .run(toBlob(axis(0)), i + 1, row.id); // all point at axis(0)
-      ids.push(row.id);
-    }
-    const maxSeqId = ids[ids.length - 1]; // last insert = max_seq=10
-
-    vi.spyOn(embedModule, 'default').mockResolvedValue(axis(0));
-    const results = await handleRecall({ cortex: CORTEX, query: 'test', limit: 10 });
-
-    const maxEntry = results.find((r) => r.id === maxSeqId);
-    expect(maxEntry).toBeDefined();
-    expect(maxEntry!.score).toBeCloseTo(maxEntry!.similarity, 5);
   });
 });

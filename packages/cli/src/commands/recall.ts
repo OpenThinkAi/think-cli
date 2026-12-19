@@ -337,15 +337,15 @@ export const recallCommand = new Command('recall')
     'after',
     `
 Ranking:
-  By default, semantic results are recency-weighted: an entry written more
-  recently scores higher than a semantically similar but older one (the boost
-  decays exponentially the further an entry is from the newest). To rank by
-  pure cosine similarity instead, turn the weighting off:
+  Semantic results are ranked by similarity, and a recent entry comes before an
+  about equally similar older one. Recent means relative to the other matches
+  for the same search, not to today. To rank by similarity alone:
 
     think config set recall.recencyDecay 0
 
-  (default 0.05; higher values bias harder toward recent entries). This applies
-  to the semantic path only — --no-embed (full-text search) is unaffected.
+  (default 0.05, the most that age can take off a similarity score; higher
+  values favour recent entries more). This applies to the semantic path only;
+  --no-embed (full-text search) is unaffected.
 
 Provenance filtering (AGT-465):
   Each entry carries a provenance tag: self (your cortex), peer:<name> (a locally-

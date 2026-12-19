@@ -68,6 +68,7 @@ import {
   writeEmpty,
   HOOK_ABOUT_LIMIT,
   HOOK_MAX_SEARCHES,
+  isAutomatedMessage,
   HOOK_TIMEOUT_MS,
   HOOK_SEEN_MIN_TIMEOUT_MS,
 } from '../../src/hooks/user-prompt-submit.js';
@@ -275,6 +276,7 @@ describe('searchTextsToAskAbout', () => {
     expect(kept).toHaveLength(HOOK_MAX_SEARCHES);
     expect(kept[0]).toBe(`search ${HOOK_MAX_SEARCHES + 4}`);
     expect(kept).not.toContain('search 4');
+    expect(HOOK_MAX_SEARCHES).toBe(3);
   });
 
   it('returns nothing for a result that is not the expected shape', () => {
@@ -293,6 +295,20 @@ describe('main() stdin→stdout integration (mocked daemon)', () => {
     mockCall.mockReset();
     mockClose.mockReset();
     mockConnect.mockReset();
+  });
+
+  it('does nothing on an automated message, and does not contact the daemon', async () => {
+    for (const prompt of [
+      '<task-notification>\n<task-id>abc</task-id>\n</task-notification>',
+      '\n<agent-message from="abc">\nreport\n</agent-message>',
+      'Another Claude session sent a message:\n<agent-message from="abc">',
+      '[SYSTEM NOTIFICATION - NOT USER INPUT]\nA background task finished.',
+    ]) {
+      expect(isAutomatedMessage(prompt)).toBe(true);
+      expect(await runHook(payload(prompt))).toEqual({});
+    }
+    expect(mockConnect).not.toHaveBeenCalled();
+    expect(isAutomatedMessage('what does a <task-notification> look like?')).toBe(false);
   });
 
   it("asks for the session's searches, then asks about them, and injects the memories (AC1)", async () => {

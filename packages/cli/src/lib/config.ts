@@ -513,20 +513,18 @@ export interface RecallConfig {
   mode?: 'hook' | 'mcp' | 'cli';
 
   /**
-   * Exponential decay constant for recency-weighted ranking.
+   * How much recall favours recent entries: the most that age can take off a
+   * score, where a score is otherwise the cosine similarity.
    *
-   * score = cosine × exp(-recencyDecay × (max_seq - entry_seq))
+   * Age is relative to the other candidates for the same search, pooled across
+   * cortexes: the newest loses nothing, the oldest loses `recencyDecay`, and
+   * the rest lose a share by their place in date order. It is never measured
+   * against today.
    *
-   * At recencyDecay=0.05:
-   *   seq_distance=0  → weight=1.00 (most recent entry, full weight)
-   *   seq_distance=14 → weight≈0.50 (~half weight)
-   *   seq_distance=28 → weight≈0.25 (~quarter weight)
+   * Candidates mostly score between 0.6 and 0.8, so 0.05 settles close calls;
+   * 0.2 or more makes recency outrank similarity.
    *
-   * This ensures the most recent ~20 entries always dominate regardless of
-   * corpus age or absolute timestamp spread — recency is corpus-relative,
-   * not wall-clock-relative.
-   *
-   * Set to `0` to disable recency weighting and return pure cosine ranking.
+   * Set to `0` to rank by similarity alone.
    *
    * Default: 0.05
    */
