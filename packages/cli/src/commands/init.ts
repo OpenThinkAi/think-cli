@@ -30,49 +30,44 @@ const RETRO_END_MARKER = '<!-- think:retro:end -->';
 // about memory: when to recall (the recall paragraph) and to tag the few
 // recalled memories that had real value. It does not tell them to run
 // `think about` after tagging: the tagged memories are already in that
-// agent's context. Retros and `think brief` are retired, so writing is
-// `think sync` and `think event`. The privacy paragraph names what stays on
+// agent's context. The block does not ask for a work log: writing is
+// `think event`, for what is worth remembering. The privacy paragraph names what stays on
 // the machine; there is no compaction to describe.
 //
 // The first paragraph is the recall paragraph (think-cli#126). It says how
 // context reaches the agent on THIS machine, so it is filled in per variant
 // by `worklogBlock` from `lib/recall-mode.ts`; everything after it is fixed.
-const worklogBlock = (recall: RecallVariant): string => `# Work Logging
+const worklogBlock = (recall: RecallVariant): string => `# Memory
 
 ${recallParagraph(recall)}
 
 When memories from a recall had real value for what you searched, tag them: run \`think tag "<search text>" <id>...\` with the exact search text you recalled with and the ids the response printed. Tag few, not all: only the memories that had real value, not everything recall returned and not everything relevant. You can tag straight away or later, while the response is still in context.
 
-Writing:
-
-- \`think sync "<content>"\` — work stream. Use after shipping a change (commit pushed, PR opened, deploy completed).
-- \`think event "<content>"\` — notable thing happened. Use for milestones, decisions, incidents.
-
-Both write to your home cortex (the active one, or \`-C <name>\`).
-
-Log a decision with \`think event\`, not narration inside \`think sync\`:
+think holds what is worth remembering, not a log of work. Write with \`think event\` when the user asks you to remember something, or when something happened that would still matter months from now: a decision that sets a direction, a lesson learned the hard way, a turning point. Say what happened and why it mattered, so someone who was not there would understand:
 
 \`\`\`
-think event "Decided against X because Y" --silent
+think event "Dropped the weekly email: owners never opened it, and answering replies took longer than writing it" --silent
 \`\`\`
+
+Do not record commits, pushes, deploys, closed tickets or progress. Git and the issue tracker hold those. Most sessions have nothing to write.
 
 **Privacy: what leaves the machine.** \`think sync\` and \`think event\` write to your local cortex only — nothing is sent anywhere at write time. \`think recall\` and \`think tag\` run on this machine, and tags never leave it.
 `;
 
-// `--minimal` template: only explicit shipped outcomes, no decision example,
-// no per-verb breakdown. Same vocabulary rules as the default template —
-// see the forbidden-vocabulary tests.
-const MINIMAL_WORKLOG_BLOCK = `# Work Logging (minimal)
+// `--minimal` template: agents write only when the user asks them to, and the
+// block says nothing about recall or tags. Same vocabulary rules as the default
+// template — see the forbidden-vocabulary tests.
+const MINIMAL_WORKLOG_BLOCK = `# Memory (minimal)
 
-When you ship a change, log the outcome:
+When the user asks you to remember something, write it down:
 
 \`\`\`
-think sync "shipped X" --silent
+think event "what happened and why it matters" --silent
 \`\`\`
 
-That's all. Don't run \`think sync\` for exploration, debugging, decisions that weren't acted on, or anything mid-conversation.
+That's all. Don't write anything they did not ask you to remember.
 
-**Privacy: what leaves the machine.** Entries write to your local cortex only — nothing is sent anywhere at write time. The minimal template keeps what's logged narrow by design — augment with the default template (\`think init --yes\`) if you want richer logging later.
+**Privacy: what leaves the machine.** Entries write to your local cortex only — nothing is sent anywhere at write time.
 `;
 
 // Fingerprint that identifies a pre-marker (legacy) think block written by an
@@ -103,14 +98,14 @@ export function buildBlock(minimal: boolean, recall: RecallVariant): string {
 // vocabulary/content directly instead of having to drive the TTY prompt
 // through readline end-to-end.
 export const DISCLOSURE_YELLOW_LINES: readonly string[] = [
-  'Heads up: this writes a CLAUDE.md block instructing Claude Code to run `think recall` before significant work, `think tag` on recalled memories that had real value, and `think sync`/`think event` on shipped outcomes and decisions.',
+  'Heads up: this writes a CLAUDE.md block instructing Claude Code to run `think recall` before significant work, `think tag` on recalled memories that had real value, and `think event` for the few things worth remembering.',
   'Entries write to your local cortex only; nothing is sent anywhere at write time.',
   '`think recall` and `think tag` run on this machine, and tags never leave it.',
 ];
 
 export const DISCLOSURE_DIM_LINES: readonly string[] = [
-  'This template (the non-minimal default) has agents recall before significant work, tag the few memories that had real value, and log shipped outcomes + decisions, no conversational deliberation.',
-  'To skip this prompt: `think init --yes` (this template) or `think init --minimal` (more conservative).',
+  'This template (the non-minimal default) has agents recall before significant work, tag the few memories that had real value, and write down only what would still matter months from now.',
+  'To skip this prompt: `think init --yes` (this template) or `think init --minimal` (write only when you ask to remember something).',
 ];
 
 // Pre-write disclosure of what the block asks agents to do and what stays on
@@ -373,7 +368,7 @@ export const initCommand = new Command('init')
   .description('Set up CLAUDE.md (and AGENTS.md) for auto-logging')
   .option('-d, --dir <path>', 'Target directory for CLAUDE.md')
   .option('-y, --yes', 'Skip confirmation, use defaults')
-  .option('--minimal', 'Write a conservative work-log template that logs only explicit shipped outcomes — no decision narration. Skips the disclosure prompt.')
+  .option('--minimal', 'Write a narrower block: agents write only when you ask them to remember something, with nothing about recall or tags. Skips the disclosure prompt.')
   .option('--retro', 'Retired in 4.0. Prints a note and writes nothing.')
   .option('--cortex <name>', 'Retired in 4.0 along with --retro; ignored.')
   .option('--recall <mode>', `How the block tells agents to recall: ${RECALL_MODES.join(', ')}, or auto (follow what is installed). Saved as recall.mode and kept by \`think update\`.`)
@@ -494,11 +489,11 @@ Recall paragraph:
     const recall = currentRecall(targetDir);
 
     const block = buildBlock(opts.minimal === true, recall.variant);
-    const label = opts.minimal ? 'minimal work logging' : 'work logging';
+    const label = opts.minimal ? 'minimal memory' : 'memory';
     const kind: BlockKind = opts.minimal ? 'minimal' : 'work-log';
 
     if (opts.minimal) {
-      console.log(chalk.dim('Writing the minimal work-log template — no decision example, no per-verb breakdown.'));
+      console.log(chalk.dim('Writing the minimal block: agents write only when you ask them to remember something.'));
     }
 
     const claudePath = path.join(targetDir, 'CLAUDE.md');

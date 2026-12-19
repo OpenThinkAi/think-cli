@@ -8,8 +8,8 @@
  *   - Lowercase `note:` prefix for informational lines.
  *   - Section separators use `─` (U+2500).
  *   - No novel glyphs beyond the established set.
- *   - Content is truncated at 200 Unicode scalar values (not bytes) with `…`
- *     appended when truncated.
+ *   - Content is put on one line, and truncated at 200 Unicode scalar values
+ *     (2,000 for an agent) with `…` appended when truncated.
  *   - Groups are sorted in fixed order: retro → event → memory.
  *   - Per-entry cortex tag omitted when all results come from a single cortex.
  */
@@ -26,12 +26,27 @@ export const DEFAULT_RECALL_LIMIT = 8;
 // Default truncation length in Unicode scalar values (AC3).
 const CONTENT_TRUNCATE_CHARS = 200;
 
+/**
+ * Truncation length for agents. A person skims headlines; an agent has only
+ * what it is handed, and a memory that tells a whole story says little in its
+ * first 200 characters. Eight memories at this length are about 4,000 tokens.
+ * The same bound as `think about` (ABOUT_CONTENT_MAX_CHARS).
+ */
+const AGENT_CONTENT_TRUNCATE_CHARS = 2_000;
+
+/** Put text on one line. `wrapForAgent` ends an entry's envelope at the line's end. */
+function oneLine(text: string): string {
+  return text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ');
+}
+
 export interface FormatOptions {
   /**
    * When true, do not truncate content. This lifts the 200-char truncation
    * imposed in default mode (--full CLI flag, AC5).
    */
   full?: boolean;
+  /** The reader is an agent: show up to 2,000 characters of each entry instead of 200. */
+  forAgent?: boolean;
   /**
    * AGT-2839: when true, each entry line carries the entry's short id right
    * after the date (`YYYY-MM-DD  <short id>  [kind]  …`) so a reader can name
@@ -183,11 +198,11 @@ export function formatRecallOutput(
       // same `date  [kind]  …` shape after it.
       const date = sids ? `${formatDate(entry.ts)}  ${sids.get(entry.id)}` : formatDate(entry.ts);
       const content = opts.full
-        ? entry.content
-        : truncateUnicode(entry.content, CONTENT_TRUNCATE_CHARS);
+        ? (opts.forAgent ? oneLine(entry.content) : entry.content)
+        : truncateUnicode(oneLine(entry.content), opts.forAgent ? AGENT_CONTENT_TRUNCATE_CHARS : CONTENT_TRUNCATE_CHARS);
 
-      // Each entry occupies exactly ONE line (content is single-line after truncation
-      // — no embedded newlines). wrapForAgent depends on this invariant to find and
+      // For an agent each entry occupies exactly ONE line (`oneLine` above); only
+      // `--full` read by a person keeps a memory's line breaks. wrapForAgent depends on this invariant to find and
       // wrap content via a forward-scanning cursor; don't change this without
       // updating wrapForAgent accordingly.
       //
@@ -322,9 +337,8 @@ export function wrapForAgent(
   //
   // NOTE: wrapping replaces only the content portion of a line (from after the
   // prefix to the next `\n` or end-of-string). This relies on content being
-  // single-line, which is guaranteed today by the formatter's 200-char truncation
-  // and its `lines.push(...)` shape — no newlines are ever emitted inside a content
-  // value. If the formatter ever allows multi-line content, update this approach.
+  // single-line, which the formatter guarantees with `oneLine`: without it, the
+  // rest of a multi-line memory would sit outside the envelope.
 
   let result = formatted;
   // `searchFrom` is a cursor that advances past each processed entry line so
@@ -503,7 +517,7 @@ export function formatRecallResponse(
   } = {},
 ): string {
   const via = opts.via ?? 'cli';
-  const formatted = formatRecallOutput(entries, cortexes, { full: opts.full, showIds: true, liveNeighbours: opts.liveNeighbours });
+  const formatted = formatRecallOutput(entries, cortexes, { full: opts.full, forAgent: opts.forAgent, showIds: true, liveNeighbours: opts.liveNeighbours });
   const body = opts.forAgent ? wrapForAgent(formatted, entries, opts.liveNeighbours) : formatted;
   const parts = [formatSearchLine(query, via), body];
   if (opts.forAgent && entries.length > 0) parts.push(formatTagLine(query, via));

@@ -55,7 +55,7 @@ describe('refreshRegisteredBlocks', () => {
 
     // Simulate an older template's wording having been written to disk.
     const original = readFileSync(claudePath, 'utf-8');
-    const staled = original.replace('# Work Logging', '# Work Logging (old wording)');
+    const staled = original.replace('# Memory\n', '# Work Logging (old wording)\n');
     writeFileSync(claudePath, staled, 'utf-8');
 
     const result = refreshRegisteredBlocks();
@@ -95,7 +95,7 @@ describe('refreshRegisteredBlocks', () => {
       const otherPath = path.join(otherDir, 'CLAUDE.md');
       writeFileSync(
         otherPath,
-        readFileSync(otherPath, 'utf-8').replace('# Work Logging', '# Work Logging (old wording)'),
+        readFileSync(otherPath, 'utf-8').replace('# Memory\n', '# Work Logging (old wording)\n'),
         'utf-8',
       );
 
@@ -103,7 +103,7 @@ describe('refreshRegisteredBlocks', () => {
       // (upsertBlock's writeFileSync will throw EACCES.)
       writeFileSync(
         claudePath,
-        readFileSync(claudePath, 'utf-8').replace('# Work Logging', '# Work Logging (old wording)'),
+        readFileSync(claudePath, 'utf-8').replace('# Memory\n', '# Work Logging (old wording)\n'),
         'utf-8',
       );
       chmodSync(claudePath, 0o444);

@@ -513,6 +513,20 @@ export interface RecallConfig {
   mode?: 'hook' | 'mcp' | 'cli';
 
   /**
+   * The cortexes recall and `think about` search when no scope or cortex is
+   * given. Lets a machine keep a small cortex of memories agents read by
+   * default, beside larger ones they read only when asked (`--scope all`, or
+   * `-C <name>`). Names with no local cortex are skipped; if none is left,
+   * every cortex is searched, with a note in the daemon log. `think config set`
+   * says which names it cannot find.
+   *
+   * Tagging is not limited by it: an id found with `--scope all` can be tagged.
+   *
+   * Default: unset (every locally known cortex)
+   */
+  cortexes?: string[];
+
+  /**
    * How much recall favours recent entries: the most that age can take off a
    * score, where a score is otherwise the cosine similarity.
    *

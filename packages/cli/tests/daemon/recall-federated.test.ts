@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory } from '../../src/db/memory-queries.js';
 import { handleRecall } from '../../src/daemon/recall.js';
+import { getConfig, saveConfig } from '../../src/lib/config.js';
 import * as embedModule from '../../src/lib/embed.js';
 import * as gitModule from '../../src/lib/git.js';
 
@@ -196,28 +197,40 @@ describe('handleRecall — federated recall (AGT-306)', () => {
     expect(cortexNames.has(CORTEX_B)).toBe(true);
   });
 
-  // ── scope="all" behaves same as "accessible" in alpha ───────────────────
+  // ── recall.cortexes narrows the default; scope="all" does not listen to it ──
 
-  it('scope="all" returns the same results as scope="accessible" (alpha behavior)', async () => {
-    const dbA = getCortexDb(CORTEX_A);
-    const rowA = insertMemory(CORTEX_A, {
-      ts: new Date().toISOString(),
-      author: 'test',
-      content: 'from cortex-a',
+  describe('recall.cortexes', () => {
+    beforeEach(() => {
+      for (const name of [CORTEX_A, CORTEX_B]) {
+        const row = insertMemory(name, { ts: '2026-05-01T00:00:00Z', author: 'test', content: `from ${name}` });
+        getCortexDb(name).prepare('UPDATE memories SET embedding = ? WHERE id = ?').run(toBlob(axis(0)), row.id);
+      }
+      vi.spyOn(embedModule, 'default').mockResolvedValue(axis(0));
+      vi.spyOn(gitModule, 'listLocalBranches').mockReturnValue([CORTEX_A, CORTEX_B]);
     });
-    dbA.prepare('UPDATE memories SET embedding = ? WHERE id = ?')
-      .run(toBlob(axis(0)), rowA.id);
+    const searched = async (params: Record<string, unknown> = {}) =>
+      (await handleRecall({ query: 'test', ...params })).map((r) => r.cortex).sort();
 
-    vi.spyOn(embedModule, 'default').mockResolvedValue(axis(0));
-    vi.spyOn(gitModule, 'listLocalBranches').mockReturnValue([CORTEX_A]);
+    it('searches every cortex when unset or empty', async () => {
+      expect(await searched()).toEqual([CORTEX_A, CORTEX_B]);
+      saveConfig({ ...getConfig(), recall: { cortexes: [] } });
+      expect(await searched()).toEqual([CORTEX_A, CORTEX_B]);
+    });
 
-    const accessibleResults = await handleRecall({ query: 'test', scope: 'accessible' });
-    const allResults = await handleRecall({ query: 'test', scope: 'all' });
+    it('searches only the named ones by default; scope="all" and an explicit cortex still reach the rest', async () => {
+      saveConfig({ ...getConfig(), recall: { cortexes: [CORTEX_B, 'not-here'] } });
+      expect(await searched()).toEqual([CORTEX_B]);
+      expect(await searched({ scope: 'accessible' })).toEqual([CORTEX_B]);
+      expect(await searched({ scope: 'all' })).toEqual([CORTEX_A, CORTEX_B]);
+      expect(await searched({ cortex: CORTEX_A })).toEqual([CORTEX_A]);
+    });
 
-    // Both must return the same entry ids (order may differ, but here just 1 entry)
-    const accessibleIds = accessibleResults.map((r) => r.id).sort();
-    const allIds = allResults.map((r) => r.id).sort();
-    expect(allIds).toEqual(accessibleIds);
+    it('searches every cortex, and says so, when none of the named ones exists', async () => {
+      saveConfig({ ...getConfig(), recall: { cortexes: ['not-here'] } });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      expect(await searched()).toEqual([CORTEX_A, CORTEX_B]);
+      expect(stderr.mock.calls.map((c) => String(c[0])).join('')).toContain('none of recall.cortexes exists');
+    });
   });
 
   // ── scope="active" with cortex param skips federation ───────────────────

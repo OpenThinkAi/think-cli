@@ -83,15 +83,16 @@ describe('think init — scoped marker block', () => {
     const content = readClaude();
     expect(content).toContain(BEGIN_MARKER);
     expect(content).toContain(END_MARKER);
-    expect(content).toContain('# Work Logging');
+    expect(content).toContain('# Memory\n');
     expect(content.indexOf(BEGIN_MARKER)).toBeLessThan(content.indexOf(END_MARKER));
   });
 
   it('describes the write verbs and auto-detects context (no baked cortex)', async () => {
     await run();
     const content = readClaude();
-    expect(content).toContain('think sync "<content>"');
-    expect(content).toContain('think event "<content>"');
+    expect(content).toContain('Write with `think event` when the user asks you to remember something');
+    expect(content).toContain('Do not record commits, pushes, deploys, closed tickets or progress');
+    expect(content).not.toContain('think sync "');
     // think 4.0 (AGT-2851): retros and `think brief` are retired, so the
     // block no longer teaches them.
     expect(content).not.toContain('think retro');
@@ -122,9 +123,9 @@ describe('think init — scoped marker block', () => {
   it('orders sections hook/verbs → decision example → privacy inside the markers', async () => {
     await run();
     const content = readClaude();
-    const headingIdx = content.indexOf('# Work Logging');
-    const verbsIdx = content.indexOf('Writing:');
-    const decisionIdx = content.indexOf('Log a decision with `think event`');
+    const headingIdx = content.indexOf('# Memory');
+    const verbsIdx = content.indexOf('Write with `think event`');
+    const decisionIdx = content.indexOf('think event "Dropped the weekly email');
     const privacyIdx = content.indexOf('Privacy: what leaves the machine');
     expect(headingIdx).toBeGreaterThan(-1);
     expect(verbsIdx).toBeGreaterThan(headingIdx);
@@ -157,7 +158,7 @@ describe('think init — scoped marker block', () => {
     expect(content).not.toContain('stale body');
     // AGT-1300: WORKLOG_BLOCK collapsed onto a single shape; since think 4.0
     // (AGT-2851) the recall paragraph, the tag paragraph and the write verbs.
-    expect(content).toContain('Writing:');
+    expect(content).toContain('not a log of work');
   });
 
   it('migrates a legacy unscoped block in place, writes a backup, and prints a notice', async () => {
@@ -184,8 +185,9 @@ think sync "summary"
     expect(content).toContain('be terse.');
     // Legacy variant text should be gone — replaced by the canonical block.
     expect(content).not.toContain('do the thing');
-    // Exactly one Work Logging heading after migration (the canonical one).
-    expect(content.match(/# Work Logging/g)?.length).toBe(1);
+    // The old heading is gone and the canonical one is there once.
+    expect(content).not.toContain('# Work Logging');
+    expect(content.match(/# Memory\n/g)?.length).toBe(1);
 
     // Backup file present, byte-equal to pre-migration contents.
     const backupPath = claudePath + '.think-backup';
@@ -370,10 +372,10 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     await initCommand.parseAsync(['--dir', projectDir, '--minimal'], { from: 'user' });
 
     const content = readClaude();
-    expect(content).toContain('# Work Logging (minimal)');
-    expect(content).toContain('When you ship a change, log the outcome');
+    expect(content).toContain('# Memory (minimal)');
+    expect(content).toContain('When the user asks you to remember something, write it down');
     // No decision-narration example
-    expect(content).not.toContain('Decided against X because Y');
+    expect(content).not.toContain('Dropped the weekly email');
     // No retro pattern in minimal template
     expect(content).not.toContain('# Iterative Learning');
   });
@@ -391,7 +393,7 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     expect(content).not.toContain('this is not optional');
     expect(content).not.toContain('non-trivial tool-assisted action');
     // The writing section should be present
-    expect(content).toContain('Writing:');
+    expect(content).toContain('not a log of work');
   });
 
   it('--minimal skips the disclosure prompt (AC #3 bypass) and writes silently', async () => {
@@ -409,7 +411,7 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
 
     const content = readClaude();
-    expect(content).toContain('Writing:');
+    expect(content).toContain('not a log of work');
     expect(content).not.toContain('this is not optional');
   });
 
@@ -422,7 +424,7 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     await initCommand.parseAsync(['--dir', projectDir, '--minimal'], { from: 'user' });
 
     const content = readClaude();
-    const headerCount = (content.match(/# Work Logging \(minimal\)/g) ?? []).length;
+    const headerCount = (content.match(/# Memory \(minimal\)/g) ?? []).length;
     expect(headerCount).toBe(1);
   });
 
@@ -433,9 +435,9 @@ describe('think init — minimum-necessary defaults + --minimal flag (AGT-067)',
     const content = readClaude();
     // After switching, only the default-template header should remain;
     // the minimal header is replaced (not appended alongside).
-    expect(content).not.toContain('# Work Logging (minimal)');
-    expect(content).toContain('# Work Logging\n');
-    expect(content).toContain('Writing:');
+    expect(content).not.toContain('# Memory (minimal)');
+    expect(content).toContain('# Memory\n');
+    expect(content).toContain('not a log of work');
   });
 });
 
@@ -552,7 +554,7 @@ describe('think init — forbidden vocabulary is absent everywhere (AGT-1300)', 
     await initCommand.parseAsync(['--dir', projectDir, '--yes'], { from: 'user' });
     const content = readClaude();
     for (const s of FORBIDDEN_STRINGS) expect(content).not.toContain(s);
-    expect(content).toContain('think event "Decided against X because Y" --silent');
+    expect(content).toContain('think event "Dropped the weekly email: owners never opened it, and answering replies took longer than writing it" --silent');
   });
 
   it('--minimal template contains none of the forbidden strings', async () => {
@@ -650,15 +652,15 @@ describe('think init — managed block is byte-identical in CLAUDE.md and AGENTS
     await runInit(['--yes']);
     const span = expectSpansIdentical(BEGIN_MARKER, END_MARKER);
     // Pin the variant so this case can't silently drift onto another template.
-    expect(span).toContain('# Work Logging');
-    expect(span).not.toContain('# Work Logging (minimal)');
+    expect(span).toContain('# Memory\n');
+    expect(span).not.toContain('# Memory (minimal)');
   });
 
   it('--minimal block is byte-identical between the two files', async () => {
     seedBothTargets();
     await runInit(['--minimal']);
     const span = expectSpansIdentical(BEGIN_MARKER, END_MARKER);
-    expect(span).toContain('# Work Logging (minimal)');
+    expect(span).toContain('# Memory (minimal)');
   });
 
   it('stays identical when a re-run replaces an existing block in place', async () => {
@@ -677,7 +679,7 @@ describe('think init — managed block is byte-identical in CLAUDE.md and AGENTS
     // Sanity: the re-run really did swap the block, so identity above is not
     // just the untouched minimal output being compared to itself.
     expect(defaultSpan).not.toBe(minimalSpan);
-    expect(defaultSpan).toContain('# Work Logging');
+    expect(defaultSpan).toContain('# Memory\n');
     expect(defaultSpan).not.toContain('(minimal)');
   });
 
@@ -759,7 +761,7 @@ describe('think init — duplicate marker pairs collapse to one (AGT-1305)', () 
     expect(content).not.toContain('stale body two');
     expect((content.match(/think:begin/g) ?? []).length).toBe(1);
     expect((content.match(/think:end/g) ?? []).length).toBe(1);
-    expect(content).toContain('Writing:');
+    expect(content).toContain('not a log of work');
   });
 
   it('three clean marker pairs collapse into one', async () => {

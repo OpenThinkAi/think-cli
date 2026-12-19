@@ -32,6 +32,8 @@ export interface DaemonDownWrite {
   content: string;
   kind: EntryKind;
   topics?: string[];
+  /** When it happened, already parsed (`parseEntryDate`). Default: now. */
+  ts?: string;
 }
 
 export interface DaemonDownResult {
@@ -68,7 +70,7 @@ export function writeDaemonDownEntry(write: DaemonDownWrite): DaemonDownResult {
   const safeCortex = sanitizeName(write.cortex);
 
   const id = uuidv7();
-  const ts = new Date().toISOString();
+  const ts = write.ts ?? new Date().toISOString();
   const config = getConfig();
 
   const entry = buildL1Entry({

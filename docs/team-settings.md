@@ -97,7 +97,7 @@ The addendum is text from the cortex that ends up in `CLAUDE.md` / `AGENTS.md`, 
 - A changed addendum is not applied. The version accepted earlier stays in place, and `think update` and `think doctor` say a new one is waiting.
 - `think team addendum remove` removes it from this machine. Removing the addendum from the document, `think team untrust` or `think team decline` removes it too.
 
-Accepted text is written in its own marker pair, directly after think's work-log block, in the files that carry that block and nowhere else:
+Accepted text is written in its own marker pair, directly after think's memory block, in the files that carry that block and nowhere else:
 
 ```markdown
 <!-- think:team-addendum:begin (team guidance from a cortex's team settings, accepted on this machine with `think team addendum accept` — do not edit between markers) -->

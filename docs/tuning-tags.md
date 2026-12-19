@@ -40,6 +40,7 @@ Things that look like faults and are not:
 | `about.threshold` | 0.75 | How close a tagged search must be, for `think about` and for the hook | `think config set about.threshold <n>` |
 | `about.limit` | 5 | How many memories `think about` returns. **Not the hook.** | `think config set about.limit <n>` |
 | `recall.recencyDecay` | 0.05 | The most that age can take off a recall score, age being relative to the other matches; 0 turns it off | `think config set recall.recencyDecay <n>` |
+| `recall.cortexes` | every local cortex | Which cortexes recall, `think about` and the hook search unless told otherwise | `think config set recall.cortexes <name>,<name>`; `all` clears it |
 | `think recall --limit` | 8 | How many results an agent has to choose from | Per call |
 
 `about.threshold`, `about.limit` and `recall.recencyDecay` are read on every call; no restart is needed.

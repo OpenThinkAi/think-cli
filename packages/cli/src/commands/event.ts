@@ -19,6 +19,7 @@ import { validateEngramContent, stripControls } from '../lib/sanitize.js';
 import { connectDaemon, DaemonUnavailableError } from '../lib/daemon-client.js';
 import type { SyncResult as DaemonSyncResult } from '../daemon/sync-handler.js';
 import { addWriteOptions, extractWriteOpts } from '../lib/write-options.js';
+import { parseEntryDate } from '../lib/l1-entry.js';
 import { writeDaemonDownEntry } from '../lib/l1-fallback.js';
 
 // Factory returns a fresh Command instance per call. Tests build a new program
@@ -26,21 +27,23 @@ import { writeDaemonDownEntry } from '../lib/l1-fallback.js';
 // startup via the eventCommand singleton below.
 export function makeEventCommand(): Command {
   return addWriteOptions(new Command('event')
-    .description('Record a notable event (milestone, deploy, decision, incident)')
+    .description('Record something worth remembering (a decision, lesson, turning point)')
     .argument('<message>', 'The event to record'))
+    .option('--at <date>', 'When it happened, if not now: YYYY-MM-DD or an ISO-8601 time with a zone')
     .option('--silent', 'Suppress output (the daemon-unreachable note still goes to stderr)')
     .option('--no-push', 'Skip the remote git push after writing (only applies when a daemon is running)')
     .addHelpText('after', `
-Use 'sync' for the ongoing work stream; use 'event' for one-off notable things
-worth marking as history (deploys, milestones, decisions, incidents).
+Use 'event' for what would still matter months from now: a decision that sets a
+direction, a lesson, a turning point, a milestone.
 
 Unlike memories, events are stored as-written and never auto-superseded --
 they accumulate as a permanent record.
 
 Examples:
-  think event "deployed v1.2.0 to production"
+  think event "chose local-first sync: the hosted version cost more than it saved"
   think event "decided to migrate from SQLite to Postgres" --topic architecture
   think event "incident: auth service down 14:00-14:45 UTC" --topic reliability
+  think event "moved the shop to the new site" --at 2026-05-01
   think -C my-repo event "cut 2.0.0 release"
 `)
     .action(async function (this: Command, message: string, opts: {
@@ -48,6 +51,7 @@ Examples:
       cortex?: string;
       silent?: boolean;
       push: boolean;
+      at?: string;
     }) {
       const globalOpts = this.optsWithGlobals() as { cortex?: string };
       const config = getConfig();
@@ -58,6 +62,17 @@ Examples:
       }
 
       const { topics, cortex: localCortex } = extractWriteOpts(opts);
+
+      let ts: string | undefined;
+      if (opts.at !== undefined) {
+        try {
+          ts = parseEntryDate(opts.at);
+        } catch (err: unknown) {
+          console.error(chalk.red(`--at: ${err instanceof Error ? err.message : String(err)}`));
+          process.exitCode = 1;
+          return;
+        }
+      }
 
       // Local --cortex flag takes precedence over global -C flag.
       const cortex = localCortex ?? globalOpts.cortex ?? config.cortex?.active;
@@ -86,6 +101,7 @@ Examples:
               kind: 'event',
               topics,
               skipPush,
+              ...(ts !== undefined && { ts }),
             }) as DaemonSyncResult;
           } finally {
             try { client.close(); } catch { /* best-effort */ }
@@ -133,7 +149,7 @@ Examples:
 
           let written: { id: string; ts: string };
           try {
-            written = writeDaemonDownEntry({ cortex, content: message, kind: 'event', topics });
+            written = writeDaemonDownEntry({ cortex, content: message, kind: 'event', topics, ...(ts !== undefined && { ts }) });
           } catch (writeErr: unknown) {
             // Nowhere durable to put the entry -- fail loudly rather than
             // reporting a write that did not happen (AGT-1298 AC4).

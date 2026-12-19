@@ -1053,17 +1053,8 @@ async function handleRecallInner(
   }
 
   // ── federated recall ───────────────────────────────────────────────────────
-  // scope="all" is reserved for future remote-peer federation. For the alpha
-  // release, "all" behaves identically to "accessible" (local cortexes only).
-  // Emit a warning so callers can see the ALPHA/no-op status at runtime.
-  // When remote federation ships, "all" will automatically include remote peers
-  // not locally cloned — callers using "all" today will gain remote results
-  // without re-opting-in. Use "accessible" to pin to local-only behavior.
-  if (scope === 'all') {
-    process.stderr.write(
-      'think recall: scope="all" is ALPHA — currently behaves identically to "accessible" (local cortexes only). Remote-peer federation is not yet implemented.\n',
-    );
-  }
+  // "accessible" searches the cortexes named in `recall.cortexes` (every local
+  // cortex when unset); "all" searches every local cortex whatever it says.
   return recallFederated(params);
 }
 
@@ -1508,6 +1499,25 @@ export function accessibleCortexNames(
 }
 
 /**
+ * The cortexes searched when the caller names none: `recall.cortexes` from
+ * config, or every accessible cortex when it is unset. `think recall` (scope
+ * "accessible") and `think about` both use it, so the hook never brings back
+ * a memory from a cortex recall would not have searched.
+ */
+export function defaultSearchCortexNames(
+  activeCortex: string | undefined,
+  caller = 'think recall',
+): string[] {
+  const all = accessibleCortexNames(activeCortex, caller);
+  const chosen = getConfig().recall?.cortexes;
+  if (!Array.isArray(chosen) || chosen.length === 0) return all;
+  const found = all.filter((name) => chosen.includes(name));
+  if (found.length > 0) return found;
+  process.stderr.write(`${caller}: none of recall.cortexes exists on this machine; searching every cortex\n`);
+  return all;
+}
+
+/**
  * The accessible cortexes that have an index on disk: the set a memory id is
  * resolved against. `think tag` / `think untag` resolve ids against it, and
  * `think recall` (AGT-2870) lengthens its short ids until they are unique
@@ -1556,7 +1566,9 @@ async function recallFederated(
   // AGT-465: read activeCortex once for provenance derivation across all cortex legs.
   const activeCortex = getConfig().cortex?.active;
 
-  const cortexNames = accessibleCortexNames(activeCortex);
+  const cortexNames = params['scope'] === 'all'
+    ? accessibleCortexNames(activeCortex)
+    : defaultSearchCortexNames(activeCortex);
 
   if (cortexNames.length === 0) {
     // Throw rather than silently returning [] — an agent receiving an empty

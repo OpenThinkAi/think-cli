@@ -3,6 +3,8 @@ import chalk from 'chalk';
 import { getConfig, saveConfig, retiredKeysNotedThisProcess, MAX_ABOUT_LIMIT, type Config, type LlmProviderConfig } from '../lib/config.js';
 import { RETIRED_CONFIG_KEYS, retiredConfigKey, retiredKeyNote } from '../lib/retired-settings.js';
 import { isValidProxyUrl } from '../lib/proxy-url.js';
+import { sanitizeName } from '../lib/paths.js';
+import { listLocalBranches } from '../lib/git.js';
 
 /**
  * Keys nothing reads any more: the engram tier's (think 3, AGT-1303), and
@@ -43,6 +45,8 @@ const LIVE_KEYS = [
   // How hard `think recall` favours recent entries; 0 turns it off. Also read
   // on every call.
   'recall.recencyDecay',
+  // Which cortexes recall and about search by default. Read on every call.
+  'recall.cortexes',
 ];
 
 /**
@@ -372,6 +376,29 @@ function handleCortexLlmGet(key: string): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
+/** Cortex names separated by commas. "all" is the empty list; null when it is not a list of names. */
+function parseCortexList(value: string): string[] | null {
+  if (value.trim() === 'all') return [];
+  const names = value.split(',').map((name) => name.trim()).filter((name) => name.length > 0);
+  if (names.length === 0) return null;
+  try {
+    names.forEach((name) => sanitizeName(name));
+  } catch {
+    return null;
+  }
+  return names;
+}
+
+/** The names with no local cortex, so a typing mistake shows. Empty when the cortexes cannot be listed. */
+function missingCortexes(names: string[]): string[] {
+  try {
+    const local = new Set(listLocalBranches());
+    return names.filter((name) => !local.has(name));
+  } catch {
+    return [];
+  }
+}
+
 export const configCommand = new Command('config')
   .description('View or update think configuration');
 
@@ -458,11 +485,18 @@ configCommand.addCommand(new Command('set')
       }
     }
 
+    const names = key === 'recall.cortexes' ? parseCortexList(value) : undefined;
+    if (names === null) {
+      console.error(chalk.red(`Invalid value for ${key}: must be cortex names separated by commas, or "all" (got: ${JSON.stringify(value)})`));
+      process.exit(1);
+    }
+
     const config = getConfig();
 
     // Parse value
     let parsed: unknown = value;
-    if (numberRule !== undefined) parsed = asNumber;
+    if (names !== undefined) parsed = names;
+    else if (numberRule !== undefined) parsed = asNumber;
     else if (value === 'true') parsed = true;
     else if (value === 'false') parsed = false;
     else if (/^\d+$/.test(value)) parsed = parseInt(value, 10);
@@ -471,6 +505,9 @@ configCommand.addCommand(new Command('set')
     saveConfig(config);
 
     console.log(chalk.green('✓') + ` ${key} = ${JSON.stringify(parsed)}`);
+    for (const name of names ? missingCortexes(names) : []) {
+      console.log(chalk.yellow(`  note: there is no cortex "${name}" on this machine; it is skipped until there is`));
+    }
     // Unless getConfig's note for the whole file already named it.
     if (retired && !retiredKeysNotedThisProcess().has(key)) process.stderr.write(`${retiredKeyNote(retired)}\n`);
     if (DAEMON_RESTART_KEYS.has(key)) {

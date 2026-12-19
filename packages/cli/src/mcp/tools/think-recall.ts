@@ -161,9 +161,9 @@ export const thinkRecallTool: ThinkToolEntry = {
         },
         scope: {
           type: 'string',
-          enum: ['active', 'accessible'],
+          enum: ['active', 'accessible', 'all'],
           default: 'accessible',
-          description: 'active = active cortex only; accessible = all locally-cloned cortexes (default)',
+          description: 'active = active cortex only; accessible = the cortexes this machine searches by default; all = every local cortex',
         },
         limit: {
           type: 'number',

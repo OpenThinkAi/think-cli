@@ -285,6 +285,15 @@ describe('think about — daemon endpoint (AGT-2845)', () => {
     ]);
   });
 
+  it('reads only the cortexes named in recall.cortexes, as recall does', async () => {
+    const inA = memory(A, { ts: '2026-01-01T00:00:00Z' });
+    const inB = memory(B, { ts: '2026-01-01T00:00:00Z' });
+    tag(A, inA, 'one', 0.9);
+    tag(B, inB, 'one', 0.9);
+    saveConfig({ cortex: { active: A }, recall: { cortexes: [B] } } as Parameters<typeof saveConfig>[0]);
+    expect((await handleAbout({ query: 'q' })).memories.map((m) => m.id)).toEqual([inB]);
+  });
+
   it('leaves out a quarantined memory, as recall does by default', async () => {
     saveConfig({
       cortex: { active: A, trustTiers: { rules: [{ match: `peer:${B}`, tier: 'quarantined' }, { match: '*', tier: 'trusted' }] } },

@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.5] — 2026-12-19
+
+### Added
+
+- **`recall.cortexes`** names the cortexes `think recall`, `think about` and the prompt hook search by default, so a small cortex of memories can be what agents read while larger ones stay available. `--scope all` searches every local cortex, and `-C <name>` one of them. `think config set recall.cortexes all` clears it.
+- **`think event --at <date>`** records when something happened, if not now.
+
+### Changed
+
+- **The block `think init` writes no longer asks agents to keep a work log.** It tells them to write with `think event` when the user asks them to remember something or when it would still matter months from now, and not to record commits, pushes, deploys or progress. `think init --minimal` changes with it: agents write only when you ask them to remember something, where it used to log every shipped change. `think update` refreshes blocks already in place. `think sync` still works.
+- **Agents see up to 2,000 characters of each recalled memory, not 200.** People still see the first 200; `--full` shows everything.
+- **`--scope all` is no longer the same as `accessible`** when `recall.cortexes` is set. The `think_recall` tool accepts it too.
+
+### Fixed
+
+- **A memory of several lines stays inside its `<recall-result>` wrapper.** Text after the first line break was printed outside it, where an agent could take it for think's own words.
+
 ## [4.0.0-rc.4] — 2026-12-19
 
 ### Changed
