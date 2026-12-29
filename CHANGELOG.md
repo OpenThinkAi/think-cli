@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `think_recall` tool returns 5 entries when no limit is given**, as its description says. It returned up to 20.
+
 ## [4.0.0-rc.6] — 2026-12-28
 
 ### Changed

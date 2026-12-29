@@ -68,6 +68,9 @@ function idNeighbours(entries: RecallEntry[]): Map<string, string[]> | undefined
   }
 }
 
+/** Entries returned when the caller gives no limit. */
+const DEFAULT_LIMIT = 5;
+
 /**
  * Render a recall response for the tool: the search line, each memory with
  * its short id inside the `<recall-result>` wrapper, and the tag line.
@@ -109,7 +112,8 @@ async function handler(
   if (sessionId) rpcParams['session_id'] = sessionId;
 
   if (typeof params['scope'] === 'string') rpcParams['scope'] = params['scope'];
-  if (typeof params['limit'] === 'number') rpcParams['limit'] = params['limit'];
+  // Sent always: a schema default is only a description, and the daemon's own is 20.
+  rpcParams['limit'] = typeof params['limit'] === 'number' ? params['limit'] : DEFAULT_LIMIT;
   if (typeof params['kind'] === 'string') rpcParams['kind'] = params['kind'];
   if (typeof params['topic'] === 'string') rpcParams['topic'] = params['topic'];
   if (typeof params['since'] === 'string') rpcParams['since'] = params['since'];
@@ -167,8 +171,8 @@ export const thinkRecallTool: ThinkToolEntry = {
         },
         limit: {
           type: 'number',
-          default: 5,
-          description: 'Maximum number of entries to return (default 5)',
+          default: DEFAULT_LIMIT,
+          description: `Maximum number of entries to return (default ${DEFAULT_LIMIT})`,
         },
         kind: {
           type: 'string',
