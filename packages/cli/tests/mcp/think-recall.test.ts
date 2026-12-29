@@ -173,6 +173,17 @@ describe('think_recall MCP tool', () => {
     await server.close();
   });
 
+  it('asks for the documented 5 entries when no limit is given', async () => {
+    const { server, client } = await makeClientServerPair();
+    mockCall.mockResolvedValue([]);
+
+    await client.callTool({ name: 'think_recall', arguments: { query: 'auth' } });
+    expect(mockCall).toHaveBeenCalledWith('recall', expect.objectContaining({ query: 'auth', limit: 5 }));
+
+    await client.close();
+    await server.close();
+  });
+
   it('passes scope, limit, kind, cortex to daemon when provided', async () => {
     const { server, client } = await makeClientServerPair();
     mockCall.mockResolvedValue([]);
