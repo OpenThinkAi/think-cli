@@ -45,6 +45,9 @@ const LIVE_KEYS = [
   // How hard `think recall` favours recent entries; 0 turns it off. Also read
   // on every call.
   'recall.recencyDecay',
+  // How much recall favours memories tagged under similar searches; 0 (the
+  // default) turns it off. Read on every call.
+  'recall.tagBoost',
   // Which cortexes recall and about search by default. Read on every call.
   'recall.cortexes',
 ];
@@ -69,6 +72,7 @@ const NUMBER_KEYS: Record<string, (n: number) => string | null> = {
     (Number.isInteger(n) && n >= 1 && n <= MAX_ABOUT_LIMIT ? null : `a whole number from 1 to ${MAX_ABOUT_LIMIT}`),
   'about.threshold': (n) => (n >= -1 && n <= 1 ? null : 'a number from -1 to 1'),
   'recall.recencyDecay': (n) => (n >= 0 ? null : 'a number, 0 or more'),
+  'recall.tagBoost': (n) => (n >= 0 ? null : 'a number, 0 or more'),
 };
 
 /** Keys whose values must be exactly "true" or "false". Checked at set time. */

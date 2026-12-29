@@ -455,6 +455,15 @@ export interface SubscriptionsConfig {
 /** The largest limit `think about` accepts, so one call cannot return without bound. */
 export const MAX_ABOUT_LIMIT = 50;
 
+/**
+ * How close a past search must be to count, when neither the call nor config
+ * says. Recall's `tagBoost` uses the same number. Measured with this
+ * embedding model on short search texts: two unrelated searches score about 0.5 to 0.6, rewordings of one search mostly
+ * 0.75 and up, and searches on the same subject with a different purpose in
+ * between. A number to tune in use.
+ */
+export const DEFAULT_ABOUT_THRESHOLD = 0.75;
+
 /** Settings for `think about` (think 4.0, AGT-2845). */
 export interface AboutConfig {
   /**
@@ -543,6 +552,22 @@ export interface RecallConfig {
    * Default: 0.05
    */
   recencyDecay?: number;
+
+  /**
+   * How much recall favours a memory that was tagged under searches similar to
+   * the current one: this much is added to its score for each distinct similar
+   * search that tagged it, up to three. A search is similar when it is at
+   * least `about.threshold` close.
+   *
+   * It changes the order of the matches only. A memory below the relevance
+   * floor is not returned because it is tagged.
+   *
+   * Candidates mostly score between 0.6 and 0.8 and neighbours are often 0.01
+   * to 0.03 apart, so 0.05 moves a tagged memory up a few places.
+   *
+   * Default: 0 (off)
+   */
+  tagBoost?: number;
 
   /**
    * Absolute cosine-similarity floor for recall (AGT-456 / design doc §5 M2).

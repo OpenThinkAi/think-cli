@@ -60,7 +60,7 @@
 import fs from 'node:fs';
 import { getLiveMemoriesByIds } from '../db/memory-queries.js';
 import { listTags } from '../db/tag-queries.js';
-import { getConfig, MAX_ABOUT_LIMIT, type AboutConfig, type TrustTier } from '../lib/config.js';
+import { DEFAULT_ABOUT_THRESHOLD, getConfig, MAX_ABOUT_LIMIT, type AboutConfig, type TrustTier } from '../lib/config.js';
 import { cosine } from '../lib/cosine.js';
 import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { getIndexDbPath } from '../lib/paths.js';
@@ -70,14 +70,7 @@ import { getSessionSeenIds } from './session-searches.js';
 /** Most memories returned when neither the call nor config says (D-38). */
 export const DEFAULT_ABOUT_LIMIT = 5;
 
-/**
- * How close a past search must be to count, when neither the call nor config
- * says. Measured with this embedding model on short search texts: two
- * unrelated searches score about 0.5 to 0.6, rewordings of one search mostly
- * 0.75 and up, and searches on the same subject with a different purpose in
- * between. A number to tune in use.
- */
-export const DEFAULT_ABOUT_THRESHOLD = 0.75;
+export { DEFAULT_ABOUT_THRESHOLD };
 
 export interface AboutMemory {
   /** The memory's id. For think's own use; never printed for an agent (D-20). */
