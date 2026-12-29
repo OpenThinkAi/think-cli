@@ -156,17 +156,19 @@ const KEYWORD_BOOST = 0.15;
 const TAG_BOOST_MAX_SEARCHES = 3;
 
 /**
- * For one cortex: memory id → how many distinct searches similar to the query
+ * For one cortex: memory id → the distinct searches similar to the query that
  * have tagged it. Tags embedded with another model are not comparable and are
  * not read. A cortex whose tags cannot be read counts as having none.
  */
-function tagSupport(cortexName: string, queryVec: Float32Array, threshold: number): Map<string, number> {
+function tagSupport(cortexName: string, queryVec: Float32Array, threshold: number): Map<string, Set<string>> {
   const searches = new Map<string, Set<string>>();
   let tags: ReturnType<typeof listTags>;
   try {
     tags = listTags(cortexName, EMBEDDING_MODEL_NAME);
-  } catch {
-    return new Map();
+  } catch (err) {
+    // Recall still answers, unboosted; say so, as `think about` does.
+    process.stderr.write(`think recall: tags of cortex "${cortexName.replace(/[\r\n]/g, ' ')}" not read, so no tag boost there — ${err instanceof Error ? err.message : String(err)}\n`);
+    return searches;
   }
   for (const tag of tags) {
     if (tag.embedding.length !== queryVec.length || cosine(queryVec, tag.embedding) < threshold) continue;
@@ -174,7 +176,7 @@ function tagSupport(cortexName: string, queryVec: Float32Array, threshold: numbe
     set.add(tag.query);
     searches.set(tag.memoryId, set);
   }
-  return new Map([...searches].map(([id, set]) => [id, set.size]));
+  return searches;
 }
 
 // Context-aware ranking term.
@@ -906,8 +908,12 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
       `recall: config.recall.tagBoost must be a non-negative number (0 turns it off), got ${JSON.stringify(tagBoost)}`,
     );
   }
-  const tagThresholdRaw = cfg.about?.threshold ?? DEFAULT_ABOUT_THRESHOLD;
-  const tagThreshold = typeof tagThresholdRaw === 'number' && Number.isFinite(tagThresholdRaw) ? tagThresholdRaw : DEFAULT_ABOUT_THRESHOLD;
+  // Checked only when the boost is on, so a bad `about.threshold` cannot fail
+  // a recall that does not use it. Same rule and words as `think about`.
+  const tagThreshold = cfg.about?.threshold ?? DEFAULT_ABOUT_THRESHOLD;
+  if (tagBoost > 0 && (typeof tagThreshold !== 'number' || !Number.isFinite(tagThreshold) || tagThreshold < -1 || tagThreshold > 1)) {
+    throw new Error(`about.threshold must be a number from -1 to 1, got ${JSON.stringify(tagThreshold)}`);
+  }
 
   const noEmbed = params['no_embed'] === true;
 
@@ -1143,9 +1149,9 @@ async function recallOneCortexWithVec(
   relevanceFloor: number,
   relevanceFloorExplicit: boolean,
   contextBoost: number,
-  activeCortex?: string,
-  tagBoost = 0,
-  tagThreshold = DEFAULT_ABOUT_THRESHOLD,
+  activeCortex: string | undefined,
+  tagBoost: number,
+  tagThreshold: number,
 ): Promise<RecallEntry[]> {
   // Per-cortex reindex busy check (AGT-277).
   // If the daemon is currently reindexing this cortex due to an embedding model
@@ -1388,7 +1394,7 @@ async function recallOneCortexWithVec(
   const ctxTopic = contextApplies ? `repo:${context}` : null;
 
   // Read only when the boost is on, so a default install does no extra work.
-  const tagged = tagBoost > 0 ? tagSupport(cortexName, queryVec, tagThreshold) : new Map<string, number>();
+  const tagged = tagBoost > 0 ? tagSupport(cortexName, queryVec, tagThreshold) : new Map<string, Set<string>>();
 
   return flooredRows.map((row) => {
     let topicsValue: string[] = [];
@@ -1403,7 +1409,7 @@ async function recallOneCortexWithVec(
     // Recency is not applied here: it is relative to the candidates from every
     // cortex searched, so it waits until they are pooled (rankCandidates).
     let score = similarity + KEYWORD_BOOST * (keywords.get(row.id)?.coverage ?? 0);
-    score += tagBoost * Math.min(tagged.get(row.id) ?? 0, TAG_BOOST_MAX_SEARCHES);
+    score += tagBoost * Math.min(tagged.get(row.id)?.size ?? 0, TAG_BOOST_MAX_SEARCHES);
 
     // v3 context boost: additive. Only rows
     // carrying the active `repo:<context>` topic get it; everything else is

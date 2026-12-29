@@ -40,7 +40,7 @@ Things that look like faults and are not:
 | `about.threshold` | 0.75 | How close a tagged search must be, for `think about` and for the hook | `think config set about.threshold <n>` |
 | `about.limit` | 5 | How many memories `think about` returns. **Not the hook.** | `think config set about.limit <n>` |
 | `recall.recencyDecay` | 0.05 | The most that age can take off a recall score, age being relative to the other matches; 0 turns it off | `think config set recall.recencyDecay <n>` |
-| `recall.tagBoost` | 0 (off) | How much recall favours a memory tagged under similar searches: added to its score for each distinct similar search, up to three. Similar means `about.threshold`. Scores mostly lie between 0.6 and 0.8, so 0.05 moves a tagged memory up a few places | `think config set recall.tagBoost <n>` |
+| `recall.tagBoost` | 0 (off) | How much recall favours a memory tagged under similar searches: added to its score for each distinct similar search, up to three. Similar means `about.threshold`. Scores mostly lie between 0.6 and 0.8, so 0.05 moves a tagged memory up a few places. Needs embeddings: `--no-embed` recall ignores it | `think config set recall.tagBoost <n>` |
 | `recall.cortexes` | every local cortex | Which cortexes recall, `think about` and the hook search unless told otherwise | `think config set recall.cortexes <name>,<name>`; `all` clears it |
 | `think recall --limit` | 8 | How many results an agent has to choose from | Per call |
 
@@ -196,5 +196,5 @@ A scratch home starts empty and runs its own daemon; stop it with `think daemon 
 
 - **Say a memory is bad.** Tags are positive only. A wrong memory is a job for `think forget`, not for tuning.
 - **Be shared.** Each machine has its own. Results from one machine say nothing certain about another.
-- **Bring back a memory recall would not return.** With `recall.tagBoost` set, tags change the order of what recall returns. A tagged memory below the relevance floor still does not come back.
+- **Lift a memory past the relevance floor.** With `recall.tagBoost` set, tags change the order of recall's matches, which can move one into the top `--limit`. A tagged memory below the floor still does not come back.
 - **Stand in for recall.** The hook has nothing to look up until an agent has searched.

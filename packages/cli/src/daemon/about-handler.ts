@@ -70,8 +70,6 @@ import { getSessionSeenIds } from './session-searches.js';
 /** Most memories returned when neither the call nor config says (D-38). */
 export const DEFAULT_ABOUT_LIMIT = 5;
 
-export { DEFAULT_ABOUT_THRESHOLD };
-
 export interface AboutMemory {
   /** The memory's id. For think's own use; never printed for an agent (D-20). */
   id: string;

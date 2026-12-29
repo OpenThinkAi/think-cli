@@ -153,6 +153,14 @@ describe('handleRecall: memories tagged under similar searches rank higher', () 
     expect(ids).not.toContain(below);
   });
 
+  it('rejects an about.threshold out of range when the boost is on, and ignores it when off', async () => {
+    memory(0.7, 'm');
+    configure({ tagBoost: 0.05 }, { threshold: 2 });
+    await expect(recall()).rejects.toThrow(/about\.threshold/);
+    configure({}, { threshold: 2 });
+    await expect(recall()).resolves.toHaveLength(1);
+  });
+
   it('rejects a negative tagBoost', async () => {
     configure({ tagBoost: -0.1 });
     memory(0.7, 'm');

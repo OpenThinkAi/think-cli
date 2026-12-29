@@ -458,9 +458,9 @@ export const MAX_ABOUT_LIMIT = 50;
 /**
  * How close a past search must be to count, when neither the call nor config
  * says. Recall's `tagBoost` uses the same number. Measured with this
- * embedding model on short search texts: two unrelated searches score about 0.5 to 0.6, rewordings of one search mostly
- * 0.75 and up, and searches on the same subject with a different purpose in
- * between. A number to tune in use.
+ * embedding model on short search texts: two unrelated searches score about
+ * 0.5 to 0.6, rewordings of one search mostly 0.75 and up, and searches on the
+ * same subject with a different purpose in between. A number to tune in use.
  */
 export const DEFAULT_ABOUT_THRESHOLD = 0.75;
 
