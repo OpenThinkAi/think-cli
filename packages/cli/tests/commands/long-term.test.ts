@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -22,7 +22,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 const { longTermCommand } = await import('../../src/commands/long-term.js');
 
 function makeProgram(): Command {
-  const prog = new Command();
+  const prog = new Command().option('-C, --cortex <name>');
   prog.addCommand(longTermCommand);
   return prog;
 }
@@ -92,6 +92,29 @@ describe('think long-term backfill — dry-run privacy (AGT-061)', () => {
     const output = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
     expect(output).toMatch(/--preview-prompt/);
     expect(output).toMatch(/DOES contact Anthropic/i);
+  });
+
+  it('-C <name> reads that cortex, not the active one', async () => {
+    const other = 'longterm-other-cortex';
+    getCortexDb(other);
+    insertMemory(other, { ts: '2025-07-10T10:00:00Z', author: 'test', content: 'july memory' });
+    await makeProgram().parseAsync(['node', 'think', 'long-term', 'backfill', '--dry-run', '-C', other]);
+
+    const output = (console.log as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
+    expect(output).toMatch(/2025-07.*1 memories/);
+    expect(output).not.toMatch(/2026-01/);
+  });
+
+  it.each(['backfill', 'list', 'record'])('%s -C with an unknown name fails and creates no cortex', async (sub) => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('exit');
+    }) as never);
+    await expect(
+      makeProgram().parseAsync(['node', 'think', 'long-term', sub, '-C', 'no-such-cortex']),
+    ).rejects.toThrow('exit');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("no cortex named 'no-such-cortex'"));
+    expect(existsSync(join(tmpHome, 'index', 'no-such-cortex.db'))).toBe(false);
   });
 
   it('--dry-run and --preview-prompt are mutually exclusive', async () => {

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.6] — 2026-12-28
+
+### Changed
+
+- **`think recall` returns entries that contain the exact words you searched for.** Similarity alone scores one word against a long memory low, so a search for a name could return none of the memories that mention it. Entries holding at least 30% of the search's words, weighted by how rare each is, and at least one rare word, are now returned below `recall.relevanceFloor` and rank higher. The floor itself is unchanged.
+
+### Fixed
+
+- **`think recall -C <name>` searches that cortex.** The flag was ignored: recall searched `recall.cortexes`, or the active cortex with `--scope active` or `--no-embed`, and said nothing. An unknown name is now an error, and so is `-C` with `--scope all`, which used to run; drop one of the two from any script that passes both.
+- **`think long-term` commands use `-C <name>`.** They read and wrote the active cortex whatever it said. An unknown name is an error.
+- **"No entries matched" names the cortexes in `recall.cortexes`** when those were searched, not the active one.
+
 ## [4.0.0-rc.5] — 2026-12-19
 
 ### Added
