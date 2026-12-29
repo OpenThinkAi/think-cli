@@ -24,7 +24,7 @@
  *     the daemon really returns.
  */
 import { Readable, Writable } from 'node:stream';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -71,7 +71,11 @@ import {
   isAutomatedMessage,
   HOOK_TIMEOUT_MS,
   HOOK_SEEN_MIN_TIMEOUT_MS,
+  HOOK_PROMPT_MAX_CHARS,
+  NO_RECALL_LINE,
 } from '../../src/hooks/user-prompt-submit.js';
+import { handleRecall, type RecallEntry } from '../../src/daemon/recall.js';
+import { handleNoRecallNotice, resetNoRecallNoticeForTest } from '../../src/daemon/no-recall-notice.js';
 import { handleAbout, resetAboutQueryVectorsForTest, type AboutMemory } from '../../src/daemon/about-handler.js';
 import {
   handleSessionSearches,
@@ -83,7 +87,7 @@ import {
 import { getCortexDb, closeAllCortexDbs } from '../../src/db/engrams.js';
 import { insertMemory } from '../../src/db/memory-queries.js';
 import { insertTag } from '../../src/db/tag-queries.js';
-import { saveConfig, type Config } from '../../src/lib/config.js';
+import { getConfigDir, saveConfig, type Config } from '../../src/lib/config.js';
 import { recallParagraph } from '../../src/lib/recall-mode.js';
 import * as embedModule from '../../src/lib/embed.js';
 import * as gitModule from '../../src/lib/git.js';
@@ -741,5 +745,171 @@ describe('main() against the real session_searches and about handlers (AGT-2847)
     await runHook(startPayload('compact', 'sess-11'));
     recordSessionSearch('sess-11', 'auth token rotation', [ID_1]);
     expect(await runHook(payload('next', 'sess-11'))).toEqual({});
+  });
+});
+
+// ---------------------------------------------------------------------------
+// hook.mode "prompt": recall with the user's message
+// ---------------------------------------------------------------------------
+
+describe('main() with hook.mode "prompt"', () => {
+  const MESSAGE = 'how do we rotate the auth tokens again?';
+  let tmpHome: string;
+  let originalHome: string | undefined;
+
+  function configureHook(hook: Record<string, unknown> | undefined): void {
+    saveConfig({ cortex: { active: 'personal' }, hook } as unknown as Config);
+  }
+
+  /** A recall entry with this score. */
+  function match(content: string, score: number, id = ID_1): RecallEntry {
+    return {
+      id, ts: '2026-11-19T12:00:00.000Z', kind: 'memory', content, topics: [], similarity: score, score,
+      cortex: 'personal', compacted_from: null, supersedes: [], activity_seq: null, provenance: 'self', trustTier: 'trusted',
+    };
+  }
+
+  beforeEach(() => {
+    originalHome = process.env.THINK_HOME;
+    tmpHome = mkdtempSync(join(tmpdir(), 'think-hook-prompt-'));
+    process.env.THINK_HOME = tmpHome;
+    configureHook({ mode: 'prompt' });
+    mockCall.mockReset();
+    mockClose.mockReset();
+    mockConnect.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    closeAllCortexDbs();
+    if (originalHome === undefined) delete process.env.THINK_HOME;
+    else process.env.THINK_HOME = originalHome;
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it('runs recall with the message and injects the matches at or above the default cutoff, without ids', async () => {
+    daemonAnswers({
+      recall: [match('rotate every 30 days', 0.8), match('just enough', 0.68, ID_2), match('too far', 0.679, 'x3')],
+      session_seen: {},
+    });
+
+    const ctx = contextOf(await runHook(payload(`  ${MESSAGE}\n`)));
+    expect(ctx).toBe(
+      [
+        'memories that match this message:',
+        '',
+        '2026-11-19  [memory]  <recall-result cortex="personal" kind="memory" provenance="self" trust="trusted">rotate every 30 days</recall-result>',
+        '2026-11-19  [memory]  <recall-result cortex="personal" kind="memory" provenance="self" trust="trusted">just enough</recall-result>',
+      ].join('\n'),
+    );
+    expect(ctx).not.toContain(ID_1.slice(0, 8));
+    // Exactly these params: no session_id, so the search is not noted.
+    expect(mockCall.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      ['recall', { query: MESSAGE, limit: 15, seen_session_id: 'sess-abc' }],
+      ['session_seen', { session_id: 'sess-abc', ids: [ID_1, ID_2] }],
+    ]);
+    expect(mockCall.mock.calls[0][2] as number).toBeLessThanOrEqual(HOOK_TIMEOUT_MS);
+    expect(mockConnect).toHaveBeenCalledWith({ spawn: false });
+    expect(mockClose).toHaveBeenCalled();
+  });
+
+  it('uses hook.minScore, and the default when it is not a number', async () => {
+    const answers = { recall: [match('loose match', 0.5)], session_searches: searches('a'), session_seen: {} };
+    configureHook({ mode: 'prompt', minScore: 0.5 });
+    daemonAnswers(answers);
+    expect(contextOf(await runHook(payload(MESSAGE)))).toContain('loose match');
+    configureHook({ mode: 'prompt', minScore: 'low' });
+    expect(await runHook(payload(MESSAGE))).toEqual({});
+  });
+
+  it(`injects at most ${HOOK_ABOUT_LIMIT}, and a memory held by two cortexes once`, async () => {
+    const many = Array.from({ length: 8 }, (_, i) => match(`memory ${i}`, 0.9 - i / 100, `id-${i}`));
+    daemonAnswers({ recall: [many[0], { ...many[0], cortex: 'copy' }, ...many.slice(1)], session_seen: {} });
+    await runHook(payload(MESSAGE));
+    expect(mockCall.mock.calls[1][1]).toEqual({ session_id: 'sess-abc', ids: ['id-0', 'id-1', 'id-2', 'id-3', 'id-4'] });
+  });
+
+  it('cuts a long message, without splitting a character', async () => {
+    daemonAnswers({ recall: [match('m', 0.9)], session_seen: {} });
+    await runHook(payload('😀'.repeat(HOOK_PROMPT_MAX_CHARS + 10)));
+    expect((mockCall.mock.calls[0][1] as { query: string }).query).toBe('😀'.repeat(HOOK_PROMPT_MAX_CHARS));
+  });
+
+  it('does nothing on a short message or an automated one', async () => {
+    daemonAnswers({ recall: [match('must not appear', 0.9)] });
+    for (const prompt of ['ok', '   yes, go ahead       ', '<task-notification>\n<task-id>abc</task-id>\n</task-notification>']) {
+      expect(await runHook(payload(prompt))).toEqual({});
+    }
+    expect(mockCall).not.toHaveBeenCalled();
+  });
+
+  it('after a compaction, only resets the seen-list', async () => {
+    daemonAnswers({ session_compacted: {} });
+    expect(await runHook(startPayload('compact'))).toEqual({});
+    expect(methodsCalled()).toEqual(['session_compacted']);
+  });
+
+  it('with nothing above the cutoff, says once that no recall has run', async () => {
+    resetNoRecallNoticeForTest();
+    mockCall.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'recall') return [match('too far', 0.3)];
+      if (method === 'session_searches') return searches();
+      if (method === 'no_recall_notice') return handleNoRecallNotice(params);
+      throw new Error(`unexpected ${method}`);
+    });
+    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+    expect(contextOf(await runHook(payload(MESSAGE)))).toBe(NO_RECALL_LINE);
+    expect(await runHook(payload(MESSAGE))).toEqual({});
+    resetNoRecallNoticeForTest();
+  });
+
+  it('with nothing above the cutoff and a recall already run, injects nothing and does not look tags up', async () => {
+    daemonAnswers({ recall: [], session_searches: searches('auth'), about: about(aboutMemory('must not appear')) });
+    expect(await runHook(payload(MESSAGE))).toEqual({});
+    expect(methodsCalled()).toEqual(['recall', 'session_searches']);
+  });
+
+  it('fails open on a daemon error or an answer of another shape', async () => {
+    for (const recall of [new Error('timeout'), null, 'nope', { results: [] }, [null], [{ id: ID_1, score: 0.9 }]]) {
+      daemonAnswers({ recall, session_searches: searches(), no_recall_notice: { say: true } });
+      expect(await runHook(payload(MESSAGE))).toEqual({});
+    }
+    expect(methodsCalled()).not.toContain('session_seen');
+  });
+
+  it('any other mode, or a config that cannot be read, is "tags"', async () => {
+    daemonAnswers({ session_searches: searches('auth'), about: about(aboutMemory('tagged')), recall: [], session_seen: {} });
+    for (const hook of [undefined, { mode: 'tags' }, { mode: 'Prompt' }, { mode: 3 }]) {
+      configureHook(hook);
+      expect(contextOf(await runHook(payload(MESSAGE)))).toContain('memories tagged under searches like "auth"');
+    }
+    writeFileSync(join(getConfigDir(), 'config.json'), '{ not json');
+    expect(contextOf(await runHook(payload(MESSAGE)))).toContain('memories tagged under');
+    expect(methodsCalled()).not.toContain('recall');
+  });
+
+  it('against the real recall handler: injects a memory once, and the message is not noted as a search', async () => {
+    resetSessionSearchesForTest();
+    resetNoRecallNoticeForTest();
+    vi.spyOn(gitModule, 'listLocalBranches').mockReturnValue(['personal']);
+    vi.spyOn(embedModule, 'default').mockResolvedValue(new Float32Array([1, 0]));
+    insertMemory('personal', { id: ID_1, ts: '2026-11-30T00:00:00Z', author: 'test', content: 'thirty days' });
+    getCortexDb('personal').prepare('UPDATE memories SET embedding = ? WHERE id = ?')
+      .run(new Uint8Array(new Float32Array([0.8, 0.6]).buffer), ID_1);
+    const handlers: Record<string, (params: Record<string, unknown>) => unknown> = {
+      recall: handleRecall,
+      session_searches: handleSessionSearches,
+      session_seen: handleSessionSeen,
+      no_recall_notice: handleNoRecallNotice,
+    };
+    mockCall.mockImplementation(async (method: string, params: Record<string, unknown>) => handlers[method](params));
+    mockConnect.mockResolvedValue({ call: mockCall, close: mockClose });
+
+    expect(contextOf(await runHook(payload(MESSAGE)))).toContain('thirty days');
+    expect(contextOf(await runHook(payload(MESSAGE)))).toBe(NO_RECALL_LINE);
+    expect(await runHook(payload(MESSAGE))).toEqual({});
+    expect(handleSessionSearches({ session_id: 'sess-abc' }).searches).toEqual([]);
+    resetSessionSearchesForTest();
+    resetNoRecallNoticeForTest();
   });
 });

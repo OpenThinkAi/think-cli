@@ -14,6 +14,10 @@
  *   no_embed boolean  (optional) — skip embedding model entirely; fall back to FTS ranking
  *   relevance_floor number (optional) — per-call override of config.recall.relevanceFloor;
  *            ≤ -1 disables the floor for this call (issue #83: enumeration-style callers)
+ *   seen_session_id string (optional) — leave out every memory this session has
+ *            already seen (daemon/session-searches.ts); the limit fills from the
+ *            rest. Reads the seen-list only. Unlike `session_id`, it does not note
+ *            the search against the session. The prompt hook sends it.
  *
  * Filters (kind/topic/since) constrain the candidate set BEFORE ranking
  * (issue #83): constrained recall pre-computes the matching id set and ranks
@@ -39,7 +43,8 @@
  *   the matching set (issue #83). An explicit per-call `relevance_floor` param
  *   is always honored. Set either value ≤ -1 to disable.
  *   Entries holding enough of the search's words (see KEYWORD_MIN_COVERAGE)
- *   are exempt from the floor, whichever way it was set.
+ *   are exempt from the floor, whichever way it was set. With
+ *   config.recall.tagRescue, so are entries tagged under a similar search.
  *
  * No retro-specific ranking (think 4.0, AGT-2862 / D-32):
  *   Retros are retired; a retro is an ordinary memory and is ranked exactly
@@ -86,7 +91,7 @@ import { DEFAULT_ABOUT_THRESHOLD, getConfig } from '../lib/config.js';
 import type { TrustTierRule, TrustTier } from '../lib/config.js';
 import { listLocalBranches } from '../lib/git.js';
 import { reindexingCortexes, reindexFailedCortexes } from './embed-model-check.js';
-import { recordSessionSearch } from './session-searches.js';
+import { getSessionSeenIds, recordSessionSearch } from './session-searches.js';
 import { sanitizeName, getIndexDbPath } from '../lib/paths.js';
 
 /**
@@ -123,6 +128,9 @@ function isEmbedModelUnavailable(msg: string): boolean {
 // with moderate cosine can displace old-but-high-cosine entries.
 const RECENCY_OVERFETCH_FACTOR = 5;
 
+// Most extra candidates fetched to make up for memories the session has seen.
+const MAX_SEEN_OVERFETCH = 1_000;
+
 // Default recency weight: the most that age can take off a score. The oldest
 // candidate loses this much, the newest nothing. Kept small relative to the
 // cosine spread among candidates (about 0.6 to 0.8), so recency settles close
@@ -153,6 +161,8 @@ const KEYWORD_BOOST = 0.15;
 // each distinct similar search that tagged it, up to this many. Off (0) unless
 // set. "Similar" is `about.threshold`, as for `think about`. The boost orders
 // the matches; it does not bring back a memory below the relevance floor.
+// `recall.tagRescue` does that: with it on, a memory tagged under at least one
+// similar search is fetched and kept as an exact match is, then ranked by score.
 const TAG_BOOST_MAX_SEARCHES = 3;
 
 /**
@@ -166,8 +176,8 @@ function tagSupport(cortexName: string, queryVec: Float32Array, threshold: numbe
   try {
     tags = listTags(cortexName, EMBEDDING_MODEL_NAME);
   } catch (err) {
-    // Recall still answers, unboosted; say so, as `think about` does.
-    process.stderr.write(`think recall: tags of cortex "${cortexName.replace(/[\r\n]/g, ' ')}" not read, so no tag boost there — ${err instanceof Error ? err.message : String(err)}\n`);
+    // Recall still answers, without the tags; say so, as `think about` does.
+    process.stderr.write(`think recall: tags of cortex "${cortexName.replace(/[\r\n]/g, ' ')}" not read, so tags do not count there — ${err instanceof Error ? err.message : String(err)}\n`);
     return searches;
   }
   for (const tag of tags) {
@@ -762,8 +772,12 @@ interface ParsedRecallParams {
   contextBoost: number;
   /** Added to a memory's score per similar search that tagged it (config.recall.tagBoost); 0 is off. */
   tagBoost: number;
+  /** Keep and fetch a memory tagged under a similar search whatever its similarity (config.recall.tagRescue). */
+  tagRescue: boolean;
   /** How close a tagged search must be to count (config.about.threshold). */
   tagThreshold: number;
+  /** Ids to leave out: what the session named by `seen_session_id` has seen. Empty without one. */
+  seen: ReadonlySet<string>;
   /**
    * When true, skip the embedding model entirely and use FTS5 ranking (AGT-324).
    * Set by the `--no-embed` CLI flag or `THINK_NO_EMBED=1` env var.
@@ -908,12 +922,22 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
       `recall: config.recall.tagBoost must be a non-negative number (0 turns it off), got ${JSON.stringify(tagBoost)}`,
     );
   }
-  // Checked only when the boost is on, so a bad `about.threshold` cannot fail
+  const tagRescue = cfg.recall?.tagRescue ?? false;
+  if (typeof tagRescue !== 'boolean') {
+    throw new Error(`recall: config.recall.tagRescue must be true or false, got ${JSON.stringify(tagRescue)}`);
+  }
+  // Checked only when tags are used, so a bad `about.threshold` cannot fail
   // a recall that does not use it. Same rule and words as `think about`.
   const tagThreshold = cfg.about?.threshold ?? DEFAULT_ABOUT_THRESHOLD;
-  if (tagBoost > 0 && (typeof tagThreshold !== 'number' || !Number.isFinite(tagThreshold) || tagThreshold < -1 || tagThreshold > 1)) {
+  if ((tagBoost > 0 || tagRescue) && (typeof tagThreshold !== 'number' || !Number.isFinite(tagThreshold) || tagThreshold < -1 || tagThreshold > 1)) {
     throw new Error(`about.threshold must be a number from -1 to 1, got ${JSON.stringify(tagThreshold)}`);
   }
+
+  const seenSessionId = params['seen_session_id'];
+  if (seenSessionId !== undefined && (typeof seenSessionId !== 'string' || seenSessionId.length === 0)) {
+    throw new Error("recall: 'seen_session_id' must be a non-empty string");
+  }
+  const seen = seenSessionId === undefined ? new Set<string>() : getSessionSeenIds(seenSessionId);
 
   const noEmbed = params['no_embed'] === true;
 
@@ -965,7 +989,7 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   const excludeTiers = parseTierList(params['excludeTiers']);
   const includeQuarantined = params['includeQuarantined'] === true;
 
-  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagThreshold, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
+  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagRescue, tagThreshold, seen, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
 }
 
 // ---------------------------------------------------------------------------
@@ -997,9 +1021,13 @@ function recallOneCortexWithFts(
   cortexName: string,
   query: string,
   limit: number,
-  activeCortex?: string,
+  activeCortex: string | undefined,
+  seen: ReadonlySet<string>,
 ): RecallEntry[] {
-  const rows = searchMemories(cortexName, query, limit);
+  // Ask for enough that the limit still fills once the seen ones are left out.
+  const rows = searchMemories(cortexName, query, limit + seen.size)
+    .filter((row) => !seen.has(row.id))
+    .slice(0, limit);
   const trustRules = getConfig().cortex?.trustTiers?.rules;
   return rows.map((row) => {
     const provenance = deriveProvenance(cortexName, row.episode_key, activeCortex);
@@ -1053,9 +1081,10 @@ export async function handleRecall(
  * against its session, in the daemon's memory only. A recall with no session
  * id records nothing. A recall with source 'hook' is not noted: before 4.0 the
  * hook ran recall with the user's message, and D-17 has the hook look tags up
- * with the searches the agent ran, not with what the user typed. The hook no
- * longer calls recall at all (AGT-2847); the guard stays for a hook script
- * from an older install still talking to this daemon.
+ * with the searches the agent ran, not with what the user typed. The current
+ * hook sends no session id when it runs recall (`hook.mode` "prompt"), so its
+ * search is not noted; the guard stays for a hook script from an older install
+ * still talking to this daemon.
  */
 function noteSessionSearch(params: Record<string, unknown>, entries: RecallEntry[]): void {
   const sessionId = params['session_id'];
@@ -1151,7 +1180,9 @@ async function recallOneCortexWithVec(
   contextBoost: number,
   activeCortex: string | undefined,
   tagBoost: number,
+  tagRescue: boolean,
   tagThreshold: number,
+  seen: ReadonlySet<string>,
 ): Promise<RecallEntry[]> {
   // Per-cortex reindex busy check (AGT-277).
   // If the daemon is currently reindexing this cortex due to an embedding model
@@ -1204,6 +1235,9 @@ async function recallOneCortexWithVec(
   // so the inflated fetchLimit is also safe there — brute-force ignores it anyway.
   // After reranking, results are sliced to `limit` by the caller.
   const fetchLimit = limit * RECENCY_OVERFETCH_FACTOR;
+  // Memories the session has seen are left out below, so fetch that many more
+  // and the window still fills. Bounded, as sqlite-vec limits one KNN search.
+  const fetchWithSeen = fetchLimit + Math.min(seen.size, MAX_SEEN_OVERFETCH);
 
   // ── Metadata filters — built BEFORE retrieval (issue #83) ──────────────────
   // kind/topic/since must constrain the candidate set the ranking runs over,
@@ -1261,21 +1295,32 @@ async function recallOneCortexWithVec(
       cortexName,
       queryVec,
       candidateRows.map((r) => r.id),
-      fetchLimit,
+      fetchWithSeen,
     );
   } else {
-    vectorResults = searchVectors(cortexName, queryVec, fetchLimit);
+    vectorResults = searchVectors(cortexName, queryVec, fetchWithSeen);
+  }
+  if (seen.size > 0) {
+    vectorResults = vectorResults.filter((r) => !seen.has(r.id)).slice(0, fetchLimit);
   }
 
-  // Exact-word matches the vector search ranked too low to fetch. They are
+  // Read only when a setting needs it, so a default install does no extra work.
+  const tagged = tagBoost > 0 || tagRescue
+    ? tagSupport(cortexName, queryVec, tagThreshold)
+    : new Map<string, Set<string>>();
+
+  // Exact-word matches the vector search ranked too low to fetch, and with
+  // `recall.tagRescue` the memories tagged under a similar search. They are
   // scored by similarity like the rest; the metadata filters apply below.
   const keywords = keywordMatches(db, query);
   const isExactMatch = (id: string): boolean => {
     const match = keywords.get(id);
     return match !== undefined && match.hasRareWord && match.coverage >= KEYWORD_MIN_COVERAGE;
   };
+  const isRescued = (id: string): boolean => tagRescue && tagged.has(id);
   const fetched = new Set(vectorResults.map((r) => r.id));
-  const missed = [...keywords.keys()].filter((id) => isExactMatch(id) && !fetched.has(id));
+  const missed = [...new Set([...keywords.keys(), ...tagged.keys()])]
+    .filter((id) => (isExactMatch(id) || isRescued(id)) && !fetched.has(id) && !seen.has(id));
   if (missed.length > 0) {
     vectorResults = vectorResults.concat(searchVectorsAmong(cortexName, queryVec, missed, fetchLimit));
   }
@@ -1347,7 +1392,7 @@ async function recallOneCortexWithVec(
     ? false
     : relevanceFloor > -1;
   const flooredRows = floorActive
-    ? rows.filter((row) => isExactMatch(row.id) || (simMap.get(row.id) ?? -Infinity) >= relevanceFloor)
+    ? rows.filter((row) => isExactMatch(row.id) || isRescued(row.id) || (simMap.get(row.id) ?? -Infinity) >= relevanceFloor)
     : rows;
 
   // Breadcrumb (AGT-456 review): the floor silently changes the long-standing
@@ -1392,9 +1437,6 @@ async function recallOneCortexWithVec(
   // boost branch is skipped entirely (and pre-v3 ranking is preserved exactly).
   const contextApplies = context !== undefined && contextBoost > 0;
   const ctxTopic = contextApplies ? `repo:${context}` : null;
-
-  // Read only when the boost is on, so a default install does no extra work.
-  const tagged = tagBoost > 0 ? tagSupport(cortexName, queryVec, tagThreshold) : new Map<string, Set<string>>();
 
   return flooredRows.map((row) => {
     let topicsValue: string[] = [];
@@ -1510,13 +1552,13 @@ async function recallSingleCortex(
   // caller gets a fast, clear error rather than a timeout waiting for embed().
   sanitizeName(cortexName);
 
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagThreshold, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagRescue, tagThreshold, seen, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: activeCortex for provenance derivation.
   const activeCortex = getConfig().cortex?.active;
 
   if (noEmbed) {
-    const ftsEntries = recallOneCortexWithFts(cortexName, query, limit, activeCortex);
+    const ftsEntries = recallOneCortexWithFts(cortexName, query, limit, activeCortex, seen);
     // AGT-465: provenance filter is applied post-result on the FTS path too.
     const provFiltered = applyProvenanceFilters(ftsEntries, sources, excludeSources);
     // AGT-466: trust tier filter (quarantine drop + tier filter) applied after provenance filter.
@@ -1537,7 +1579,7 @@ async function recallSingleCortex(
     } else {
       process.stderr.write(`think recall: embedding error (${msg}); falling back to FTS ranking\n`);
     }
-    const ftsEntries = recallOneCortexWithFts(cortexName, query, limit, activeCortex);
+    const ftsEntries = recallOneCortexWithFts(cortexName, query, limit, activeCortex, seen);
     const provFiltered = applyProvenanceFilters(ftsEntries, sources, excludeSources);
     const { entries: tierFiltered, quarantinedDropped } = applyTrustTierFilters(provFiltered, { tiers, excludeTiers, includeQuarantined });
     emitQuarantineDropNotice(quarantinedDropped);
@@ -1545,7 +1587,7 @@ async function recallSingleCortex(
   }
 
   const entries = await recallOneCortexWithVec(
-    cortexName, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex, tagBoost, tagThreshold,
+    cortexName, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex, tagBoost, tagRescue, tagThreshold, seen,
   );
   // AGT-465: provenance filter applied post-rerank, post-limit-slice.
   // NEVER apply pre-rerank — per think-cli retro: orthogonal-axis fixtures
@@ -1662,7 +1704,7 @@ export function indexedAccessibleCortexNames(caller: string): string[] {
 async function recallFederated(
   params: Record<string, unknown>,
 ): Promise<RecallEntry[]> {
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagThreshold, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagRescue, tagThreshold, seen, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: read activeCortex once for provenance derivation across all cortex legs.
   const activeCortex = getConfig().cortex?.active;
@@ -1686,7 +1728,7 @@ async function recallFederated(
   if (noEmbed) {
     const noEmbedFts = await Promise.all(
       cortexNames.map(async (name) => {
-        try { return recallOneCortexWithFts(name, query, limit, activeCortex); }
+        try { return recallOneCortexWithFts(name, query, limit, activeCortex, seen); }
         catch (err) {
           process.stderr.write(`think recall: cortex "${name}" failed — ${err instanceof Error ? err.message : String(err)}
 `);
@@ -1713,7 +1755,7 @@ async function recallFederated(
     process.stderr.write(`think recall: ${logKind} (${msg}); falling back to FTS ranking\n`);
     const fallbackFts = await Promise.all(
       cortexNames.map(async (name) => {
-        try { return recallOneCortexWithFts(name, query, limit, activeCortex); }
+        try { return recallOneCortexWithFts(name, query, limit, activeCortex, seen); }
         catch (ftsErr) {
           process.stderr.write(`think recall: cortex "${name}" FTS failed — ${ftsErr instanceof Error ? ftsErr.message : String(ftsErr)}
 `);
@@ -1740,7 +1782,7 @@ async function recallFederated(
     cortexNames.map(async (name) => {
       try {
         return await recallOneCortexWithVec(
-          name, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex, tagBoost, tagThreshold,
+          name, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex, tagBoost, tagRescue, tagThreshold, seen,
         );
       } catch (err) {
         // Partial failure: cortex is unavailable or corrupt; contribute zero

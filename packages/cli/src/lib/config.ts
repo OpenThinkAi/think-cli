@@ -560,7 +560,7 @@ export interface RecallConfig {
    * least `about.threshold` close.
    *
    * It changes the order of the matches only. A memory below the relevance
-   * floor is not returned because it is tagged.
+   * floor is not returned because it is tagged, unless `tagRescue` is on.
    *
    * Candidates mostly score between 0.6 and 0.8 and neighbours are often 0.01
    * to 0.03 apart, so 0.05 moves a tagged memory up a few places.
@@ -568,6 +568,20 @@ export interface RecallConfig {
    * Default: 0 (off)
    */
   tagBoost?: number;
+
+  /**
+   * Whether a memory tagged under at least one search similar to the current
+   * one can come back however low its own similarity is. A search is similar
+   * when it is at least `about.threshold` close.
+   *
+   * When true, such a memory is not held to the relevance floor, and it is
+   * looked at even when many other memories are closer to the search. It is
+   * then ranked by score with the rest, so it can still miss the limit. It
+   * works with `tagBoost` at 0; the two are usually set together.
+   *
+   * Default: false
+   */
+  tagRescue?: boolean;
 
   /**
    * Absolute cosine-similarity floor for recall (AGT-456 / design doc §5 M2).
@@ -620,6 +634,39 @@ export interface RecallConfig {
    * Default: 0.1
    */
   contextBoost?: number;
+}
+
+/** What the hook searches with: see {@link HookConfig.mode}. */
+export type HookMode = 'tags' | 'prompt';
+
+/** The lowest score the hook injects in "prompt" mode, when config does not say. */
+export const DEFAULT_HOOK_MIN_SCORE = 0.68;
+
+/** Settings for the Claude Code prompt hook (`think hook install`). */
+export interface HookConfig {
+  /**
+   * How the hook finds memories to add to a prompt:
+   *
+   *   "tags"    look up the searches the agent has run in the session, and add
+   *             memories tagged under similar ones. Your message is not used.
+   *   "prompt"  run recall with your message, and add the memories that score
+   *             at least `minScore`. Messages under 20 characters are skipped.
+   *
+   * An unrecognised value reads as "tags". Read on every prompt.
+   *
+   * Default: "tags"
+   */
+  mode?: HookMode;
+
+  /**
+   * In "prompt" mode, the lowest recall score a memory needs to be added.
+   * Raise it to add less; lower it to add more. A score is the similarity to
+   * the message plus any boosts, less up to `recall.recencyDecay` for age, so
+   * it can pass 1. From -1 to 2.
+   *
+   * Default: 0.68
+   */
+  minScore?: number;
 }
 
 /**
@@ -838,6 +885,7 @@ export interface Config {
   daemon?: DaemonConfig;
   recall?: RecallConfig;
   about?: AboutConfig;
+  hook?: HookConfig;
   compaction?: CompactionConfig;
   proxy?: ProxyConfig;
   dashboard?: DashboardConfig;

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.9] — 2026-12-29
+
+### Added
+
+- **`recall.tagRescue`: recall can bring back a tagged memory from below the relevance floor.** Off by default. With `think config set recall.tagRescue true`, a memory tagged under a search similar to the current one is considered however low its own similarity is, as a memory holding the exact words already is. It is then ranked by score with the rest, so it is not certain to be shown. It works alone or with `recall.tagBoost`.
+- **`hook.mode prompt`: the prompt hook can search with your message.** Off by default: the hook still looks up tags with the searches the agent has run. With `think config set hook.mode prompt` it runs recall with the message you typed and adds up to five memories the session has not seen that score at least `hook.minScore` (default 0.68). Messages under 20 characters are skipped, and the message is not counted as one of the agent's searches.
+
 ## [4.0.0-rc.8] — 2026-12-29
 
 ### Added
