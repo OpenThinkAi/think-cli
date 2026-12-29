@@ -25,10 +25,10 @@ Find the first step that fails and work on that one. Lowering the threshold does
 Things that look like faults and are not:
 
 - **The hook adds nothing on most prompts.** It adds only memories the session has not seen. A memory one of the session's recalls returned counts as seen, even if the agent cut the output and never read it.
-- **A new topic brings nothing.** The hook looks tags up with the session's recall searches, never with the user's message. Until the agent recalls on the new topic, the lookup uses the old searches.
-- **Nothing is added after a daemon restart**, until the agent's next recall. The session's searches are held in memory.
+- **A new topic brings nothing.** By default the hook looks tags up with the session's recall searches, not with the user's message. Until the agent recalls on the new topic, the lookup uses the old searches. With `hook.mode` set to `prompt` it searches with the message instead.
+- **Nothing is added after a daemon restart**, until the agent's next recall. The session's searches are held in memory. This does not apply to `hook.mode` `prompt`, which does not need them.
 - **A recall outside the session does not count.** The search is noted only when the recall carries Claude Code's session id.
-- **Tags do not change recall unless you turn that on.** Recall reads them only when `recall.tagBoost` is above 0.
+- **Tags do not change recall unless you turn that on.** Recall reads them only when `recall.tagBoost` is above 0 or `recall.tagRescue` is on.
 
 ## What can be changed
 
@@ -41,12 +41,15 @@ Things that look like faults and are not:
 | `about.limit` | 5 | How many memories `think about` returns. **Not the hook.** | `think config set about.limit <n>` |
 | `recall.recencyDecay` | 0.05 | The most that age can take off a recall score, age being relative to the other matches; 0 turns it off | `think config set recall.recencyDecay <n>` |
 | `recall.tagBoost` | 0 (off) | How much recall favours a memory tagged under similar searches: added to its score for each distinct similar search, up to three. Similar means `about.threshold`. Scores mostly lie between 0.6 and 0.8, so 0.05 moves a tagged memory up a few places. Needs embeddings: `--no-embed` recall ignores it | `think config set recall.tagBoost <n>` |
+| `recall.tagRescue` | false | Whether recall can return a memory tagged under a similar search when its own similarity is below the relevance floor. It then competes on score like any other, so it can still miss the top `--limit`. Works without `recall.tagBoost`, but a rescued memory starts with a low score, so the two are best set together. `--no-embed` recall ignores it | `think config set recall.tagRescue true` |
+| `hook.mode` | `tags` | What the hook searches with. `tags` looks up the session's recall searches among the tags. `prompt` runs recall with the user's message (20 characters or more) and does not look tags up itself | `think config set hook.mode prompt` |
+| `hook.minScore` | 0.68 | In `prompt` mode, the lowest recall score a memory needs to be added. Raise it to add less. From -1 to 2; boosts can take a score past 1 | `think config set hook.minScore <n>` |
 | `recall.cortexes` | every local cortex | Which cortexes recall, `think about` and the hook search unless told otherwise | `think config set recall.cortexes <name>,<name>`; `all` clears it |
 | `think recall --limit` | 8 | How many results an agent has to choose from | Per call |
 
-`about.threshold`, `about.limit`, `recall.recencyDecay` and `recall.tagBoost` are read on every call; no restart is needed.
+`about.threshold`, `about.limit`, `recall.recencyDecay`, `recall.tagBoost`, `recall.tagRescue`, `hook.mode` and `hook.minScore` are read on every call; no restart is needed.
 
-Fixed in code: the hook injects at most five memories a prompt, asks about the session's 3 most recent distinct searches, does nothing on an automated message (a finished background task, a subagent's report), waits at most 400 ms for its lookups, and gives the no-recall line once per session on a message of 20 characters or more.
+Fixed in code: the hook injects at most five memories a prompt, asks about the session's 3 most recent distinct searches (in `prompt` mode it searches with the first 2,000 characters of the message instead), does nothing on an automated message (a finished background task, a subagent's report), waits at most 400 ms for its lookups, and gives the no-recall line once per session on a message of 20 characters or more.
 
 ### The threshold
 
@@ -110,7 +113,7 @@ for (const dir of fs.readdirSync(root)) {
       if (e.attachment?.type === 'hook_additional_context') {
         const text = [].concat(e.attachment.content).join('\n');
         if (text.startsWith('think: no `think recall`')) { reminded = true; t.reminded++; }
-        if (text.startsWith('memories tagged under')) t.injected++;
+        if (/^memories (tagged under|that match)/.test(text)) t.injected++;
       }
       const content = e.message?.content;
       if (e.type !== 'assistant' || !Array.isArray(content)) continue;
@@ -196,5 +199,5 @@ A scratch home starts empty and runs its own daemon; stop it with `think daemon 
 
 - **Say a memory is bad.** Tags are positive only. A wrong memory is a job for `think forget`, not for tuning.
 - **Be shared.** Each machine has its own. Results from one machine say nothing certain about another.
-- **Lift a memory past the relevance floor.** With `recall.tagBoost` set, tags change the order of recall's matches, which can move one into the top `--limit`. A tagged memory below the floor still does not come back.
-- **Stand in for recall.** The hook has nothing to look up until an agent has searched.
+- **Lift a memory past the relevance floor, unless you turn that on.** With `recall.tagBoost` set, tags change the order of recall's matches, which can move one into the top `--limit`. A tagged memory below the floor comes back only with `recall.tagRescue` on, and then only if its score earns a place.
+- **Stand in for recall.** In its default mode the hook has nothing to look up until an agent has searched.

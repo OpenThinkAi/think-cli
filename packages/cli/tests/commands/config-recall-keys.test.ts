@@ -1,6 +1,6 @@
 /**
  * `think config set recall.recencyDecay`: the command `think recall --help`
- * gives for turning recency weighting off.
+ * gives for turning recency weighting off. Also the tag and hook settings.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -74,5 +74,36 @@ describe('think config: recall.recencyDecay', () => {
   it.each(['', ' , ', '../etc'])('recall.cortexes refuses %j', async (value) => {
     await expect(run('set', 'recall.cortexes', value)).rejects.toThrow('process.exit(1)');
     expect(logs.join('\n')).toContain('must be cortex names separated by commas');
+  });
+
+  it.each([
+    ['recall.tagRescue', 'true', true],
+    ['recall.tagRescue', 'false', false],
+    ['hook.mode', 'prompt', 'prompt'],
+    ['hook.mode', 'tags', 'tags'],
+    ['hook.minScore', '0.7', 0.7],
+    ['hook.minScore', '-1', -1],
+    ['hook.minScore', '2', 2],
+  ])('%s takes %s, and get reads it', async (key, value, stored) => {
+    await run('set', key, '--', value);
+    const [section, name] = key.split('.');
+    expect((persisted() as unknown as Record<string, Record<string, unknown>>)[section][name]).toBe(stored);
+    logs.length = 0;
+    await run('get', key);
+    expect(logs).toEqual([JSON.stringify(stored)]);
+  });
+
+  it.each([
+    ['recall.tagRescue', '1', 'must be "true" or "false"'],
+    ['hook.mode', 'message', 'Allowed values: tags, prompt'],
+    ['hook.minScore', '2.1', 'must be a number from -1 to 2'],
+    ['hook.minScore', '-1.1', 'must be a number from -1 to 2'],
+    ['hook.minScore', 'high', 'must be a number'],
+  ])('%s refuses %s and writes nothing', async (key, value, words) => {
+    saveConfig(getConfig());
+    const before = persisted();
+    await expect(run('set', key, '--', value)).rejects.toThrow('process.exit(1)');
+    expect(logs.join('\n')).toContain(words);
+    expect(persisted()).toEqual(before);
   });
 });

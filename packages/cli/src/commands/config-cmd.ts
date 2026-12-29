@@ -48,8 +48,15 @@ const LIVE_KEYS = [
   // How much recall favours memories tagged under similar searches; 0 (the
   // default) turns it off. Read on every call.
   'recall.tagBoost',
+  // Whether a memory tagged under a similar search comes back even below the
+  // relevance floor; false is the default. Read on every call.
+  'recall.tagRescue',
   // Which cortexes recall and about search by default. Read on every call.
   'recall.cortexes',
+  // What the prompt hook searches with, and the lowest score it adds in
+  // "prompt" mode. The hook reads both on every prompt.
+  'hook.mode',
+  'hook.minScore',
 ];
 
 /**
@@ -61,6 +68,7 @@ const ALLOWED_KEYS = new Set([...LIVE_KEYS, ...RETIRED_KEYS]);
 /** Keys whose values must be one of a known enum. Checked at set time. */
 const ENUM_KEYS: Record<string, string[]> = {
   'search.engine': ['brute-force', 'sqlite-vec'],
+  'hook.mode': ['tags', 'prompt'],
 };
 
 /**
@@ -73,10 +81,11 @@ const NUMBER_KEYS: Record<string, (n: number) => string | null> = {
   'about.threshold': (n) => (n >= -1 && n <= 1 ? null : 'a number from -1 to 1'),
   'recall.recencyDecay': (n) => (n >= 0 ? null : 'a number, 0 or more'),
   'recall.tagBoost': (n) => (n >= 0 ? null : 'a number, 0 or more'),
+  'hook.minScore': (n) => (n >= -1 && n <= 2 ? null : 'a number from -1 to 2'),
 };
 
 /** Keys whose values must be exactly "true" or "false". Checked at set time. */
-const BOOLEAN_KEYS = new Set(['cortex.llmConsent']);
+const BOOLEAN_KEYS = new Set(['cortex.llmConsent', 'recall.tagRescue']);
 
 /**
  * Keys that require a daemon restart to take effect. A note is printed

@@ -20,6 +20,11 @@
  * same `<recall-result>` wrapper `think recall` uses to mark memory text as
  * untrusted, without the `id` attribute. Memories keep the order they were
  * ranked in.
+ *
+ * The prompt hook in `hook.mode` "prompt" shows the memories a recall found
+ * for the user's message in the same form, under a first line of its own:
+ *
+ *   memories that match this message:
  */
 
 import type { AboutMemory } from '../daemon/about-handler.js';
@@ -49,14 +54,11 @@ function headingSearches(query: string | readonly string[]): string {
   return rest > 0 ? `${named.join(', ')} and ${rest} more` : named.join(', ');
 }
 
-/**
- * Render the memories `think about` found for one search text, or for
- * several asked about together. Returns the empty string when there are
- * none: with nothing to return, nothing is printed.
- */
-export function formatAboutResponse(query: string | readonly string[], memories: readonly AboutMemory[]): string {
-  if (memories.length === 0) return '';
+/** What is shown of a memory. Both `about` memories and recall entries have it. */
+type ShownMemory = Pick<AboutMemory, 'cortex' | 'ts' | 'kind' | 'content' | 'provenance' | 'trustTier'>;
 
+/** The heading, a blank line, then one line per memory, without ids. */
+function formatMemories(heading: string, memories: readonly ShownMemory[]): string {
   const multiCortex = new Set(memories.map((m) => m.cortex)).size > 1;
   const lines = memories.map((m) => {
     const kind = m.kind ?? 'memory';
@@ -71,5 +73,27 @@ export function formatAboutResponse(query: string | readonly string[], memories:
     return [day, ...tags, wrapped].filter((part) => part.length > 0).join('  ');
   });
 
-  return [`memories tagged under searches like ${headingSearches(query)}:`, '', ...lines].join('\n');
+  return [heading, '', ...lines].join('\n');
+}
+
+/**
+ * Render the memories `think about` found for one search text, or for
+ * several asked about together. Returns the empty string when there are
+ * none: with nothing to return, nothing is printed.
+ */
+export function formatAboutResponse(query: string | readonly string[], memories: readonly AboutMemory[]): string {
+  if (memories.length === 0) return '';
+
+  return formatMemories(`memories tagged under searches like ${headingSearches(query)}:`, memories);
+}
+
+/** First line of what the hook injects for the user's message. */
+export const MESSAGE_MATCH_HEADING = 'memories that match this message:';
+
+/**
+ * Render the memories that match the user's message (the hook's "prompt"
+ * mode). Returns the empty string when there are none.
+ */
+export function formatMessageMatches(memories: readonly ShownMemory[]): string {
+  return memories.length === 0 ? '' : formatMemories(MESSAGE_MATCH_HEADING, memories);
 }
