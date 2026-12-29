@@ -12,7 +12,7 @@ import type { MemoryRow } from '../db/memory-queries.js';
 import type { LongTermEventRow } from '../db/long-term-queries.js';
 import { closeCortexDb } from '../db/engrams.js';
 import type { RecallScope, RecallEntry } from '../daemon/recall.js';
-import { NOTE_FTS_FALLBACK, NOTE_FTS_EXPLICIT, validateKind, validateSince, applyProvenanceFilters, deriveProvenance, validateSourceSelector, applyTrustTierFilters, deriveTrustTier, validateTrustTierValue, emitQuarantineDropNotice, indexedAccessibleCortexNames } from '../daemon/recall.js';
+import { NOTE_FTS_FALLBACK, NOTE_FTS_EXPLICIT, validateKind, validateSince, applyProvenanceFilters, deriveProvenance, validateSourceSelector, applyTrustTierFilters, deriveTrustTier, validateTrustTierValue, emitQuarantineDropNotice, indexedAccessibleCortexNames, cortexExists, noSuchCortexMessage } from '../daemon/recall.js';
 import { formatRecallResponse, formatRecallJson, cortexSet, DEFAULT_RECALL_LIMIT } from '../lib/recall-format.js';
 import { detectWorkingContext, normalizeContext } from '../lib/working-context.js';
 
@@ -344,8 +344,14 @@ Ranking:
     think config set recall.recencyDecay 0
 
   (default 0.05, the most that age can take off a similarity score; higher
-  values favour recent entries more). This applies to the semantic path only;
+  values favour recent entries more). An entry containing the words you searched
+  for ranks higher, and one containing enough of the rarer words is returned even
+  below recall.relevanceFloor. This applies to the semantic path only;
   --no-embed (full-text search) is unaffected.
+
+Which cortexes:
+  think recall "query" -C <name> searches that cortex only, whatever
+  recall.cortexes says. It cannot be combined with --scope all.
 
 Provenance filtering (AGT-465):
   Each entry carries a provenance tag: self (your cortex), peer:<name> (a locally-
@@ -426,7 +432,8 @@ Response shape (AGT-2839):
     }
 
     const config = getConfig();
-    const cortex = config.cortex?.active;
+    const named = (this.optsWithGlobals() as { cortex?: string }).cortex;
+    const cortex = named ?? config.cortex?.active;
 
     if (!cortex) {
       console.error(chalk.red('No active cortex. Run: think cortex switch <name>'));
@@ -434,7 +441,22 @@ Response shape (AGT-2839):
     }
 
     // AGT-308: scope is validated by Commander .choices() before action runs.
-    const scope = opts.scope as RecallScope;
+    let scope = opts.scope as RecallScope;
+
+    // -C searches that cortex and no other, on the daemon and keyword paths.
+    if (named !== undefined) {
+      if (scope === 'all') {
+        console.error('error: -C names one cortex and --scope all searches every cortex; use one or the other');
+        process.exitCode = 1;
+        return;
+      }
+      if (!cortexExists(named)) {
+        console.error(noSuchCortexMessage(named));
+        process.exitCode = 1;
+        return;
+      }
+      scope = 'active';
+    }
 
     // AGT-464: --for-agent / --no-for-agent / auto-TTY detection.
     // Commander.js --no-for-agent sets opts.forAgent=false; --for-agent sets it true.
@@ -619,7 +641,10 @@ Response shape (AGT-2839):
           provenance: e.provenance ?? 'unknown',
           trustTier: (e.trustTier ?? 'untrusted') as import('../daemon/recall.js').RecallEntry['trustTier'],
         }));
-        const cortexes = recallEntries.length > 0 ? cortexSet(recallEntries) : new Set<string>([cortex]);
+        // With no matches, name what was searched, which need not be the active cortex.
+        const chosen = scope === 'accessible' ? config.recall?.cortexes : undefined;
+        const searched = Array.isArray(chosen) && chosen.length > 0 ? chosen : [cortex];
+        const cortexes = recallEntries.length > 0 ? cortexSet(recallEntries) : new Set<string>(searched);
         // AGT-464: wrap in <recall-result> delimiters for agent consumers.
         // AGT-2839: search line, short ids and (agent form) the tag line.
         // AGT-2870: short ids unique across the cortexes `think tag` resolves against.

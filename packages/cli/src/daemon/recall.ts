@@ -38,6 +38,8 @@
  *   set) — a metadata filter asserts set membership and the query only orders
  *   the matching set (issue #83). An explicit per-call `relevance_floor` param
  *   is always honored. Set either value ≤ -1 to disable.
+ *   Entries holding enough of the search's words (see KEYWORD_MIN_COVERAGE)
+ *   are exempt from the floor, whichever way it was set.
  *
  * No retro-specific ranking (think 4.0, AGT-2862 / D-32):
  *   Retros are retired; a retro is an ordinary memory and is ranked exactly
@@ -45,7 +47,7 @@
  *   records no retro statistics.
  *
  * Recency (D-26):
- *   score = cosine (+ context boost) - recencyDecay × age_rank
+ *   score = cosine (+ context boost) (+ keyword boost) - recencyDecay × age_rank
  *
  * `age_rank` is an entry's place by date among the candidates for this search:
  * 0 for the newest, 1 for the oldest. The candidates are the closest
@@ -77,6 +79,7 @@ import embed from '../lib/embed.js';
 import { getCortexDb } from '../db/engrams.js';
 import { searchVectors, searchVectorsAmong, type VectorSearchResult } from '../lib/search-vectors.js';
 import { searchMemories } from '../db/memory-queries.js';
+import { keywordMatches } from '../lib/keyword-match.js';
 import { getConfig } from '../lib/config.js';
 import type { TrustTierRule, TrustTier } from '../lib/config.js';
 import { listLocalBranches } from '../lib/git.js';
@@ -130,6 +133,18 @@ const DEFAULT_DECAY = 0.05;
 // top-K" matches. Reuses the compaction-triage 0.6 as a starting point;
 // config-tunable via config.recall.relevanceFloor. Set ≤ -1 to disable.
 const DEFAULT_RELEVANCE_FLOOR = 0.6;
+
+// Exact words. A memory holding at least this share of the search's words,
+// weighted by how rare each is in the cortex, and at least one rare word among
+// them, is an exact match: it is returned even below the relevance floor.
+// Without the rare word, "what is the plan" would match on "what is the".
+// Every memory sharing a word with the search gains
+// KEYWORD_BOOST × its share. The boost is additive on the cosine scale, like
+// the context boost, so recency and pooling across cortexes work unchanged.
+// 0.3 was measured on a store of 170 memories: a higher share misses a name
+// among other words, and below 0.25 unrelated searches start to match.
+const KEYWORD_MIN_COVERAGE = 0.3;
+const KEYWORD_BOOST = 0.15;
 
 // Context-aware ranking term.
 // When recall is given a `context` (the repo the caller is working in), entries
@@ -1074,6 +1089,7 @@ async function handleRecallInner(
  */
 async function recallOneCortexWithVec(
   cortexName: string,
+  query: string,
   queryVec: Float32Array,
   limit: number,
   kind: string | undefined,
@@ -1198,6 +1214,19 @@ async function recallOneCortexWithVec(
   } else {
     vectorResults = searchVectors(cortexName, queryVec, fetchLimit);
   }
+
+  // Exact-word matches the vector search ranked too low to fetch. They are
+  // scored by similarity like the rest; the metadata filters apply below.
+  const keywords = keywordMatches(db, query);
+  const isExactMatch = (id: string): boolean => {
+    const match = keywords.get(id);
+    return match !== undefined && match.hasRareWord && match.coverage >= KEYWORD_MIN_COVERAGE;
+  };
+  const fetched = new Set(vectorResults.map((r) => r.id));
+  const missed = [...keywords.keys()].filter((id) => isExactMatch(id) && !fetched.has(id));
+  if (missed.length > 0) {
+    vectorResults = vectorResults.concat(searchVectorsAmong(cortexName, queryVec, missed, fetchLimit));
+  }
   if (vectorResults.length === 0) {
     return [];
   }
@@ -1266,7 +1295,7 @@ async function recallOneCortexWithVec(
     ? false
     : relevanceFloor > -1;
   const flooredRows = floorActive
-    ? rows.filter((row) => (simMap.get(row.id) ?? -Infinity) >= relevanceFloor)
+    ? rows.filter((row) => isExactMatch(row.id) || (simMap.get(row.id) ?? -Infinity) >= relevanceFloor)
     : rows;
 
   // Breadcrumb (AGT-456 review): the floor silently changes the long-standing
@@ -1324,7 +1353,7 @@ async function recallOneCortexWithVec(
 
     // Recency is not applied here: it is relative to the candidates from every
     // cortex searched, so it waits until they are pooled (rankCandidates).
-    let score = similarity;
+    let score = similarity + KEYWORD_BOOST * (keywords.get(row.id)?.coverage ?? 0);
 
     // v3 context boost: additive. Only rows
     // carrying the active `repo:<context>` topic get it; everything else is
@@ -1460,7 +1489,7 @@ async function recallSingleCortex(
   }
 
   const entries = await recallOneCortexWithVec(
-    cortexName, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
+    cortexName, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
   );
   // AGT-465: provenance filter applied post-rerank, post-limit-slice.
   // NEVER apply pre-rerank — per think-cli retro: orthogonal-axis fixtures
@@ -1515,6 +1544,22 @@ export function defaultSearchCortexNames(
   if (found.length > 0) return found;
   process.stderr.write(`${caller}: none of recall.cortexes exists on this machine; searching every cortex\n`);
   return all;
+}
+
+/** Whether a cortex of this name is on this machine: an index or a local branch. */
+export function cortexExists(name: string): boolean {
+  try {
+    if (fs.existsSync(getIndexDbPath(name))) return true;
+    return listLocalBranches().includes(name);
+  } catch {
+    // Not a valid cortex name, or no git repo to look in.
+    return false;
+  }
+}
+
+/** What a command prints when `-C` names a cortex that is not there. */
+export function noSuchCortexMessage(name: string): string {
+  return `error: no cortex named '${name}' on this machine; run 'think cortex list' to see them`;
 }
 
 /**
@@ -1639,7 +1684,7 @@ async function recallFederated(
     cortexNames.map(async (name) => {
       try {
         return await recallOneCortexWithVec(
-          name, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
+          name, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
         );
       } catch (err) {
         // Partial failure: cortex is unavailable or corrupt; contribute zero

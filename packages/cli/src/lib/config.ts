@@ -553,6 +553,9 @@ export interface RecallConfig {
    * they are the best of a bad top-K — a query with no above-floor matches
    * returns zero entries rather than low-similarity junk.
    *
+   * An entry holding enough of the search's words is exempt: see
+   * KEYWORD_MIN_COVERAGE in daemon/recall.ts.
+   *
    * Reuses the compaction-triage 0.6 as a starting point; tune after a sweep
    * against the usage corpus (design doc §8 open question).
    *

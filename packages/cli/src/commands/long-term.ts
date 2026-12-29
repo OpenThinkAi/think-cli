@@ -1,3 +1,4 @@
+import { cortexExists, noSuchCortexMessage } from '../daemon/recall.js';
 import { Command } from 'commander';
 import chalk from 'chalk';
 import { getDefaultLlmClient, OPERATION_DEFAULT_MODELS, OP_LONG_TERM } from '../lib/llm/router.js';
@@ -173,6 +174,16 @@ async function runBackfillBatch(
   return out;
 }
 
+/** The cortex named with -C, else the active one. Exits if -C names none. */
+function chosenCortex(command: Command, config: ReturnType<typeof getConfig>): string | undefined {
+  const named = (command.optsWithGlobals() as { cortex?: string }).cortex;
+  if (named !== undefined && !cortexExists(named)) {
+    console.error(noSuchCortexMessage(named));
+    process.exit(1);
+  }
+  return named ?? config.cortex?.active;
+}
+
 export const longTermCommand = new Command('long-term')
   .description('Manage long-term memory events (durable decisions, transitions, milestones)');
 
@@ -181,13 +192,13 @@ longTermCommand.addCommand(new Command('backfill')
   .option('--force', 'Run even if long-term events already exist')
   .option('--dry-run', 'Local-only preview: counts + monthly breakdown + prompt envelope description. Does NOT contact Anthropic and does NOT ship any memory content. Use --preview-prompt to run the LLM-driven preview.')
   .option('--preview-prompt', 'Run the curator prompts against Anthropic for each month and print proposed events without persisting them. ⚠️ Ships the same memory data envelope as a real run (one Claude SDK call per month). Use --dry-run if you want a preview without contacting Anthropic.')
-  .action(async (opts: { force?: boolean; dryRun?: boolean; previewPrompt?: boolean }) => {
+  .action(async function (this: Command, opts: { force?: boolean; dryRun?: boolean; previewPrompt?: boolean }) {
     if (opts.dryRun && opts.previewPrompt) {
       console.error(chalk.red('--dry-run and --preview-prompt are mutually exclusive. --dry-run is local-only; --preview-prompt makes Anthropic calls.'));
       process.exit(1);
     }
     const config = getConfig();
-    const cortex = config.cortex?.active;
+    const cortex = chosenCortex(this, config);
     if (!cortex) {
       console.error(chalk.red('No active cortex. Run: think cortex switch <name>'));
       process.exit(1);
@@ -381,9 +392,9 @@ longTermCommand.addCommand(new Command('backfill')
 longTermCommand.addCommand(new Command('list')
   .description('List long-term events chronologically')
   .option('--limit <n>', 'Max events to show', (v) => parseInt(v, 10))
-  .action((opts: { limit?: number }) => {
+  .action(function (this: Command, opts: { limit?: number }) {
     const config = getConfig();
-    const cortex = config.cortex?.active;
+    const cortex = chosenCortex(this, config);
     if (!cortex) {
       console.error(chalk.red('No active cortex.'));
       process.exit(1);
@@ -409,10 +420,10 @@ longTermCommand.addCommand(new Command('list')
 
 longTermCommand.addCommand(new Command('record')
   .description('Manually record a long-term event (interactive)')
-  .action(async () => {
+  .action(async function (this: Command) {
     const readline = await import('node:readline');
     const config = getConfig();
-    const cortex = config.cortex?.active;
+    const cortex = chosenCortex(this, config);
     if (!cortex) {
       console.error(chalk.red('No active cortex.'));
       process.exit(1);

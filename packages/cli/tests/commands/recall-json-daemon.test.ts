@@ -37,9 +37,10 @@ vi.mock('../../src/lib/daemon-client.js', () => ({
 const { recallCommand } = await import('../../src/commands/recall.js');
 const { NOTE_FTS_FALLBACK } = await import('../../src/daemon/recall.js');
 const { getCortexDb, closeAllCortexDbs } = await import('../../src/db/engrams.js');
+const { insertMemory } = await import('../../src/db/memory-queries.js');
 
 function makeProgram(): Command {
-  const prog = new Command().exitOverride();
+  const prog = new Command().exitOverride().option('-C, --cortex <name>');
   prog.addCommand(recallCommand);
   return prog;
 }
@@ -171,5 +172,42 @@ describe('think recall --json, daemon path (AGT-2840)', () => {
 
     const written = stdoutWriteSpy.mock.calls.flat().join('');
     expect(JSON.parse(written.trim())).toEqual({ search: 'nothing here', results: [] });
+  });
+
+  describe('-C <name>', () => {
+    const OTHER = 'recall-other-cortex';
+    const run = (...args: string[]) =>
+      makeProgram().parseAsync(['node', 'think', ...args]);
+
+    it.each([
+      ['before the command', ['-C', OTHER, 'recall', '--json', 'plan']],
+      ['after the command', ['recall', '--json', 'plan', '-C', OTHER]],
+      ['with --scope active', ['recall', '--json', 'plan', '-C', OTHER, '--scope', 'active']],
+    ])('searches only that cortex, %s', async (_name, args) => {
+      getCortexDb(OTHER);
+      await run(...args);
+      expect(daemonCalls).toHaveLength(1);
+      expect(daemonCalls[0]).toMatchObject({ cortex: OTHER, scope: 'active' });
+    });
+
+    it('searches that cortex on the keyword path', async () => {
+      insertMemory(CORTEX, { ts: '2026-01-01T00:00:00Z', author: 't', content: 'mortgage in the active cortex' });
+      insertMemory(OTHER, { ts: '2026-01-01T00:00:00Z', author: 't', content: 'mortgage in the other cortex' });
+      await run('recall', '--json', '--no-embed', 'mortgage', '-C', OTHER);
+      const { results } = JSON.parse(stdoutWriteSpy.mock.calls.flat().join('')) as { results: { content: string }[] };
+      expect(results.map((r) => r.content)).toEqual(['mortgage in the other cortex']);
+    });
+
+    it.each([
+      ['an unknown cortex', ['-C', 'no-such-cortex'], /no cortex named 'no-such-cortex'/],
+      ['an invalid name', ['-C', '../x'], /no cortex named/],
+      ['--scope all', ['-C', CORTEX, '--scope', 'all'], /use one or the other/],
+    ])('fails on %s without searching', async (_name, args, message) => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await run('recall', 'plan', ...args);
+      expect(process.exitCode).toBe(1);
+      expect(errorSpy.mock.calls.flat().join(' ')).toMatch(message);
+      expect(daemonCalls).toHaveLength(0);
+    });
   });
 });

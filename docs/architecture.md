@@ -187,6 +187,10 @@ think reindex [<cortex>]                     # rebuild L2 from L1 (tags are kept
 - `active` — the active cortex only
 - `all` — every local cortex, whatever `recall.cortexes` says
 
+`-C <name>` searches that cortex only. It cannot be combined with `all`, and an unknown name is an error.
+
+**Exact words:** an entry holding at least 30% of the search's words, weighted by how rare each is in its cortex, and at least one rare word (in at most 5% of that cortex's memories), is returned even below `recall.relevanceFloor`, and gains up to 0.15 on its similarity score. Words match whole: "nuts" does not match "walnuts".
+
 **`--topic`:** Multiple `--topic` flags are accepted on a write; the entry carries all supplied topics (e.g. `think sync "..." --topic cli --topic daemon`).
 
 **Recall output:** a first line `search: "<search text>"`, then the top 8 entries, grouped by kind, each with its date, a short id, kind, cortex provenance when cross-cortex, and its first 200 characters, or 2,000 in the agent-facing form (`--full` lifts the limit). A short id is the id's first eight characters, lengthened until no other live memory in any cortex `think tag` searches shares it, so every id printed can be passed to `think tag`. The agent-facing form (piped output, or `--for-agent`) wraps each entry in a `<recall-result>` envelope and ends with one line giving the `think tag` command with the search text filled in. The `search:` line and the tag line are think's own text and sit outside every envelope; the memory text inside is untrusted. `--json` prints one object, `{"search": "<search text>", "results": [...]}`.
@@ -348,7 +352,7 @@ think's current write path is additive, not a hard break from what the pre-daemo
 
 - L1 JSONL format is additive: new optional fields (`kind`, `topics`); older parsers ignore fields they don't recognize.
 - On first launch against an existing L1 repo, entries with no `kind` field are treated as `kind: "memory"` and indexed into L2.
-- **Recall behavior change (historical).** The pre-daemon tool's `recall` used full-text search (exact keyword match); the current `recall` is semantic vector search, with full-text search as the fallback (`--no-embed`). Queries that relied on exact keyword matches (error codes, flag names, exact phrases) may return different result sets than they used to.
+- **Recall behavior change (historical).** The pre-daemon tool's `recall` used full-text search (exact keyword match); the current `recall` is semantic vector search, with full-text search as the fallback (`--no-embed`). Since 4.0.0-rc.6 the semantic search also returns entries that contain the search's rarer words (error codes, names), whatever their similarity.
 - L1 entries migrated from the pre-daemon tool may carry `decisions` and `source_ids` fields; the current write path never writes them and treats them as opaque.
 - **The pre-daemon write tier itself was removed in `3.0.0`.** Every write command now produces a `memory` or an `event`, through the daemon; there is no other write tier. Its underlying table is left in place, read-only, so the one-shot migration (`think migrate-engrams`, and automatically on first daemon start) can rescue any row a pre-3.0.0 install left stranded there.
 
