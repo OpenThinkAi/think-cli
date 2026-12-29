@@ -626,8 +626,9 @@ export const migrations: Migration[] = [
       //
       // Local only: tags never leave the machine (D-31). No sync, push, pull
       // or L1 path reads or writes this table, nothing derives it from L1,
-      // and `reindex --force` leaves it in place. `think recall` never reads
-      // it (D-3). tests/invariants/tags-table-references.test.ts enforces
+      // and `reindex --force` leaves it in place. `think recall` reads it
+      // only when `recall.tagBoost` is set, to order its matches, and never
+      // writes it (D-3). tests/invariants/tags-table-references.test.ts enforces
       // which files may touch it.
       db.exec(`
         CREATE TABLE IF NOT EXISTS tags (

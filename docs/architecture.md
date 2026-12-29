@@ -75,7 +75,7 @@ Two older senses of "tag" still appear in the code and CLI and are unrelated: a 
 
 - **L1 is the only source of truth for memories.** L2's copy of them is purely derived; deleting it rebuilds. The one exception is the `tags` table, which is local-only state beside the memories: it is not in L1, so deleting the index file deletes the tags, and `think reindex --force` leaves them in place.
 - **L1 is the only thing that syncs.** Vectors are recomputed locally per peer. Tags never leave the machine.
-- **Memories are never changed by reading or tagging.** Recall writes nothing to disk and does not read the tags table. A tag never modifies the memory it points at.
+- **Memories are never changed by reading or tagging.** Recall writes nothing to disk, and reads the tags table only when `recall.tagBoost` is set. A tag never modifies the memory it points at.
 - **Nothing is hidden.** Recall leaves out only deleted entries (and quarantined sources, by the trust-tier policy).
 - **Per-cortex isolation** at both L1 (git branches) and L2 (separate SQLite files). Cross-cortex queries federate.
 - **Older JSONL stays readable.** The schema only adds optional fields to L1; a peer running older code ignores fields it doesn't recognize.
@@ -230,7 +230,7 @@ Recall is vector math, retrieval and rendering. **No LLM at read time, and nothi
 
 Relative recency: among the pooled candidates for a search (the closest `5 x limit`), the newest keeps its score, the oldest loses `recall.recencyDecay` (default 0.05), and the rest lose a share by their place in date order. Recency is relative to the other candidates, not age measured against today: a project untouched for a year still returns its own newest memories first. It settles close calls and does not outrank a clearly closer match.
 
-Recall does not read the tags table. A new memory can therefore always surface in recall and be tagged, however often older memories have been tagged.
+By default recall does not read the tags table. With `recall.tagBoost` set above 0, a memory tagged under searches similar to the current one (at least `about.threshold` close) has that much added to its score for each distinct similar search, up to three. The boost changes the order of the matches and nothing else: the relevance floor is applied to the raw similarity first, so a tagged memory below the floor is still not returned, and an untagged memory is never removed. A new memory can therefore always surface in recall and be tagged, however often older memories have been tagged.
 
 ## Read path: about
 

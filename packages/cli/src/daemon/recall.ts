@@ -75,12 +75,14 @@
 
 import fs from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import embed from '../lib/embed.js';
+import embed, { EMBEDDING_MODEL_NAME } from '../lib/embed.js';
 import { getCortexDb } from '../db/engrams.js';
 import { searchVectors, searchVectorsAmong, type VectorSearchResult } from '../lib/search-vectors.js';
 import { searchMemories } from '../db/memory-queries.js';
 import { keywordMatches } from '../lib/keyword-match.js';
-import { getConfig } from '../lib/config.js';
+import { listTags } from '../db/tag-queries.js';
+import { cosine } from '../lib/cosine.js';
+import { DEFAULT_ABOUT_THRESHOLD, getConfig } from '../lib/config.js';
 import type { TrustTierRule, TrustTier } from '../lib/config.js';
 import { listLocalBranches } from '../lib/git.js';
 import { reindexingCortexes, reindexFailedCortexes } from './embed-model-check.js';
@@ -145,6 +147,37 @@ const DEFAULT_RELEVANCE_FLOOR = 0.6;
 // among other words, and below 0.25 unrelated searches start to match.
 const KEYWORD_MIN_COVERAGE = 0.3;
 const KEYWORD_BOOST = 0.15;
+
+// A memory tagged under searches similar to this one has proved useful for
+// them before, so it ranks higher: `recall.tagBoost` is added to its score for
+// each distinct similar search that tagged it, up to this many. Off (0) unless
+// set. "Similar" is `about.threshold`, as for `think about`. The boost orders
+// the matches; it does not bring back a memory below the relevance floor.
+const TAG_BOOST_MAX_SEARCHES = 3;
+
+/**
+ * For one cortex: memory id → the distinct searches similar to the query that
+ * have tagged it. Tags embedded with another model are not comparable and are
+ * not read. A cortex whose tags cannot be read counts as having none.
+ */
+function tagSupport(cortexName: string, queryVec: Float32Array, threshold: number): Map<string, Set<string>> {
+  const searches = new Map<string, Set<string>>();
+  let tags: ReturnType<typeof listTags>;
+  try {
+    tags = listTags(cortexName, EMBEDDING_MODEL_NAME);
+  } catch (err) {
+    // Recall still answers, unboosted; say so, as `think about` does.
+    process.stderr.write(`think recall: tags of cortex "${cortexName.replace(/[\r\n]/g, ' ')}" not read, so no tag boost there — ${err instanceof Error ? err.message : String(err)}\n`);
+    return searches;
+  }
+  for (const tag of tags) {
+    if (tag.embedding.length !== queryVec.length || cosine(queryVec, tag.embedding) < threshold) continue;
+    const set = searches.get(tag.memoryId) ?? new Set<string>();
+    set.add(tag.query);
+    searches.set(tag.memoryId, set);
+  }
+  return searches;
+}
 
 // Context-aware ranking term.
 // When recall is given a `context` (the repo the caller is working in), entries
@@ -727,6 +760,10 @@ interface ParsedRecallParams {
    * Ignored when `context` is undefined.
    */
   contextBoost: number;
+  /** Added to a memory's score per similar search that tagged it (config.recall.tagBoost); 0 is off. */
+  tagBoost: number;
+  /** How close a tagged search must be to count (config.about.threshold). */
+  tagThreshold: number;
   /**
    * When true, skip the embedding model entirely and use FTS5 ranking (AGT-324).
    * Set by the `--no-embed` CLI flag or `THINK_NO_EMBED=1` env var.
@@ -865,6 +902,19 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   }
   const contextBoost = contextBoostRaw;
 
+  const tagBoost = cfg.recall?.tagBoost ?? 0;
+  if (typeof tagBoost !== 'number' || !Number.isFinite(tagBoost) || tagBoost < 0) {
+    throw new Error(
+      `recall: config.recall.tagBoost must be a non-negative number (0 turns it off), got ${JSON.stringify(tagBoost)}`,
+    );
+  }
+  // Checked only when the boost is on, so a bad `about.threshold` cannot fail
+  // a recall that does not use it. Same rule and words as `think about`.
+  const tagThreshold = cfg.about?.threshold ?? DEFAULT_ABOUT_THRESHOLD;
+  if (tagBoost > 0 && (typeof tagThreshold !== 'number' || !Number.isFinite(tagThreshold) || tagThreshold < -1 || tagThreshold > 1)) {
+    throw new Error(`about.threshold must be a number from -1 to 1, got ${JSON.stringify(tagThreshold)}`);
+  }
+
   const noEmbed = params['no_embed'] === true;
 
   // AGT-465: provenance source filters. Accept a string[] or a comma-joined
@@ -915,7 +965,7 @@ function parseRecallParams(params: Record<string, unknown>): ParsedRecallParams 
   const excludeTiers = parseTierList(params['excludeTiers']);
   const includeQuarantined = params['includeQuarantined'] === true;
 
-  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
+  return { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagThreshold, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined };
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,7 +1149,9 @@ async function recallOneCortexWithVec(
   relevanceFloor: number,
   relevanceFloorExplicit: boolean,
   contextBoost: number,
-  activeCortex?: string,
+  activeCortex: string | undefined,
+  tagBoost: number,
+  tagThreshold: number,
 ): Promise<RecallEntry[]> {
   // Per-cortex reindex busy check (AGT-277).
   // If the daemon is currently reindexing this cortex due to an embedding model
@@ -1341,6 +1393,9 @@ async function recallOneCortexWithVec(
   const contextApplies = context !== undefined && contextBoost > 0;
   const ctxTopic = contextApplies ? `repo:${context}` : null;
 
+  // Read only when the boost is on, so a default install does no extra work.
+  const tagged = tagBoost > 0 ? tagSupport(cortexName, queryVec, tagThreshold) : new Map<string, Set<string>>();
+
   return flooredRows.map((row) => {
     let topicsValue: string[] = [];
     try {
@@ -1354,6 +1409,7 @@ async function recallOneCortexWithVec(
     // Recency is not applied here: it is relative to the candidates from every
     // cortex searched, so it waits until they are pooled (rankCandidates).
     let score = similarity + KEYWORD_BOOST * (keywords.get(row.id)?.coverage ?? 0);
+    score += tagBoost * Math.min(tagged.get(row.id)?.size ?? 0, TAG_BOOST_MAX_SEARCHES);
 
     // v3 context boost: additive. Only rows
     // carrying the active `repo:<context>` topic get it; everything else is
@@ -1454,7 +1510,7 @@ async function recallSingleCortex(
   // caller gets a fast, clear error rather than a timeout waiting for embed().
   sanitizeName(cortexName);
 
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagThreshold, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: activeCortex for provenance derivation.
   const activeCortex = getConfig().cortex?.active;
@@ -1489,7 +1545,7 @@ async function recallSingleCortex(
   }
 
   const entries = await recallOneCortexWithVec(
-    cortexName, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
+    cortexName, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex, tagBoost, tagThreshold,
   );
   // AGT-465: provenance filter applied post-rerank, post-limit-slice.
   // NEVER apply pre-rerank — per think-cli retro: orthogonal-axis fixtures
@@ -1606,7 +1662,7 @@ export function indexedAccessibleCortexNames(caller: string): string[] {
 async function recallFederated(
   params: Record<string, unknown>,
 ): Promise<RecallEntry[]> {
-  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
+  const { query, limit, kind, topic, context, since, decay, relevanceFloor, relevanceFloorExplicit, contextBoost, tagBoost, tagThreshold, noEmbed, sources, excludeSources, tiers, excludeTiers, includeQuarantined } = parseRecallParams(params);
 
   // AGT-465: read activeCortex once for provenance derivation across all cortex legs.
   const activeCortex = getConfig().cortex?.active;
@@ -1684,7 +1740,7 @@ async function recallFederated(
     cortexNames.map(async (name) => {
       try {
         return await recallOneCortexWithVec(
-          name, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex,
+          name, query, queryVec, limit, kind, topic, context, since, relevanceFloor, relevanceFloorExplicit, contextBoost, activeCortex, tagBoost, tagThreshold,
         );
       } catch (err) {
         // Partial failure: cortex is unavailable or corrupt; contribute zero

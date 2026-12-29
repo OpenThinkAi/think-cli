@@ -28,7 +28,7 @@ Things that look like faults and are not:
 - **A new topic brings nothing.** The hook looks tags up with the session's recall searches, never with the user's message. Until the agent recalls on the new topic, the lookup uses the old searches.
 - **Nothing is added after a daemon restart**, until the agent's next recall. The session's searches are held in memory.
 - **A recall outside the session does not count.** The search is noted only when the recall carries Claude Code's session id.
-- **Tags do not change recall.** Recall never reads them.
+- **Tags do not change recall unless you turn that on.** Recall reads them only when `recall.tagBoost` is above 0.
 
 ## What can be changed
 
@@ -40,10 +40,11 @@ Things that look like faults and are not:
 | `about.threshold` | 0.75 | How close a tagged search must be, for `think about` and for the hook | `think config set about.threshold <n>` |
 | `about.limit` | 5 | How many memories `think about` returns. **Not the hook.** | `think config set about.limit <n>` |
 | `recall.recencyDecay` | 0.05 | The most that age can take off a recall score, age being relative to the other matches; 0 turns it off | `think config set recall.recencyDecay <n>` |
+| `recall.tagBoost` | 0 (off) | How much recall favours a memory tagged under similar searches: added to its score for each distinct similar search, up to three. Similar means `about.threshold`. Scores mostly lie between 0.6 and 0.8, so 0.05 moves a tagged memory up a few places. Needs embeddings: `--no-embed` recall ignores it | `think config set recall.tagBoost <n>` |
 | `recall.cortexes` | every local cortex | Which cortexes recall, `think about` and the hook search unless told otherwise | `think config set recall.cortexes <name>,<name>`; `all` clears it |
 | `think recall --limit` | 8 | How many results an agent has to choose from | Per call |
 
-`about.threshold`, `about.limit` and `recall.recencyDecay` are read on every call; no restart is needed.
+`about.threshold`, `about.limit`, `recall.recencyDecay` and `recall.tagBoost` are read on every call; no restart is needed.
 
 Fixed in code: the hook injects at most five memories a prompt, asks about the session's 3 most recent distinct searches, does nothing on an automated message (a finished background task, a subagent's report), waits at most 400 ms for its lookups, and gives the no-recall line once per session on a message of 20 characters or more.
 
@@ -195,5 +196,5 @@ A scratch home starts empty and runs its own daemon; stop it with `think daemon 
 
 - **Say a memory is bad.** Tags are positive only. A wrong memory is a job for `think forget`, not for tuning.
 - **Be shared.** Each machine has its own. Results from one machine say nothing certain about another.
-- **Rank recall.** Recall never reads them.
+- **Lift a memory past the relevance floor.** With `recall.tagBoost` set, tags change the order of recall's matches, which can move one into the top `--limit`. A tagged memory below the floor still does not come back.
 - **Stand in for recall.** The hook has nothing to look up until an agent has searched.

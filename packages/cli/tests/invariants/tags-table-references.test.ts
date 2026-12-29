@@ -3,15 +3,19 @@
  * through `db/tag-queries.ts` — AGT-2836.
  *
  * Tags are local only and never leave the machine (D-31), and `think recall`
- * never reads them (D-3). Two checks enforce that:
+ * never writes them (D-3). Since 4.0.0-rc.8 recall may read them, to order its
+ * matches when `recall.tagBoost` is set. Three checks enforce that:
  *
  *   1. SQL that reads or writes `tags` (`FROM tags`, `JOIN tags`,
  *      `INTO tags`, `UPDATE tags`) appears only in `db/engrams.ts` (the
  *      schema) and `db/tag-queries.ts` (the one module that queries it).
  *      Commands that need tags (`think tag`, `think about`, clearing tags)
  *      import from `db/tag-queries.ts`; this allow-list should not grow.
- *   2. No sync, push, pull, L1-writing or recall module imports
- *      `db/tag-queries` — so tags cannot reach a cortex line indirectly.
+ *   2. No sync, push, pull or L1-writing module, and not the recall command,
+ *      imports `db/tag-queries` — so tags cannot reach a cortex line
+ *      indirectly.
+ *   3. The recall handler imports `listTags` from it and nothing else, so
+ *      recall can read tags and cannot write them.
  *
  * Comments are stripped before scanning, so prose mentions are not hits.
  */
@@ -28,9 +32,10 @@ const CLI_SRC = fileURLToPath(new URL('../../src', import.meta.url));
 const ALLOWED_TAG_SQL = ['db/engrams.ts', 'db/tag-queries.ts'];
 
 /**
- * Modules that sync, push, pull, write L1 lines, rebuild the index from L1,
- * or answer `think recall`. None of them may import the tag queries. A path
- * ending in `/` covers the whole directory.
+ * Modules that sync, push, pull, write L1 lines or rebuild the index from L1,
+ * and the recall command. None of them may import the tag queries. A path
+ * ending in `/` covers the whole directory. The recall handler is checked
+ * separately: it may read tags (RECALL_HANDLER).
  */
 const NO_TAG_IMPORT = [
   'sync/',
@@ -38,12 +43,14 @@ const NO_TAG_IMPORT = [
   'daemon/pull-loop.ts',
   'daemon/push-debouncer.ts',
   'daemon/outbox-index.ts',
-  'daemon/recall.ts',
   'commands/recall.ts',
   'commands/reindex.ts',
   'commands/pull.ts',
   'commands/export.ts',
 ];
+
+/** The recall handler: allowed to read tags through `listTags`, and only that. */
+const RECALL_HANDLER = 'daemon/recall.ts';
 
 const SQL_PATTERNS: RegExp[] = [
   /\bFROM\s+tags\b/i,
@@ -115,7 +122,7 @@ function formatHits(hits: Hit[]): string {
   return hits.map((h) => `  ${h.file}:${h.line}: ${h.text}`).join('\n');
 }
 
-describe('the tags table stays local and out of recall (AGT-2836)', () => {
+describe('the tags table stays local, and recall only reads it (AGT-2836)', () => {
   it('scans real source files', () => {
     expect(existsSync(CLI_SRC)).toBe(true);
     expect(listTsFiles(CLI_SRC).length).toBeGreaterThan(0);
@@ -128,9 +135,20 @@ describe('the tags table stays local and out of recall (AGT-2836)', () => {
     expect(hits, hits.length ? `tags SQL outside the allow-list:\n${formatHits(hits)}` : undefined).toEqual([]);
   });
 
-  it('no sync, L1, reindex or recall module imports db/tag-queries', () => {
+  it('no sync, L1 or reindex module, and not the recall command, imports db/tag-queries', () => {
     const hits = scanTagImports(CLI_SRC);
     expect(hits, hits.length ? `banned tag-queries import:\n${formatHits(hits)}` : undefined).toEqual([]);
+  });
+
+  it('the recall handler imports only listTags from db/tag-queries', () => {
+    const source = readFileSync(join(CLI_SRC, RECALL_HANDLER), 'utf8');
+    const imports = [...source.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"][^'"]*\/tag-queries(?:\.js)?['"]/g)]
+      .flatMap((m) => m[1].split(',').map((name) => name.trim()).filter(Boolean));
+    expect(imports).toEqual(['listTags']);
+    // No other way in: no namespace, default or dynamic import of the module.
+    expect(source).not.toMatch(/import\s+\*\s+as\s+\w+\s+from\s*['"][^'"]*\/tag-queries/);
+    expect(source).not.toMatch(/import\s+\w+\s+from\s*['"][^'"]*\/tag-queries/);
+    expect(source).not.toMatch(/import\(\s*['"][^'"]*\/tag-queries/);
   });
 });
 

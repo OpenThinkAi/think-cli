@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [4.0.0-rc.8] — 2026-12-29
+
+### Added
+
+- **`recall.tagBoost`: recall can favour memories tagged under similar searches.** Off by default. Set it (for example `think config set recall.tagBoost 0.05`) and a memory tagged under searches close to the current one has that much added to its score for each distinct similar search, up to three. "Close" is `about.threshold`, as for `think about`. It changes the order of the matches only: a tagged memory below the relevance floor is still not returned. In a replay of a month of real searches, returned memories that carried tags from similar earlier searches were useful about four times as often as those that did not.
+
 ## [4.0.0-rc.7] — 2026-12-29
 
 ### Fixed

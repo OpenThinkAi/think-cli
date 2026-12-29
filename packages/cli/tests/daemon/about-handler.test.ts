@@ -25,9 +25,9 @@ import {
   resetAboutQueryVectorsForTest,
   MAX_ABOUT_QUERIES,
   DEFAULT_ABOUT_LIMIT,
-  DEFAULT_ABOUT_THRESHOLD,
   type AboutMemory,
 } from '../../src/daemon/about-handler.js';
+import { DEFAULT_ABOUT_THRESHOLD } from '../../src/lib/config.js';
 import { formatAboutResponse, ABOUT_CONTENT_MAX_CHARS } from '../../src/lib/about-format.js';
 import { aboutCommand, daemonErrorLines } from '../../src/commands/about.js';
 import { configCommand } from '../../src/commands/config-cmd.js';
